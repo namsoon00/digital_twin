@@ -346,6 +346,52 @@ class CheckpointStorageTests(unittest.TestCase):
         self.assertNotEqual("2099", task["available_at"])
         self.assertEqual(0, waker.run_once([SUBJECT])["tasksWoken"])
 
+    def test_compiled_route_prepares_verified_collector_facts_without_a_rule_run(self):
+        from digital_twin.infrastructure.composition.ai_orchestration import deployment_observation_reader
+        from digital_twin.modules.reasoning.domain.reasoning_source_snapshot import build_reasoning_source_snapshot
+        from digital_twin.modules.reasoning.domain.rule_execution_proof import COMPILED_BACKEND
+        from digital_twin.modules.reasoning.infrastructure.transaction_writes import insert_verified_source_snapshot
+        from test_reasoning_snapshot_replay import monitor_state
+
+        state = monitor_state()
+        state["accountId"] = "checkpoint-source-test"
+        subject = {"accountId": state["accountId"], "worldId": "portfolio:local:checkpoint-source-test",
+                   "symbol": "AAPL", "name": "Apple"}
+        other = {**state["positions"]["AAPL"], "symbol": "OTHER", "name": "Other"}
+        state["positions"]["OTHER"] = other
+        source = build_reasoning_source_snapshot(state["accountId"], state)
+        binding = {**BINDING, "ruleExecutionBackend": COMPILED_BACKEND, "compiledProgramFingerprint": "fixture"}
+        with self.store.transaction() as connection:
+            connection.execute("DELETE FROM verified_reasoning_source_snapshots WHERE snapshot_id=%s", (source["snapshotId"],))
+            insert_verified_source_snapshot(connection, source, state["generatedAt"])
+
+        def delete_source():
+            with self.store.transaction() as connection:
+                connection.execute("DELETE FROM verified_reasoning_source_snapshots WHERE snapshot_id=%s", (source["snapshotId"],))
+
+        self.addCleanup(delete_source)
+        reader = deployment_observation_reader(self.settings, self.store.connect, lambda: binding)
+        with patch("digital_twin.infrastructure.typedb_ontology.typedb_repository_from_settings") as native:
+            service = ObservationCheckpointService(self.store, reader, lambda: binding, lambda: [subject])
+            self.assertEqual("prepared", service.run_once()["status"])
+            native.assert_not_called()
+        artifact, _ = self.store.read(scope(subject, binding))
+        packet = artifact["packet"]
+        self.assertEqual(source["snapshotId"], packet["sourceSnapshotId"])
+        self.assertEqual(binding, packet["reasoningBinding"])
+        self.assertEqual(0, artifact["preparationMetrics"]["modelCalls"])
+        quote = next(fact for fact in packet["facts"] if fact["kind"] == "stock")
+        self.assertEqual(state["generatedAt"], quote["asOf"])
+        self.assertEqual(100.0, quote["currentPrice"])
+        self.assertTrue(all(fact.get("symbol") != "OTHER" for fact in artifact["inventory"]))
+        with self.assertRaisesRegex(EvidenceContractError, "world mismatch"):
+            reader.capture_session({**subject, "worldId": "portfolio:other:checkpoint-source-test"})
+        with self.store.transaction() as connection:
+            connection.execute("UPDATE verified_reasoning_source_snapshots SET fingerprint='tampered' "
+                "WHERE snapshot_id=%s", (source["snapshotId"],))
+        with self.assertRaisesRegex(EvidenceContractError, "proof mismatch"):
+            reader.capture_session(subject)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -64,23 +64,36 @@ def observation_checkpoint_ports(configured, *, producer=False):
     return store, binding
 
 
+def deployment_observation_reader(configured, connect, binding_reader):
+    from digital_twin.infrastructure.typedb_ontology import typedb_repository_from_settings
+    from digital_twin.modules.reasoning.domain.rule_execution_proof import COMPILED_BACKEND
+    from digital_twin.modules.reasoning.public import (CompiledObservationEvidenceSource,
+        DeploymentObservationEvidenceReader, ObservationEvidenceReader, TypeDBObservationEvidenceSource,
+        WorldRoutedObservationEvidenceSource)
+
+    def native_source(database):
+        return TypeDBObservationEvidenceSource(typedb_repository_from_settings({**configured, "typedbDatabase": database}))
+
+    def factory(binding, job):
+        compiled = binding.get("ruleExecutionBackend") == COMPILED_BACKEND
+        source = CompiledObservationEvidenceSource(connect, binding, job, configured) if compiled else native_source(binding["graphStoreBinding"])
+        market = job.get("marketWorldId", "")
+        if market and (compiled or binding["sharedGraphStoreBinding"] != binding["graphStoreBinding"]):
+            source = WorldRoutedObservationEvidenceSource(source, native_source(binding["sharedGraphStoreBinding"]), market)
+        return ObservationEvidenceReader(source, macro_world_id=market)
+
+    return DeploymentObservationEvidenceReader(binding_reader, factory)
+
+
 def build_ai_evidence_service(settings=None):
     from digital_twin.infrastructure.settings import runtime_settings
-    from digital_twin.infrastructure.typedb_ontology import typedb_repository_from_settings
-    from digital_twin.modules.reasoning.public import (DeploymentObservationEvidenceReader, ObservationEvidenceReader,
-        ObservationCheckpointService, TypeDBObservationEvidenceSource, WorldRoutedObservationEvidenceSource)
+    from digital_twin.modules.reasoning.public import ObservationCheckpointService
     from digital_twin.modules.ai_orchestration.contracts import enabled
+    from digital_twin.infrastructure.mysql_operational_connection import mysql_failure_diagnostic
     configured = dict(settings if settings is not None else runtime_settings())
     store, binding_reader = observation_checkpoint_ports(configured, producer=True)
-    def factory(binding, job):
-        repository = typedb_repository_from_settings({**configured, "typedbDatabase": binding["graphStoreBinding"]})
-        source = TypeDBObservationEvidenceSource(repository)
-        if job.get("marketWorldId") and binding["sharedGraphStoreBinding"] != binding["graphStoreBinding"]:
-            macro = typedb_repository_from_settings({**configured, "typedbDatabase": binding["sharedGraphStoreBinding"]})
-            source = WorldRoutedObservationEvidenceSource(source, TypeDBObservationEvidenceSource(macro), job["marketWorldId"])
-        return ObservationEvidenceReader(source, macro_world_id=job.get("marketWorldId", ""))
-    from digital_twin.infrastructure.mysql_operational_connection import mysql_failure_diagnostic
-    return ObservationCheckpointService(store, DeploymentObservationEvidenceReader(binding_reader, factory),
+    reader = deployment_observation_reader(configured, store.connect, binding_reader)
+    return ObservationCheckpointService(store, reader,
         binding_reader, lambda: ai_control_subjects(configured), enabled=lambda: enabled(configured),
         failure_diagnostic=mysql_failure_diagnostic)
 

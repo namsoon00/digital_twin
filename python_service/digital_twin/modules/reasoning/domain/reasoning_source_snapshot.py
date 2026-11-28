@@ -10,6 +10,7 @@ from digital_twin.modules.reasoning.domain.ontology_projection_input import comp
 
 
 REASONING_SOURCE_SNAPSHOT_VERSION = "reasoning-source-snapshot-v1"
+REASONING_SOURCE_SNAPSHOT_PREFIX = "reasoning-source:"
 
 
 def _text(value: object) -> str:
@@ -36,7 +37,17 @@ def reasoning_source_snapshot_id(account_id: object, generated_at: object) -> st
         "generatedAt": _text(generated_at),
         "contractVersion": REASONING_SOURCE_SNAPSHOT_VERSION,
     }
-    return "reasoning-source:" + _hash(identity)[:40]
+    return REASONING_SOURCE_SNAPSHOT_PREFIX + _hash(identity)[:40]
+
+
+def verified_reasoning_source_payload(row, payload):
+    """Recheck the durable owner's source identity after decoding its payload."""
+    return bool(isinstance(payload, dict)
+        and row.get("contract_version") == REASONING_SOURCE_SNAPSHOT_VERSION
+        and row.get("generated_at") and payload.get("generatedAt") == row["generated_at"]
+        and row.get("account_id") and payload.get("accountId") == row["account_id"]
+        and row.get("snapshot_id") == reasoning_source_snapshot_id(row["account_id"], row["generated_at"])
+        and row.get("fingerprint") == _hash(payload))
 
 
 def build_reasoning_source_snapshot(

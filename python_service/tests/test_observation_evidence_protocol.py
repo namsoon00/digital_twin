@@ -122,6 +122,11 @@ class ObservationEvidenceProtocolTests(unittest.TestCase):
         self.assertNotIn("a-old", {fact["id"] for fact in selected})
 
     def test_all_new_value_quality_and_nested_revision_fields_are_material(self):
+        from digital_twin.modules.reasoning.domain.observation_evidence import material_fact
+        collected = {"sourceSnapshotId": "reasoning-source:fixture", "kind": "macro-print",
+                     "asOf": "capture-clock", "sourceAsOf": "data-clock", "value": 100}
+        self.assertEqual(material_fact(collected), material_fact({**collected, "asOf": "next-capture-clock"}))
+        self.assertNotEqual(material_fact(collected), material_fact({**collected, "sourceAsOf": "next-data-clock"}))
         packet = copy.deepcopy(PACKET)
         base = evidence_change_identity(packet, [])
         for key, value in (("bidAskImbalance", 0.5), ("investorFlowComplete", False), ("judgementEvidenceUsable", False),

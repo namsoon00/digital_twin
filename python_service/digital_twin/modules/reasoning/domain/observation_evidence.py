@@ -151,6 +151,12 @@ def material_fact(fact):
         # A new quote observation time alone is polling activity. Freshness,
         # source-clock availability and every observed value still participate.
         ignored = ignored | {"sourceAsOf", "asOf", "valuationFxAsOf"}
+    else:
+        from .reasoning_source_snapshot import REASONING_SOURCE_SNAPSHOT_PREFIX
+        # The collector ABox builder stamps asOf with the packet clock on
+        # every entity. The fact's own source clocks remain material.
+        if str(fact.get("sourceSnapshotId") or "").startswith(REASONING_SOURCE_SNAPSHOT_PREFIX):
+            ignored = ignored | {"asOf"}
     return {key: value for key, value in fact.items() if key not in ignored}
 
 

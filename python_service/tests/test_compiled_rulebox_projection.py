@@ -78,7 +78,28 @@ class CompiledProjectionTests(unittest.TestCase):
         self.assertEqual(before,snapshot.metadata)
 
     def test_tampered_coverage_scope_program_or_generation_blocks_delivery(self):
-        result=self.recorder().record_snapshot(source_snapshot(),['005930'])
+        import json
+        from digital_twin.modules.reasoning.contracts import EvidenceContractError
+        from digital_twin.modules.reasoning.public import CompiledObservationEvidenceSource
+
+        recorder = self.recorder()
+        result = recorder.record_snapshot(source_snapshot(), ['005930'])
+        run = recorder.projection_run_store.completed
+        graph = run.context_payload['compiledSourceGraph']
+        row = {"account_id": run.account_id, "world_id": run.world_id,
+            "engine_deployment_id": run.engine_deployment_id, "graph_database": run.graph_database,
+            "graph_store": run.graph_store, "status": run.status, "completed_at": run.completed_at,
+            "material_fingerprint": run.material_fingerprint, "abox_snapshot_id": run.abox_snapshot_id,
+            "inference_generation_id": run.inference_generation_id, "source_snapshot_at": run.source_snapshot_at,
+            "source_graph": json.dumps(graph), "inference_box": json.dumps(result['inferenceBox'])}
+        source = CompiledObservationEvidenceSource(None, {"deploymentId": run.engine_deployment_id,
+            "graphStoreBinding": run.graph_database, "compiledProgramFingerprint": recorder.repository.program.fingerprint},
+            {"accountId": run.account_id, "worldId": run.world_id, "symbol": "005930"}, {})
+        self.assertEqual((graph, run.abox_snapshot_id), source.verify_graph(row))
+        for field, value in (("source_graph", json.dumps({**graph, "entities": []})),
+                             ("engine_deployment_id", "old"), ("validation_only", "true")):
+            with self.subTest(field=field), self.assertRaises(EvidenceContractError):
+                source.verify_graph({**row, field: value})
         for key,value in [('durable',False),('enabledRuleIds',[]),('accountId','another'),('worldId','another'),
                           ('generationId','old'),('sourceAboxSnapshotId','old'),('programFingerprint','old'),
                           ('enabledRuleIds',[{}]),('evaluatedRuleIds',[{}])]:

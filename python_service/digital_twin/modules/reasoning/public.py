@@ -61,6 +61,7 @@ _EXPORTS['ObservationCheckpointService'] = ('digital_twin.modules.reasoning.appl
 _EXPORTS['DeploymentObservationEvidenceReader'] = ('digital_twin.modules.reasoning.application.observation_evidence.deployment', 'DeploymentObservationEvidenceReader')
 _EXPORTS['TypeDBObservationEvidenceSource'] = ('digital_twin.modules.reasoning.infrastructure.observation_evidence', 'TypeDBObservationEvidenceSource')
 _EXPORTS['WorldRoutedObservationEvidenceSource'] = ('digital_twin.modules.reasoning.infrastructure.observation_evidence', 'WorldRoutedObservationEvidenceSource')
+_EXPORTS['CompiledObservationEvidenceSource'] = ('digital_twin.modules.reasoning.infrastructure.compiled_observation_evidence', 'CompiledObservationEvidenceSource')
 
 __all__ = list(_EXPORTS)
 

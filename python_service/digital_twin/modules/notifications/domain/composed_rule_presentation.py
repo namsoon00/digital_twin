@@ -1,5 +1,7 @@
 """Factual, bounded rendering of the saved native composition read model."""
 
+import operator as comparison
+
 from digital_twin.modules.notifications.domain.observation_market_snapshot import decimal, numeric
 from digital_twin.modules.notifications.domain.relation_change_presentation import FIELDS, OPERATORS, measurement
 from digital_twin.modules.model_registry.contracts import verified_measurement_packet
@@ -22,6 +24,16 @@ MEASURES = {
     "change7d": ("가상자산 7일 등락률", "%"),
     **FIELDS,
 }
+
+FLOW_PARTIES = {"foreignNetVolume": "외국인", "institutionNetVolume": "기관",
+                "smartMoneyNetVolume": "외국인·기관 합산", "individualNetVolume": "개인"}
+PRICE_CHANGES = {"priceChangeRate": "전일 대비 주가", "priceChangePct": "전체 주가",
+                 "recentPriceChangePct": "후반 주가", "change24h": "24시간 가격", "change7d": "7일 가격"}
+AVERAGE_DAYS = {"ma5Distance": 5, "ma20Distance": 20, "ma60Distance": 60}
+REFERENCE_LEVELS = {**{field: f"{days}일 평균" for field, days in AVERAGE_DAYS.items()},
+                    "reboundFromTroughPct": "저점", "drawdownFromPeakPct": "고점"}
+NUMBER_OPERATORS = {">": comparison.gt, ">=": comparison.ge, "<": comparison.lt, "<=": comparison.le,
+                    "=": comparison.eq, "==": comparison.eq, "!=": comparison.ne}
 
 
 def saved_composition(judgment):
@@ -55,6 +67,66 @@ def _number(field, value, currency):
     if unit == "bp":
         return decimal(float(value) / 100, signed=True) + "%p"
     return decimal(value, signed=unit in {"%", "%p", "bp"}) + unit
+
+
+def number_name(field):
+    return FLOW_PARTIES.get(field) or PRICE_CHANGES.get(field) or REFERENCE_LEVELS.get(field) or MEASURES[field][0]
+
+
+def price_offset(value):
+    if value == 0:
+        return "같은 가격"
+    return decimal(abs(value)) + ("% 아래" if value < 0 else "% 위")
+
+
+def number_boundary(field, target, operator, currency):
+    if field in FLOW_PARTIES and target == 0 and operator in {"<", ">"}:
+        return "순매도" if operator == "<" else "순매수"
+    if field in PRICE_CHANGES:
+        if target > 0 and operator in {">", ">="}:
+            return decimal(target) + ("% 넘게 상승" if operator == ">" else "% 이상 상승")
+        if target < 0 and operator in {"<", "<="}:
+            return decimal(abs(target)) + ("% 넘게 하락" if operator == "<" else "% 이상 하락")
+        if target == 0 and operator in {"<", ">"}:
+            return "하락" if operator == "<" else "상승"
+    if field in REFERENCE_LEVELS:
+        if target == 0 and operator in {"<", "<=", ">", ">="}:
+            return {"<": "아래", "<=": "같거나 아래", ">": "위", ">=": "같거나 위"}[operator]
+        if (target > 0 and operator in {">", ">="}) or (target < 0 and operator in {"<", "<="}):
+            exact = "% 이상 " if operator in {">=", "<="} else "% 넘게 "
+            return decimal(abs(target)) + exact + ("위" if target > 0 else "아래")
+    value = decimal(target) + "%" if field in {"positionAccountWeight", "positionWeight"} else _number(field, target, currency)
+    return value + " " + OPERATORS[operator]
+
+
+def number_comparison(field, value, currency, *, target=None, operator=None, prior=None,
+                      criterion="기준", show_result=True, display=None):
+    """Read one stored value and its threshold. A result applies only to that number."""
+    def actual(number):
+        if field in FLOW_PARTIES:
+            if number == 0:
+                return "순매수·순매도 차이 0주"
+            return ("순매도 " if number < 0 else "순매수 ") + decimal(abs(number), 0) + "주"
+        if field in PRICE_CHANGES:
+            if number == 0:
+                return "변동 없음(0%)"
+            return decimal(abs(number)) + ("% 하락" if number < 0 else "% 상승")
+        if field in REFERENCE_LEVELS:
+            return price_offset(number)
+        if field in {"positionAccountWeight", "positionWeight"}:
+            return decimal(number) + "%"
+        return _number(field, number, currency)
+
+    label = display or number_name(field)
+    join = ("과 " if value == 0 else "보다 ") if field in REFERENCE_LEVELS else " "
+    text = label + join + actual(value)
+    if target is not None and operator in NUMBER_OPERATORS:
+        text += " · " + criterion + " " + number_boundary(field, target, operator, currency)
+        if show_result:
+            text += " · 충족" if NUMBER_OPERATORS[operator](value, target) else " · 미충족"
+    if prior is not None and prior != value:
+        text += " (이전 알림 " + actual(prior) + ")"
+    return text
 
 
 def _groups(composition):

@@ -6,7 +6,10 @@ Policy/action changes and incomplete witnesses retain their existing renderer.
 
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 from .alert_formatting import price_money
-from .composed_rule_presentation import MEASURES, _context, _number, saved_composition, selected_measurements
+from .composed_rule_presentation import (
+    AVERAGE_DAYS, MEASURES, NUMBER_OPERATORS, _context, _number, number_boundary, number_comparison,
+    number_name, price_offset, saved_composition, selected_measurements,
+)
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
 from .relation_notice_focus import VERSION as FOCUS_VERSION, changed_rule_rows, notice_rule_ids
@@ -112,29 +115,30 @@ def _name(selected, rules):
     return label if label and label != rule.get("id") else ((_context(row) + " · ") if _context(row) else "") + MEASURES[field][0]
 
 
-def _value_sentence(selected, currency):
+def _value_row(selected, currency):
     row, prior, field = selected["measurement"], selected.get("previous"), selected["field"]
-    label = ((_context(row) + " · ") if _context(row) else "") + MEASURES[field][0]
-    text = label + " " + _number(field, row["observedValue"], currency)
-    if prior is not None and numeric(prior["observedValue"]) != numeric(row["observedValue"]):
-        text += " (이전 알림 " + _number(field, prior["observedValue"], currency) + ")"
-    text += "입니다."
-    if numeric(row.get("expectedValue")) is not None and row.get("operator") in OPERATORS:
-        text += " 규칙 기준은 " + _number(field, row["expectedValue"], currency) + " " + OPERATORS[row["operator"]] + "입니다."
+    label = _measurement_name(row, field)
+    text = number_comparison(field, numeric(row["observedValue"]), currency,
+                             target=numeric(row.get("expectedValue")), operator=row.get("operator"),
+                             prior=numeric((prior or {}).get("observedValue")), display=label)
     source_at = (row.get("provenance") or {}).get("sourceAsOf")
     if isinstance(source_at, str) and len(source_at) == 10:
-        text += " " + source_at + " 자료입니다."
+        text += " · " + source_at + " 자료"
     return text
+
+
+def _measurement_name(row, field):
+    return " ".join(filter(None, (_context(row).removesuffix(" 구간"), number_name(field))))
 
 
 def measurement_predicate(selected, currency):
     row, field = selected["measurement"], selected["field"]
     context = row.get("context") or {}
-    label = ((_context(row) + " · ") if _context(row) else "") + MEASURES[field][0]
+    label = _measurement_name(row, field)
     if field == "relativeReturnPct" and context.get("comparisonWindow") == "session-change" and context.get("proxySymbol"):
         label = "전일 종가 대비 " + str(context["proxySymbol"]) + "와의 등락률 차이"
     # Recheck the authored predicate, never invent its inverse as a buy/release rule.
-    return label + " " + _number(field, row["expectedValue"], currency) + " " + OPERATORS[row["operator"]]
+    return label + " " + number_boundary(field, numeric(row["expectedValue"]), row["operator"], currency)
 
 
 def measured_bands(selections):
@@ -160,32 +164,25 @@ def measured_bands(selections):
     return bands
 
 
-AVERAGE_DAYS = {"ma5Distance": 5, "ma20Distance": 20, "ma60Distance": 60}
-
-
-def _average_distance(value, noun=""):
-    if value == 0:
-        return "같은 가격"
-    return decimal(abs(value)) + ("% 낮" if value < 0 else "% 높") + ("은 가격" if noun else "습니다")
-
-
-def band_sentences(band, currency, facts):
+def band_rows(band, currency, facts, criterion="기준 범위"):
     field, low, high, actual = (band[k] for k in ("field", "low", "high", "actual"))
+    position = "범위 안" if low <= actual <= high else "범위 아래" if actual < low else "범위 위"
     days = AVERAGE_DAYS.get(field)
     if not days:
         value = _number(field, actual, currency)
-        bounds = _number(field, low, currency) + "부터 " + _number(field, high, currency) + "까지"
-        return MEASURES[field][0] + " " + value + "입니다.", "규칙 범위는 " + bounds + "입니다."
+        bounds = _number(field, low, currency) + "~" + _number(field, high, currency)
+        return [MEASURES[field][0] + " " + value, criterion + " " + bounds + " · " + position]
     average = numeric(facts.get("ma" + str(days)))
     price = numeric(facts.get("currentPrice"))
-    label = str(days) + "일 평균 가격"
-    seen = "주가는 " + label + "보다 " + _average_distance(actual) + "." if actual else "주가는 " + label + "과 같습니다."
-    bounds = "규칙 범위는 " + label + "보다 " + _average_distance(low, "가격") + "부터 " + _average_distance(high, "가격") + "까지"
+    label = str(days) + "일 평균"
+    seen = "현재가는 " + label + "보다 " + price_offset(actual) if actual else "현재가는 " + label + "과 같음"
+    bounds = label + " 기준 " + price_offset(low) + "~" + price_offset(high)
     if price and average and price > 0 and average > 0 and decimal((price / average - 1) * 100) == decimal(actual):
-        if actual:
-            seen = "주가 " + price_money(price, currency) + "은 " + label + " " + price_money(average, currency) + "보다 " + _average_distance(actual) + "."
-        bounds += "(당시 약 " + price_money(average * (1 + low / 100), currency) + "~" + price_money(average * (1 + high / 100), currency) + ")"
-    return seen, bounds + "입니다."
+        seen = "현재가 " + price_money(price, currency) + " · " + label + " " + price_money(average, currency)
+        seen += ("보다 " + price_offset(actual)) if actual else "과 같음"
+        bounds = ("약 " + price_money(average * (1 + low / 100), currency) + "~" + price_money(average * (1 + high / 100), currency)
+                  + " (" + bounds + ")")
+    return [seen, criterion + " " + bounds + " · " + position]
 
 
 def _correction_only(event):
@@ -222,7 +219,7 @@ def compact_market_values(selections, currency, facts=None):
         band = by_index.get(index)
         if band:
             if index == band["indices"][0]:
-                rows.append(" ".join(band_sentences(band, currency, facts or {})))
+                rows.extend(band_rows(band, currency, facts or {}))
             continue
         row, field = selected["measurement"], selected["field"]
         prior = numeric((selected.get("previous") or {}).get("observedValue"))
@@ -231,14 +228,16 @@ def compact_market_values(selections, currency, facts=None):
         proxy = context.get("proxySymbol")
         if (field != "relativeReturnPct" or context.get("comparisonWindow") != "session-change" or not proxy or not value
                 or numeric(row.get("expectedValue")) is None or row.get("operator") not in OPERATORS):
-            rows.append(_value_sentence(selected, currency))
+            rows.append(_value_row(selected, currency))
             continue
         stock, comparison = numeric(context.get("stockChangeRate")), numeric(context.get("proxyChangeRate"))
         both_down = stock is not None and comparison is not None and stock < 0 and comparison < 0
         key = (str(proxy), row.get("evidenceId"), value, prior, both_down, stock, comparison,
                (row.get("provenance") or {}).get("sourceAsOf"))
         thresholds = relative.setdefault(key, [])
-        boundary = _number(field, row["expectedValue"], currency) + " " + OPERATORS[row["operator"]]
+        operator, target = row["operator"], numeric(row["expectedValue"])
+        boundary = number_boundary(field, target, operator, currency)
+        boundary += " · 충족" if NUMBER_OPERATORS[operator](value, target) else " · 미충족"
         if boundary not in thresholds:
             thresholds.append(boundary)
     facts = []
@@ -253,7 +252,7 @@ def compact_market_values(selections, currency, facts=None):
             line += " 전일 종가 대비 종목 " + decimal(stock, signed=True) + "% · " + proxy + " " + decimal(comparison, signed=True) + "%."
         if isinstance(at, str) and len(at) == 10:
             line += " " + at + " 자료입니다."
-        facts.append(line + " 규칙 기준은 " + " · ".join(thresholds) + "입니다.")
+        facts.append(line + " 기준 " + " / ".join(thresholds))
     return facts + rows, {(key[0], key[2] > 0) for key in relative}
 
 

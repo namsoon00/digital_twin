@@ -404,6 +404,14 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
             base["sourceFeatureSnapshotId"], AT, [row])
         self.assertEqual(["BTC · 가상자산 7일 등락률 -8.62% / 기준 -8% 이하 (이전 비교값 없음)"],
                          exact_measurements(current, {}, packet["customerEvents"], "USD", cause_only=True))
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+        sections = {key: rows for key, _, rows in compact_rulebox_summary(packet)["sections"]}
+        self.assertIn("BTC 7일 가격 8.62% 하락 · 기준 8% 이상 하락 · 충족", sections["decision-impact"])
+        from digital_twin.modules.notifications.domain.composed_rule_presentation import number_comparison
+        for value, text in ((-50000, "순매도 50,000주 · 기준 순매도 · 충족"),
+                            (0, "순매수·순매도 차이 0주 · 기준 순매도 · 미충족")):
+            self.assertEqual("외국인·기관 합산 " + text, number_comparison(
+                "smartMoneyNetVolume", value, "KRW", target=0, operator="<"))
 
     def test_legacy_or_wrong_subject_proof_cannot_fill_missing_measurements(self):
         _, nodes = scored_nodes()
@@ -447,7 +455,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
                 # The rate rule itself requires relative resilience at +1%p.
                 # Keep that input, but exclude the other rule's +2%p threshold.
                 self.assertIn("IEF", sections["decision-impact"])
-                self.assertIn("기준은 +1%p 이상", sections["decision-impact"])
+                self.assertIn("기준 +1%p 이상", sections["decision-impact"])
                 self.assertNotIn("+2%p 이상", sections["decision-impact"])
             else:
                 self.assertNotIn("미국 10년 국채 금리", sections["decision-impact"])
@@ -485,7 +493,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
             sections=tuple(CustomerInvestmentSection(key, title, tuple(rows)) for key, title, rows in summary["sections"])))
         text = render_customer_investment_document(document)
         for expected in ("IEF 대비 상대 강세", "종목 +0.5% · IEF -2.5%", "IEF보다 수익률이 3%p 높았습니다.",
-                         "규칙 기준은 +2%p 이상", "IEF와의 등락률 차이 +2%p 이상", "$100"):
+                         "기준 +2%p 이상 · 충족", "IEF와의 등락률 차이 +2%p 이상", "$100"):
             self.assertIn(expected, text)
         for unrelated in ("추가매수를 중단", "-40%", "금리 하락", "외부 충격이", "알림 이유", "이전 비교값 없음"):
             self.assertNotIn(unrelated, text)
@@ -542,9 +550,8 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         first = compact_rulebox_summary(packet)
         purposes = dict((key, values) for key, _, values in first["sections"])
         self.assertIn("관찰 기준으로 정한 가격 범위", purposes["notification-purpose"][0])
-        self.assertEqual(1, len(purposes["decision-impact"]))
-        self.assertIn("5일 평균 가격보다 1.34% 높습니다.", purposes["decision-impact"][0])
-        self.assertIn("1% 낮은 가격부터 1.5% 높은 가격까지", purposes["decision-impact"][0])
+        self.assertEqual(["현재가는 5일 평균보다 1.34% 위",
+                          "기준 범위 5일 평균 기준 1% 아래~1.5% 위 · 범위 안"], purposes["decision-impact"])
 
         waiting = deepcopy(packet)
         saved = waiting["current"]
@@ -563,7 +570,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         wait_summary = compact_rulebox_summary(waiting)
         self.assertEqual("지금은 신규 매수를 보류합니다.", wait_summary["lead"])
         sections = {key: rows for key, _, rows in wait_summary["sections"]}
-        self.assertIn("당시 약", sections["decision-impact"][0])
+        self.assertIn("대기 범위 약", sections["decision-impact"][1])
         self.assertIn("적중률은 0%", " ".join(sections["decision-basis"]))
         self.assertIn("최소 12건", " ".join(sections["decision-basis"]))
         self.assertIn("위쪽 경계를 넘으면", sections["next-check-contract"][0])

@@ -258,7 +258,7 @@ class IndependentTypeDBTests(unittest.TestCase):
         context["relationChangeEvidence"] = relation_change_evidence(context, previous)
         text = typedb_observation_telegram_message(context)
         self.assertIn("판단에 쓰인 수치", text)
-        self.assertIn("20일 평균 가격 대비 +0.8%입니다. 규칙 기준은 0% 초과", text)
+        self.assertIn("20일 평균보다 0.8% 위 · 기준 위 · 충족", text)
         self.assertNotIn('-1.25% →', text, 'an ambient prior value is not a preserved condition comparison')
         self.assertIn("이전 알림 -1.25% → 이번 +0.8%", context['customerInvestmentDetailText'])
 

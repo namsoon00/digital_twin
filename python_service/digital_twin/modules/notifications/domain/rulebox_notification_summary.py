@@ -21,11 +21,11 @@ from digital_twin.modules.notifications.domain.rule_observation_digest import (
 
 
 from digital_twin.modules.notifications.domain.composed_rule_presentation import (
-    selected_measurements, composition_explanation, composition_next, failed_measurement_names, saved_composition,
+    number_comparison, selected_measurements, composition_explanation, composition_next, failed_measurement_names, saved_composition,
 )
 
 
-VERSION = "compact-rulebox-v14"
+VERSION = "compact-rulebox-v15"
 
 MARKET_CHANGES = {
     "observed": "주가 흐름을 살펴볼 조건이 처음 확인됐습니다.",
@@ -239,14 +239,14 @@ def _measurements(current, previous, judgment, events, currency, transitions):
             is_cause = rule.get("id") in cause_ids
             has_change = is_cause and numeric(older) is not None and older != actual
             label = rule.get("label") if rule.get("label") != rule.get("id") else ""
-            text = (str(label) + ": " if label else "") + FIELDS[field][0] + " "
-            text += value_text(field, actual) + (" (이전 알림 " + value_text(field, older) + ")" if has_change else "") + "입니다."
             saved = condition.get("resolvedThreshold") or {}
-            expected = saved.get("value")
-            if expected is not None and condition.get("operator"):
-                resolution = condition.get('resolutionMatchedByTypeDB') is True
-                operator = condition.get('resolutionOperator') if resolution else condition['operator']
-                text += (" 해제 기준 " if resolution else " 규칙 기준은 ") + value_text(field, expected) + " " + OPERATORS.get(operator, operator) + "입니다."
+            resolution = condition.get('resolutionMatchedByTypeDB') is True
+            operator = condition.get('resolutionOperator') if resolution else condition.get('operator')
+            text = number_comparison(field, numeric(actual), currency, target=numeric(saved.get("value")),
+                                     operator=operator, prior=numeric(older) if has_change else None,
+                                     criterion="해제 기준" if resolution else "기준")
+            if label and len(cause_ids) > 1:
+                text = str(label) + " · " + text
             at = condition.get("observedAt")
             if at and at != current.get("observedAt"):
                 text += " · " + clock(at)
@@ -506,8 +506,8 @@ def compact_rulebox_summary(packet):
     if show_wait:
         lead, next_text = explanation["lead"], explanation["next"]
         purpose = explanation["reason"]
-        measurement_rows = [explanation["range"]]
-        decision_rows = [value for value in [explanation["support"], *limits] if value]
+        measurement_rows = explanation["range"]
+        decision_rows = explanation["support"] + limits
         if not decision_rows:
             decision_rows = [together]
     return focus_relation_notice(bind_policy_notice({"version": VERSION, "lead": lead, "judgment": judgment, "decisionImpact": impact,

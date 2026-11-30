@@ -9,6 +9,7 @@ from digital_twin.modules.reasoning.contracts import rule_notice_execution_prove
 from copy import deepcopy
 
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
+from .composed_rule_presentation import number_comparison
 from .relation_change_presentation import FIELDS, OPERATORS, measurement
 
 
@@ -37,10 +38,8 @@ def _measurement(rule_id, condition, previous, role, currency):
     before = numeric(prior.get("observedValue"))
     old_target = numeric((prior.get("resolvedThreshold") or {}).get("value"))
     prefix = "해제 근거: " if resolution else "변경 근거: "
-    text = prefix + FIELDS[field][0] + " " + _value(field, actual, currency)
-    if before is not None and before != actual:
-        text += " (이전 알림 " + _value(field, before, currency) + ")"
-    text += "입니다. " + ("해제 기준 " if resolution else "적용 기준 ") + _value(field, target, currency) + " " + OPERATORS[operator] + "입니다."
+    text = prefix + number_comparison(field, actual, currency, target=target, operator=operator,
+                                      prior=before, criterion="해제 기준" if resolution else "적용 기준", show_result=False)
     if old_target is not None and old_target != target:
         text += " · 기준 변경 " + _value(field, old_target, currency) + " → " + _value(field, target, currency)
     return {"role": role, "ruleId": rule_id, "conditionId": condition.get("conditionId"), "field": field,
@@ -119,8 +118,8 @@ def policy_notice_evidence(packet):
             continue
         remaining.append({"role": "remaining", "ruleId": rid, "field": field,
             "observedValue": actual, "threshold": target, "operator": operator,
-            "text": FIELDS[field][0] + " " + _value(field, actual, currency)
-                    + "입니다. 해제하려면 " + _value(field, target, currency) + " " + OPERATORS[operator] + "이어야 합니다."})
+            "text": number_comparison(field, actual, currency, target=target, operator=operator,
+                                      criterion="해제 기준", show_result=False)})
     measurements = causes + remaining
     if any("scope-mismatch" in issue for issue in issues):
         measurements = []
@@ -148,10 +147,13 @@ def bind_policy_notice(summary, packet):
     # separate from the policy cause. Unrelated reference groups stay in detail.
     other_events = [e for e in _rows(packet.get("customerEvents")) if not e.get("policyState")]
     if other_events:
-        from .composed_rule_presentation import exact_measurements
+        from .composed_rule_presentation import selected_measurements
+        from .rule_observation_digest import compact_market_values
         previous = ((packet.get("previous") or {}).get("decisionBrief") or {}).get("judgment") or {}
-        required += ["함께 바뀐 근거: " + line for line in exact_measurements(
-            summary.get("judgment") or {}, previous, other_events, evidence["currency"], cause_only=True)]
+        selections = selected_measurements(summary.get("judgment") or {}, previous, other_events,
+                                          evidence["currency"], cause_only=True)
+        market_values, _ = compact_market_values(selections, evidence["currency"], snapshot_facts(packet.get("current") or {}))
+        required += ["함께 바뀐 근거: " + line for line in market_values]
     # Keep every cause and remaining restriction, even when several use the
     # same field. A reference measurement is never a substitute for a cause.
     sections["decision-impact"] = ("핵심 수치", required or ["판정에 쓴 값이나 기준을 확인할 수 없습니다."])

@@ -2,11 +2,11 @@
 
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 
-from .composed_rule_presentation import MEASURES, _number, selected_measurements
+from .composed_rule_presentation import AVERAGE_DAYS, number_comparison, selected_measurements
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
 from .rule_event_presentation import ACTION_LABELS
-from .rule_observation_digest import AVERAGE_DAYS, band_sentences, measured_bands
+from .rule_observation_digest import band_rows, measured_bands
 
 
 SCOPE = ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")
@@ -80,15 +80,14 @@ def action_explanation(current, brief, judgment, selections, currency):
         row, field = selected["measurement"], selected["field"]
         target, operator = numeric(row.get("expectedValue")), row.get("operator")
         if target is not None and operator in OPERATORS:
-            joined.append(MEASURES[field][0] + " " + _number(field, row["observedValue"], currency)
-                          + " (기준 " + _number(field, target, currency) + " " + OPERATORS[operator] + ")")
-    observed, bounds = band_sentences(band, currency, facts)
+            joined.append(number_comparison(field, numeric(row["observedValue"]), currency,
+                                            target=target, operator=operator))
     next_check = ("위쪽 경계를 넘으면 이 가격 대기 조건을 다시 봅니다. "
                   "아래쪽 경계를 밑돌면 평균 가격을 다시 회복하는지 확인합니다. "
                   "신규 매수 검토에는 수급 등 진입 근거의 유지와 적용 중인 대기 조건 해제, 성과 검증 통과가 필요합니다."
                   if excluded else "주가가 정해진 범위에 머무는지, 위쪽이나 아래쪽으로 벗어나는지 확인합니다.")
     return {**result, "lead": "지금은 신규 매수를 보류합니다.",
             "reason": "주가가 평균 가격 주변의 진입 대기 범위에 있습니다.",
-            "range": observed + " " + bounds,
-            "support": "진입을 뒷받침한 수치도 확인됐습니다. " + " · ".join(joined) + "." if joined else "",
+            "range": band_rows(band, currency, facts, "대기 범위"),
+            "support": joined,
             "next": next_check}

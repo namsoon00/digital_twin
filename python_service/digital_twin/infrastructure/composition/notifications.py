@@ -226,9 +226,11 @@ def build_investment_alert_coverage_turn(settings):
         control = registry.control()
         return control.delivery_deployment_id or control.active_deployment_id
 
-    registry = stores.reasoning_engine_registry_store(settings)
+    # Keep dispatch's connections available even when an audit page is slow.
+    audit_settings = dict(settings, _mysqlPoolRole="alert-coverage", mysqlConnectionPoolSize="1")
+    registry = stores.reasoning_engine_registry_store(audit_settings)
     coverage = InvestmentAlertCoverageService(
-        stores.investment_alert_coverage_store(settings), delivery_deployment, settings
+        stores.investment_alert_coverage_store(audit_settings), delivery_deployment, settings
     )
     if not coverage.enabled():
         return None

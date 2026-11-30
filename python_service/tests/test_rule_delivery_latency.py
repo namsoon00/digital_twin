@@ -689,6 +689,19 @@ class RuleDeliveryLatencyTests(TestCase):
             release_audit.set()
             self.assertTrue(audit_finished.wait(2))
 
+    def test_coverage_reserves_one_connection_in_a_separate_pool(self):
+        from digital_twin.infrastructure.composition.notifications import build_investment_alert_coverage_turn
+
+        settings = {"mysqlConnectionPoolSize": "2", "_mysqlPoolRole": "realtime"}
+        with patch("digital_twin.infrastructure.operational_store", create=True) as stores:
+            turn = build_investment_alert_coverage_turn(settings)
+        self.assertTrue(callable(turn))
+        for store in (stores.reasoning_engine_registry_store, stores.investment_alert_coverage_store):
+            self.assertEqual("alert-coverage", store.call_args.args[0]["_mysqlPoolRole"])
+            self.assertEqual("1", store.call_args.args[0]["mysqlConnectionPoolSize"])
+        stores.notification_job_store.assert_called_once_with(settings)
+        self.assertEqual("realtime", settings["_mysqlPoolRole"])
+
 
 class RuleLatencyHistoryTests(StabilizationDatabaseCase):
     def _coverage_source(self, event_id, job_id, stamp, *, result=None, deployment=None, status="completed",

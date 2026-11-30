@@ -285,18 +285,29 @@ class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
                 for row in notification_rows:
                     context = _event_context(_mapping(row.get("payload_json")))
                     notifications_by_id[_text(row["job_id"])] = {**row, "context": context}
-            for subject in subjects.values():
-                subject_case_id = _text(subject.get("subject_case_id"))
-                if not subject_case_id or _text(subject.get("notification_job_id")) in notifications_by_id:
-                    continue
-                fallback = connection.execute(
-                    "SELECT job_id, status, last_error, payload_json, updated_at, created_at, processing_started_at "
-                    "FROM notification_jobs "
-                    "WHERE coverage_subject_case_id = %s AND message_type = %s AND created_at >= %s "
-                    "ORDER BY created_at DESC, job_id DESC LIMIT 1",
-                    (subject_case_id, INVESTMENT_INSIGHT, cutoff),
-                ).fetchone()
-                if fallback:
+            fallback_ids = sorted({
+                _text(subject.get("subject_case_id"))
+                for subject in subjects.values()
+                if _text(subject.get("subject_case_id"))
+                and _text(subject.get("notification_job_id")) not in notifications_by_id
+            })
+            if fallback_ids:
+                fallbacks = connection.execute(
+                    """
+                    SELECT wanted.case_id, job.job_id, job.status, job.last_error,
+                           job.payload_json, job.updated_at, job.created_at, job.processing_started_at
+                    FROM JSON_TABLE(%s, '$[*]' COLUMNS (case_id VARCHAR(191) PATH '$')) AS wanted
+                    JOIN notification_jobs AS job ON job.job_id = (
+                        SELECT candidate.job_id FROM notification_jobs AS candidate
+                        WHERE candidate.coverage_subject_case_id = wanted.case_id COLLATE utf8mb4_unicode_ci
+                          AND candidate.message_type = %s AND candidate.created_at >= %s
+                        ORDER BY candidate.created_at DESC, candidate.job_id DESC LIMIT 1
+                    )
+                    """,
+                    (json_dumps(fallback_ids), INVESTMENT_INSIGHT, cutoff),
+                ).fetchall()
+                for fallback in fallbacks:
+                    subject_case_id = _text(fallback["case_id"])
                     context = _event_context(_mapping(fallback.get("payload_json")))
                     if _text(context.get("investmentSubjectDecisionCaseId")) == subject_case_id:
                         notifications_by_subject[subject_case_id] = {**fallback, "context": context}

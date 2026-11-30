@@ -761,7 +761,10 @@ class NotificationQueueScheduler:
                     ), flush=True)
                 previous_status = status
             except Exception as error:
-                print("Investment alert coverage error: " + type(error).__name__, flush=True)
+                code = error.args[0] if error.args and isinstance(error.args[0], int) else None
+                print("Investment alert coverage error: " + json.dumps({
+                    "errorType": type(error).__name__, "mysqlErrorCode": code,
+                }), flush=True)
                 delay = 30
             self.coverage_stop.wait(delay)
 

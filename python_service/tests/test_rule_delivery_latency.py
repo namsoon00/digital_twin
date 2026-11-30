@@ -787,7 +787,11 @@ class RuleLatencyHistoryTests(StabilizationDatabaseCase):
             "INSERT INTO notification_jobs (job_id,account_id,message_type,symbol,created_at,updated_at,"
             "processing_started_at,status,last_error,text,payload_json) "
             "VALUES (%s,'coverage-account','investmentInsight','AAA',%s,%s,%s,'done','','',%s)",
-            (job, queued, receipt, claimed, json.dumps({"context": {"investmentSubjectDecisionCaseId": case}})),
+            (job, queued, receipt, claimed, json.dumps({"context": {
+                "investmentSubjectDecisionCaseId": case,
+                "finalAiDeliveryGate": {"decision": "send", "pushValueClass": "fixture"},
+                "relationChangeEvidence": {"largePayload": "x" * 10000},
+            }})),
         )
         for index, (completed, verified) in enumerate(((claimed, "true"), (receipt, True), (receipt, True))):
             self.sql(
@@ -800,6 +804,10 @@ class RuleLatencyHistoryTests(StabilizationDatabaseCase):
         self.assertEqual(1, second["pendingSourceCount"])
         self.assertEqual(job, second["latest"][0]["notificationJobId"])
         self.assertTrue(second["latest"][0]["terminal"])
+        self.assertEqual("fixture", second["latest"][0]["pushValueClass"])
+        with store.connect() as connection:
+            notification_context = store._notification_rows(connection, {job}, stamp)[job]["context"]
+        self.assertNotIn("relationChangeEvidence", notification_context)
         self.assertEqual(1, second["deliveryLatency"]["verifiedReceipts"])
         self.assertEqual(35, second["deliveryLatency"]["sourceToReceipt"]["p95Seconds"])
         self.assertEqual(5, second["deliveryLatency"]["notificationQueueWait"]["p95Seconds"])

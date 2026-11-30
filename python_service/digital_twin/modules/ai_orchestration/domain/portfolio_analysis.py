@@ -156,7 +156,7 @@ def validate_draft(value, data, *, synthesis=False):
 
 
 
-def admit_draft(value, data, *, synthesis=False):
+def admit_draft(value, data, *, synthesis=False, version=VERSION):
     expected = ["portfolio"] if synthesis else [s["symbol"] for s in data["subjects"]]
     dims = GLOBAL_DIMENSIONS if synthesis else DIMENSIONS
     if not isinstance(value, dict) or set(value) != set(expected):
@@ -167,7 +167,24 @@ def admit_draft(value, data, *, synthesis=False):
             continue
         for dim in dims:
             candidate = deepcopy(result)
-            candidate[symbol][dim] = value[symbol].get(dim)
+            claim = deepcopy(value[symbol].get(dim))
+            if version == BATCHED_VERSION and isinstance(claim, dict) and isinstance(claim.get("refs"), list):
+                for ref in claim["refs"]:
+                    if not isinstance(ref, dict) or not isinstance(ref.get("field"), str) or not ref["field"].startswith("data."):
+                        continue
+                    sid = ref.get("sourceId")
+                    if not isinstance(sid, str) or sid not in data["selectedSources"]:
+                        continue
+                    source = data["selectedSources"][sid]["data"]
+                    try:
+                        field(source, ref["field"])
+                    except ValueError:
+                        try:
+                            field(source, ref["field"][5:])
+                        except ValueError:
+                            continue
+                        ref["field"] = ref["field"][5:]
+            candidate[symbol][dim] = claim
             try:
                 validate_draft(candidate, data, synthesis=synthesis)
                 result[symbol][dim] = candidate[symbol][dim]

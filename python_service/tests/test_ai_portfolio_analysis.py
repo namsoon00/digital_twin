@@ -75,8 +75,20 @@ class PortfolioAnalysisTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(artifact["document"]["html"].encode()).hexdigest(), artifact["document"]["sha256"])
         self.assertIn("전체 4종목", artifact["body"])
         worker, runs, model, job = fake_worker(13, c.BATCHED_VERSION)
+        def wrapped_response(envelope, input_id):
+            result = response(envelope, input_id)
+            if envelope["phase"] == "write":
+                for claims in result.values():
+                    claims["portfolio"]["refs"][0]["field"] = "data.quantity"
+            return result
+        model.side_effect = wrapped_response
         while True:
             _, children = worker(job)
+            if runs.state["phase"] == "review" and runs.state["batch"]["subjects"][0]["symbol"] == "S0":
+                # A restart may encounter the saved raw reply and a draft
+                # created before support for schema wrapper paths.
+                runs.state["batch"]["draft"] = {symbol: {dim: c.missing_claim("이전 검증에서 보류")
+                    for dim in c.DIMENSIONS} for symbol in runs.state["batch"]["draft"]}
             if not children:
                 break
             job = children[0]

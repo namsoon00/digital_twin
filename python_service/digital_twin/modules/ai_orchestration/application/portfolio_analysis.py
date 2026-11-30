@@ -150,26 +150,30 @@ class PortfolioAnalysisWorker:
             data = self._data(run)
             response = self._call(job, run, "write", data)
             try:
-                run["batch"]["draft"] = contract.admit_draft(response, data)
+                run["batch"]["draft"] = contract.admit_draft(response, data, version=run["version"])
                 run["phase"] = "review"
             except (ValueError, TypeError):
                 rejected = {s["symbol"]: {d: contract.missing_claim("분석 결과의 인용·범위를 검증하지 못했습니다.") for d in contract.DIMENSIONS} for s in data["subjects"]}
                 self._batch_done(run, rejected)
         elif phase == "review":
-            data = self._review_data(run, self._data(run), run["batch"]["draft"])
+            data = self._data(run)
+            run["batch"]["draft"] = self._review_draft(run, data, run["batch"]["draft"])
+            data = self._review_data(run, data, run["batch"]["draft"])
             response = self._call(job, run, "review", data)
             self._batch_done(run, contract.reviewed(data["draft"], response, contract.DIMENSIONS))
         elif phase == "synthesis":
             data = contract.synthesis_data(run)
             response = self._call(job, run, "synthesis", data)
             try:
-                run["overallDraft"] = contract.admit_draft(response, data, synthesis=True)
+                run["overallDraft"] = contract.admit_draft(response, data, synthesis=True, version=run["version"])
                 run["phase"] = "synthesis-review"
             except (ValueError, TypeError):
                 run["overallDraft"] = {"portfolio": {d: contract.missing_claim("전체 종합의 근거 검증을 통과하지 못했습니다. 종목별 결과를 확인해 주세요.") for d in contract.GLOBAL_DIMENSIONS}}
                 self._finalize(run, run["overallDraft"]["portfolio"])
         elif phase == "synthesis-review":
-            data = self._review_data(run, contract.synthesis_data(run), run["overallDraft"])
+            data = contract.synthesis_data(run)
+            run["overallDraft"] = self._review_draft(run, data, run["overallDraft"], synthesis=True)
+            data = self._review_data(run, data, run["overallDraft"])
             response = self._call(job, run, "review", data)
             overall = contract.reviewed(data["draft"], response, contract.GLOBAL_DIMENSIONS)["portfolio"]
             self._finalize(run, overall)
@@ -184,6 +188,19 @@ class PortfolioAnalysisWorker:
         run["step"] = job["step"] + 1
         self.runs.checkpoint(job, run)
         return self._transition(run, job)
+
+    @staticmethod
+    def _review_draft(run, data, draft, synthesis=False):
+        # Reopen a saved author reply exactly once, before freezing the review.
+        # Existing review inputs and completed model steps retain their scope.
+        if run["version"] != contract.BATCHED_VERSION or run.get("work") or not run["execution"]:
+            return draft
+        previous = run["execution"][-1]
+        expected = "synthesis" if synthesis else "write"
+        if (previous["phase"] != expected or previous["promptVersion"] != run["version"] + "-" + expected
+                or contract.digest(previous["response"]) != previous["responseHash"]):
+            raise ValueError("portfolio-report-author-response-mismatch")
+        return contract.admit_draft(previous["response"], data, synthesis=synthesis, version=run["version"])
 
     @staticmethod
     def _review_data(run, data, draft):

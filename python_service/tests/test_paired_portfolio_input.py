@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from digital_twin.modules.reasoning.domain.validation_portfolio_input import (
     freeze_validation_portfolio_input, read_validation_portfolio_input,
@@ -41,7 +41,8 @@ class PairedPortfolioInputTests(unittest.TestCase):
 
     def test_capture_uses_the_frozen_portfolio_but_retains_independent_market_reads(self):
         from digital_twin.infrastructure import ontology_projection as api
-        from digital_twin.modules.reasoning.application.projection_input.capture import capture_graph_input
+        from digital_twin.modules.reasoning.application.projection_input import capture
+        capture_graph_input = capture.capture_graph_input
         from digital_twin.modules.reasoning.domain.reasoning_shadow import unpack_projection_runtime_contexts
         from projection_input_fixture import recorder, source_snapshot, TBOX
         snapshot = source_snapshot(as_of=STAMP)
@@ -77,11 +78,22 @@ class PairedPortfolioInputTests(unittest.TestCase):
         runtime_packet = freeze_validation_runtime_input(snapshot.account_id, source_id, STAMP, ["AAA"], frozen)
         frozen["temporalObservationWindows"] = {"changed": True}
         inputs.runtime_context = Mock(side_effect=AssertionError("frozen facts must not be read again"))
-        frozen_context = {**context, "validationRuntimeContexts": {snapshot.account_id: runtime_packet}}
-        captured = capture_graph_input(inputs, snapshot, ["AAA"], False, frozen_context, {}, Mock())
+        source_facts = [{"symbol": "AAA", "observedAt": STAMP}]
+        frozen_context = {**context, "validationRuntimeContexts": {snapshot.account_id: runtime_packet},
+                          "sourceFacts": source_facts, "semanticChangeSet": {"fingerprint": "fixture"}}
+        with patch.object(capture, "frozen_projection_runtime_context",
+                          wraps=capture.frozen_projection_runtime_context) as freeze:
+            captured = capture_graph_input(inputs, snapshot, ["AAA"], False, frozen_context, {}, Mock())
+        freeze.assert_called_once()
         self.assertEqual({"AAA": {"backend": "independent"}}, captured.runtime_context["temporalObservationWindows"])
         self.assertNotIn("telegramToken", captured.runtime_context["settings"])
         self.assertEqual("temporal-features-v2", captured.runtime_context["settings"]["_reasoningFeatureSetVersion"])
+        saved = unpack_projection_runtime_contexts(captured.runtime_context_packet)[snapshot.account_id]
+        self.assertEqual(row, saved["portfolioLifecycle"])
+        self.assertEqual(source_facts, saved["reasoningSourceFacts"])
+        self.assertEqual({"fingerprint": "fixture"}, saved["semanticChangeSet"])
+        captured.runtime_context["reasoningSourceFacts"][0]["observedAt"] = "changed"
+        self.assertEqual(STAMP, instance.last_runtime_contexts[snapshot.account_id]["reasoningSourceFacts"][0]["observedAt"])
         for account, source, stamp, symbols, receipt in (
             ("other", source_id, STAMP, ["AAA"], runtime_packet),
             (snapshot.account_id, "other", STAMP, ["AAA"], runtime_packet),

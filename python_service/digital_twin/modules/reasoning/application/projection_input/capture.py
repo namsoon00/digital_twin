@@ -117,11 +117,14 @@ def capture_graph_input(
                 return
         emit("runtime_context." + str(stage or "unknown"), **details)
 
-    validation_packets = (reasoning_context or {}).get("validationRuntimeContexts")
+    request_context = reasoning_context or {}
+    validation_packets = request_context.get("validationRuntimeContexts")
+    paired_validation = (
+        request_context.get("validationOnly") is True
+        and request_context.get("validationInputMode") == PAIRED_VALIDATION_INPUT_VERSION
+    )
     context_assembly_started = time.perf_counter()
-    if ((reasoning_context or {}).get("validationOnly") is True
-            and (reasoning_context or {}).get("validationInputMode") == PAIRED_VALIDATION_INPUT_VERSION
-            and validation_packets):
+    if paired_validation and validation_packets:
         runtime_context = read_validation_runtime_input(
             validation_packets.get(snapshot.account_id) or {}, snapshot.account_id,
             reasoning_source_snapshot_id(snapshot.account_id, snapshot.generated_at), snapshot.generated_at,
@@ -129,7 +132,6 @@ def capture_graph_input(
         )
         # Source facts are shared, while each release still owns its TBox and calculator.
         runtime_context["activeTBox"] = active_tbox
-        _inputs.last_runtime_contexts[snapshot.account_id] = frozen_projection_runtime_context(runtime_context)
     else:
         runtime_context = _inputs.runtime_context(
             snapshot,
@@ -147,38 +149,42 @@ def capture_graph_input(
     # The release owns feature semantics, including when replaying another
     # release's immutable observations. Never inherit its calculator version.
     feature_version = str(_inputs.settings.get("_reasoningFeatureSetVersion") or "")
-    if feature_version:
+    context_settings = runtime_context.get("settings") or {}
+    feature_version_changed = bool(
+        feature_version and feature_version != context_settings.get("_reasoningFeatureSetVersion")
+    )
+    if feature_version_changed:
         runtime_context["settings"] = {
-            **dict(runtime_context.get("settings") or {}),
+            **dict(context_settings),
             "_reasoningFeatureSetVersion": feature_version,
         }
-        _inputs.last_runtime_contexts[snapshot.account_id] = frozen_projection_runtime_context(runtime_context)
-    if ((reasoning_context or {}).get("validationOnly") is True
-            and (reasoning_context or {}).get("validationInputMode") == PAIRED_VALIDATION_INPUT_VERSION):
-        packet = dict((reasoning_context or {}).get("validationPortfolioContexts") or {}).get(snapshot.account_id)
+    if paired_validation:
+        packet = dict(request_context.get("validationPortfolioContexts") or {}).get(snapshot.account_id)
         runtime_context["portfolioLifecycle"] = read_validation_portfolio_input(
             packet or {}, snapshot.account_id,
             reasoning_source_snapshot_id(snapshot.account_id, snapshot.generated_at), snapshot.generated_at,
         )
-        _inputs.last_runtime_contexts[snapshot.account_id] = frozen_projection_runtime_context(runtime_context)
     source_facts = [
         dict(item)
-        for item in (reasoning_context or {}).get("sourceFacts") or []
+        for item in request_context.get("sourceFacts") or []
         if isinstance(item, dict)
     ]
     if source_facts:
-        lineage_started = time.perf_counter()
         runtime_context = {
             **dict(runtime_context or {}),
             "reasoningSourceFacts": source_facts,
-            "semanticChangeSet": dict(
-                (reasoning_context or {}).get("semanticChangeSet") or {}
-            ),
+            "semanticChangeSet": dict(request_context.get("semanticChangeSet") or {}),
         }
+    # All release settings, paired inputs and source lineage belong to the
+    # same snapshot. Capture the final isolated tree once for replay.
+    if paired_validation or feature_version_changed or source_facts:
+        freeze_started = time.perf_counter()
         _inputs.last_runtime_contexts[snapshot.account_id] = (
             frozen_projection_runtime_context(runtime_context)
         )
-        stage_timings["runtimeContextLineageFreezeMs"] = round((time.perf_counter() - lineage_started) * 1000)
+        stage_timings["runtimeContextEnrichmentFreezeMs"] = round(
+            (time.perf_counter() - freeze_started) * 1000
+        )
     stage_timings["runtimeContextEnrichmentMs"] = round((time.perf_counter() - enrichment_started) * 1000)
     packet_started = time.perf_counter()
     try:
@@ -216,7 +222,7 @@ def capture_graph_input(
             "runtimeContextAssemblyMs", "runtimeContextDecisionEpisodesMs",
             "runtimeContextTemporalWindowsMs", "runtimeContextCacheKeyMs",
             "runtimeContextFreezeMs", "runtimeContextCacheWriteMs", "runtimeContextCopyMs",
-            "runtimeContextEnrichmentMs", "runtimeContextLineageFreezeMs", "runtimeContextPacketMs",
+            "runtimeContextEnrichmentMs", "runtimeContextEnrichmentFreezeMs", "runtimeContextPacketMs",
         ) if key in stage_timings},
     )
     decision_memory = (

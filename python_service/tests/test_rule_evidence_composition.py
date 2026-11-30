@@ -561,7 +561,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
             rule["matched"] = True
         saved["decisionBrief"].update(IDENTITY, authority="typedb-materialized-decision-effects",
             checks=[{"ruleId": RELATIVE, "decisionEffect": "defer"}], unavailableCandidates=[{
-                "ruleId": RATE, "action": "BUY", "exclusionReasons": ["outside-allowed-actions"],
+                "ruleId": RATE, "action": "BUY", "decisionEffect": "support", "exclusionReasons": ["outside-allowed-actions"],
                 "hypotheses": [{"id": "hypothesis:buy", "executionEligible": False, "qualification": "observed", "outcomeCount": 4}]}])
         saved["hypotheses"] = [{"id": "hypothesis:buy", "qualification": {
             "status": "observed", "decisiveOutcomeCount": 4, "directionalHitRate": 0, "policy": {"activeFloor": 12}}}]
@@ -575,6 +575,19 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("최소 12건", " ".join(sections["decision-basis"]))
         self.assertIn("위쪽 경계를 넘으면", sections["next-check-contract"][0])
         self.assertIn("아래쪽 경계를 밑돌면", sections["next-check-contract"][0])
+        observed = deepcopy(waiting)
+        observed["customerEvents"][0].update(
+            sourceRuleIds=[RATE], ruleComparisons=[{"ruleId": RATE}],
+            decisionImpact={"status": "unchanged"})
+        result = compact_rulebox_summary(observed)
+        evidence = {key: rows for key, _, rows in result["sections"]}["decision-impact"]
+        split = evidence.index("현재 판단에 함께 쓰인 다른 규칙")
+        self.assertIn("금리", " ".join(evidence[:split]))
+        self.assertIn("대기 범위 약", evidence[split + 1])
+        self.assertIn("1% 아래~1.5% 위", evidence[split + 1])
+        self.assertNotIn("대기 범위", " ".join(evidence[:split]))
+        observed["current"]["decisionBrief"]["worldId"] = "unrelated"
+        self.assertNotIn("현재 판단에 함께 쓰인 다른 규칙", str(compact_rulebox_summary(observed)["sections"]))
         saved["decisionBrief"]["worldId"] = "unrelated"
         self.assertNotIn("적중률은 0%", str(compact_rulebox_summary(waiting)["sections"]))
 

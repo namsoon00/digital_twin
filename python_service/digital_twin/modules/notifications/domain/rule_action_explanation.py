@@ -6,7 +6,8 @@ from .composed_rule_presentation import AVERAGE_DAYS, number_comparison, selecte
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
 from .rule_event_presentation import ACTION_LABELS
-from .rule_observation_digest import band_rows, measured_bands
+from .relation_notice_focus import RULE_WORDS, notice_rule_ids
+from .rule_observation_digest import band_rows, compact_market_values, measured_bands
 
 
 SCOPE = ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")
@@ -32,15 +33,68 @@ def _results(entry, current):
     return ""
 
 
-def action_explanation(current, brief, judgment, selections, currency):
+def _decision_rules(current, brief, judgment):
     if (not judgment or current.get("proofIdentityVerified") is not True
             or brief.get("authority") != "typedb-materialized-decision-effects"
             or any(not current.get(k) or brief.get(k) != current[k] for k in SCOPE)):
         return {}
-    rules = {rule["id"]: rule for rule in current.get("rules") or []
-             if rule.get("id") and rule.get("matched") is True
-             and rule.get("evidenceUsableForJudgement") is True
-             and not rule.get("referenceOnly") and rule_notice_execution_proven(rule)}
+    return {rule["id"]: rule for rule in current.get("rules") or []
+            if rule.get("id") and rule.get("matched") is True
+            and rule.get("evidenceUsableForJudgement") is True
+            and not rule.get("referenceOnly") and rule_notice_execution_proven(rule)}
+
+
+def related_decision_measurements(current, brief, judgment, events, currency):
+    """Show other proven rules from the same decision, distinct from the alert trigger."""
+    rules = _decision_rules(current, brief, judgment)
+    if not rules or not events or any(e.get("policyState") or e.get("contextState") or e.get("strategyPhases")
+                                     or e.get("outcome") for e in events):
+        return []
+    if any(key in event and event[key] != current.get(key) for event in events for key in SCOPE):
+        return []
+    changed = {rid for event in events for rid in notice_rule_ids(event)}
+    linked = changed | {rid for event in events for rid in event.get("sourceRuleIds") or []}
+    candidates = [row for key in ("candidates", "unavailableCandidates") for row in brief.get(key) or []
+                  if row.get("action") in ACTION_LABELS and row.get("decisionEffect") == "support"
+                  and row.get("ruleId") in rules and row.get("exclusionReasons") in (None, [], ["outside-allowed-actions"])]
+    actions = {row["action"] for row in candidates if row["ruleId"] in linked}
+    if not actions:
+        return []
+    facts = snapshot_facts(current)
+    entry_deferred = (numeric(facts.get("quantity")) == 0 and "BUY" in actions
+                      and "BUY" not in (brief.get("candidateActions") or [])
+                      and any(r.get("action") == "BUY" and r.get("exclusionReasons") == ["outside-allowed-actions"]
+                              for r in candidates))
+    checks = [("매수 대기 기준", r["ruleId"]) for r in brief.get("checks") or []
+              if entry_deferred and r.get("decisionEffect") == "defer" and r.get("ruleId") in rules]
+    support = [(ACTION_LABELS[r["action"]] + " 검토 근거", r["ruleId"]) for r in candidates if r["action"] in actions]
+    rows, seen = [], set(changed)
+    for role, rid in checks + support:
+        if rid in seen:
+            continue
+        seen.add(rid)
+        measured = selected_measurements(judgment, {}, [{"sourceRuleIds": [rid]}], currency,
+                                         limit=2, cause_only=True, rule_labels={rid: rules[rid].get("label")})
+        if not measured:
+            continue
+        if role == "매수 대기 기준" and (bands := measured_bands(measured)):
+            values = band_rows(bands[0], currency, facts, "대기 범위")
+        else:
+            values, _ = compact_market_values(measured, currency, facts)
+        rule = rules[rid]
+        statement = (rule.get("claimContract") or {}).get("statement")
+        name = RULE_WORDS.get(statement, (rule.get("label") or "", ""))[0]
+        title = role + (" · " + name if name and name != rid else "")
+        rows.append(title + " — " + ". ".join(values))
+        if len(rows) == 2:
+            break
+    return rows
+
+
+def action_explanation(current, brief, judgment, selections, currency):
+    rules = _decision_rules(current, brief, judgment)
+    if not rules:
+        return {}
     entries = [row for key in ("unavailableCandidates", "candidates") for row in brief.get(key) or []
                if row.get("action") in ACTION_LABELS and row.get("ruleId") in rules
                and "blocked-action" not in (row.get("exclusionReasons") or [])

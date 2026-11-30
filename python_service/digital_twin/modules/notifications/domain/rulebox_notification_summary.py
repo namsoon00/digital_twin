@@ -13,7 +13,7 @@ from digital_twin.modules.notifications.domain.rule_event_presentation import (
 )
 from digital_twin.modules.notifications.domain.rule_policy_lifecycle import release_conclusion
 from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_policy_notice
-from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation
+from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation, related_decision_measurements
 from digital_twin.modules.notifications.domain.relation_notice_focus import (
     focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
 )
@@ -27,7 +27,7 @@ from digital_twin.modules.notifications.domain.composed_rule_presentation import
 )
 
 
-VERSION = "compact-rulebox-v16"
+VERSION = "compact-rulebox-v17"
 
 MARKET_CHANGES = {
     "observed": "주가 흐름을 살펴볼 조건이 처음 확인됐습니다.",
@@ -370,6 +370,18 @@ def _next(judgment, events, currency):
     return "이번 규칙의 구체적인 재확인 기준이 기록되지 않았습니다. 상세 근거에서 확인이 필요합니다."
 
 
+def _observation_with_decision_context(observation, current, brief, judgment, events, limits, currency):
+    extra = related_decision_measurements(current, brief, judgment, events, currency)
+    sections = []
+    for key, title, rows in observation["sections"]:
+        if key == "decision-impact" and extra and len(rows) < 7:
+            rows = rows + ["현재 판단에 함께 쓰인 다른 규칙", *extra[:7 - len(rows)]]
+        elif key == "decision-basis":
+            rows = rows + limits
+        sections.append((key, title, rows))
+    return {**observation, "sections": sections}
+
+
 def compact_rulebox_summary(packet):
     current, previous = packet.get("current") or {}, packet.get("previous") or {}
     events = packet.get("customerEvents") or []
@@ -403,10 +415,7 @@ def compact_rulebox_summary(packet):
     observation = observation_digest(packet, judgment, currency, VERSION) or correction_digest(packet, judgment, currency, VERSION)
     if observation and not any(row.get("decisionEffect") == "defer" for row in brief.get("checks") or []):
         limits = action_explanation(current, brief, judgment, [], currency).get("limits") or []
-        if limits:
-            observation["sections"] = [(key, title, rows + limits if key == "decision-basis" else rows)
-                                       for key, title, rows in observation["sections"]]
-        return observation
+        return _observation_with_decision_context(observation, current, brief, judgment, events, limits, currency)
     released_lead = release_conclusion(packet)
     lead = released_lead or policy_lead or _conclusion(judgment, events)
     impact = ((packet.get('policyLifecycle') or {}).get('decisionImpact') or {}) if judgment else {}
@@ -421,11 +430,7 @@ def compact_rulebox_summary(packet):
     limits = explanation.get("limits") or []
     focused_wait = explanation.get("range") and len(selections) == 2 and len(events) == 1 and not failed and not action and not policy_lead
     if observation and not focused_wait:
-        if limits:
-            observation["sections"] = [
-                (key, title, rows + limits if key == "decision-basis" else rows)
-                for key, title, rows in observation["sections"]]
-        return observation
+        return _observation_with_decision_context(observation, current, brief, judgment, events, limits, currency)
     if hypothesis_change:
         opposing = any(r.get("opposingDirections") for r in saved_composition(judgment).get("relationships") or [])
         rule_ids = {rid for event in events for rid in notice_rule_ids(event)}

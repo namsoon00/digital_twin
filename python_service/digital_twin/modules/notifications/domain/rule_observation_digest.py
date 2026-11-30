@@ -12,7 +12,7 @@ from .composed_rule_presentation import (
 )
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
-from .relation_notice_focus import VERSION as FOCUS_VERSION, changed_rule_rows, notice_rule_ids
+from .relation_notice_focus import VERSION as FOCUS_VERSION, changed_rule_rows, changed_rule_text, measurement_roles, notice_rule_ids
 from .relation_observation_language import hypothesis_words
 from .rule_event_presentation import ACTION_LABELS, event_impact, scoped_response_plan
 
@@ -211,7 +211,20 @@ def _measured_changes(current, previous, events, judgment, currency):
     return causes, rules, selections
 
 
-def compact_market_values(selections, currency, facts=None):
+def compact_market_values(selections, currency, facts=None, *, roles=None):
+    if roles:
+        groups = {}
+        for selected in selections:
+            own = roles.get(selected["ruleId"])
+            linked = {roles[rid] for rid in selected["nativeRuleIds"] if rid in roles}
+            label = own or (next(iter(linked)) if len(linked) == 1 else "")
+            groups.setdefault(label, []).append(selected)
+        values, proxies = [], set()
+        for label, rows in groups.items():
+            formatted, observed = compact_market_values(rows, currency, facts)
+            values.extend([label, *formatted] if label else formatted)
+            proxies.update(observed)
+        return values, proxies
     rows, relative = [], {}
     bands = measured_bands(selections)
     by_index = {idx: band for band in bands for idx in band["indices"]}
@@ -271,7 +284,7 @@ def correction_digest(packet, judgment, currency, summary_version):
     if not selections or any(rules[rid].get("evidenceUsableForJudgement") is not True for rid in causes):
         return None
 
-    values, relative = compact_market_values(selections, currency)
+    values, relative = compact_market_values(selections, currency, roles=measurement_roles(packet))
     proxies = sorted({name for name, _ in relative})
     mixed_proxies = len(proxies) > 1 and len({positive for _, positive in relative}) > 1
     facts = snapshot_facts(current)
@@ -289,10 +302,12 @@ def correction_digest(packet, judgment, currency, summary_version):
     next_rows = (["다음 시세에서 " + "·".join(proxies) + "와의 등락률 차이가 이어지는지 확인합니다."] if mixed_proxies
                  else ["새 자료에서 " + measurement_predicate(selected, currency) + " 조건이 이어지는지 확인합니다."
                        for selected in selections[:2]])
+    changes = changed_rule_rows(packet)
     return {"version": summary_version, "lead": lead, "judgment": judgment, "decisionImpact": impact,
             "focusContract": {"version": FOCUS_VERSION, "comparisonBasis": "previous-successful-relation-receipt",
-                              "changedRules": changed_rule_rows(packet), "marketSnapshotRole": "reference-only"},
+                              "changedRules": changes, "marketSnapshotRole": "reference-only"},
             "sections": [("notification-purpose", "알림 이유", [purpose]),
+                         ("changed-rules", "달라진 규칙", changed_rule_text(changes)),
                          ("decision-impact", "규칙에 사용된 수치", values),
                          ("decision-basis", "현재 판단", [decision]),
                          ("current-snapshot", "참고 시세", [market]),
@@ -314,7 +329,8 @@ def observation_digest(packet, judgment, currency, summary_version):
     names = list(dict.fromkeys(_name(s, rules) for s in selections))
     change = " · ".join(names + states)
     market_facts = snapshot_facts(current)
-    values, _ = compact_market_values(selections, currency, market_facts)
+    changes = changed_rule_rows(packet)
+    values, _ = compact_market_values(selections, currency, market_facts, roles=measurement_roles(packet))
     bands = measured_bands(selections)
     band = bands[0] if len(bands) == 1 and len(selections) == 2 else None
     if band and band["low"] <= band["actual"] <= band["high"]:
@@ -343,8 +359,10 @@ def observation_digest(packet, judgment, currency, summary_version):
     return {"version": summary_version, "observationDigestVersion": VERSION,
         "lead": lead, "judgment": judgment, "decisionImpact": impact,
         "focusContract": {"version": FOCUS_VERSION, "comparisonBasis": "previous-successful-relation-receipt",
-            "changedRules": changed_rule_rows(packet), "marketSnapshotRole": "reference-only"},
-        "sections": [("notification-purpose", "알림 이유" if band else "달라진 규칙", [change]),
+            "changedRules": changes, "marketSnapshotRole": "reference-only"},
+        "sections": [("notification-purpose", "알림 이유" if band else "달라진 규칙",
+                      changed_rule_text(changes) if not band and any(row["meaning"] for row in changes) else [change]),
+                     *(([("changed-rules", "달라진 규칙", changed_rule_text(changes))]) if band else []),
                      ("decision-impact", "규칙에 사용된 수치", values),
                      ("decision-basis", "관련 가설", hypotheses),
                      ("current-snapshot", "참고 시세", [market]),

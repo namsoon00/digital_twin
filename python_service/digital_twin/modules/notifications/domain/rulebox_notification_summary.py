@@ -14,7 +14,9 @@ from digital_twin.modules.notifications.domain.rule_event_presentation import (
 from digital_twin.modules.notifications.domain.rule_policy_lifecycle import release_conclusion
 from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_policy_notice
 from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation
-from digital_twin.modules.notifications.domain.relation_notice_focus import focus_relation_notice, notice_rule_ids
+from digital_twin.modules.notifications.domain.relation_notice_focus import (
+    focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
+)
 from digital_twin.modules.notifications.domain.rule_observation_digest import (
     compact_market_values, correction_digest, current_policy_lead, measurement_predicate, observation_digest, observation_judgment,
 )
@@ -25,7 +27,7 @@ from digital_twin.modules.notifications.domain.composed_rule_presentation import
 )
 
 
-VERSION = "compact-rulebox-v15"
+VERSION = "compact-rulebox-v16"
 
 MARKET_CHANGES = {
     "observed": "주가 흐름을 살펴볼 조건이 처음 확인됐습니다.",
@@ -182,6 +184,8 @@ def _measurements(current, previous, judgment, events, currency, transitions):
                 before_rules[rid] = {'conditions': event['previousConditions']}
     cause_ids = {rid for e in events for rid in notice_rule_ids(e)}
     strategy_ids = {rid for e in events if e.get("strategyPhases") for rid in e.get("sourceRuleIds") or []}
+    packet = {"current": current, "previous": previous, "customerEvents": events}
+    roles = measurement_roles(packet)
     used = cause_ids
     changed, unchanged, reference = [], [], []
     for event in events:
@@ -245,8 +249,9 @@ def _measurements(current, previous, judgment, events, currency, transitions):
             text = number_comparison(field, numeric(actual), currency, target=numeric(saved.get("value")),
                                      operator=operator, prior=numeric(older) if has_change else None,
                                      criterion="해제 기준" if resolution else "기준")
-            if label and len(cause_ids) > 1:
-                text = str(label) + " · " + text
+            grouping = roles.get(rule.get("id")) or (label if len(cause_ids) > 1 else "")
+            if grouping:
+                text = str(grouping) + " · " + text
             at = condition.get("observedAt")
             if at and at != current.get("observedAt"):
                 text += " · " + clock(at)
@@ -278,7 +283,13 @@ def _measurements(current, previous, judgment, events, currency, transitions):
                                events, currency, limit=max(2, 4 - len(policy_values)), cause_only=True,
                                rule_labels={r.get("id"): r.get("label") for r in current.get("rules") or []})
     if exact:
-        values, _ = compact_market_values(exact, currency, snapshot_facts(current))
+        candidate_roles = new_candidate_roles(packet)
+        known = {rid for s in exact for rid in (s["ruleId"], *s["nativeRuleIds"])}
+        missing = set(candidate_roles) - known if len(exact) + len(policy_values) <= 2 else set()
+        additional = selected_measurements(judgment, {}, [{"sourceRuleIds": sorted(missing)}],
+                                           currency, limit=2, cause_only=True) if missing else []
+        values, _ = compact_market_values(exact + additional, currency, snapshot_facts(current),
+                                          roles={**candidate_roles, **roles})
         return "\n".join(values + policy_values[:2]), exact
     result = _unique(changed + unchanged + reference)
     return ("\n".join(result[:3]) if result else "이번 변화의 비교 수치를 확인할 자료가 부족합니다."), []

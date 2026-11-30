@@ -532,10 +532,13 @@ def readable_relation_change(packet):
     notes.append("전체 근거: 가설 " + str(len(hypotheses)) + "개 · 규칙 " + str(len(rules)) + "개 · 측정 항목 " + str(len(current.get("facts") or [])) + "개")
     notes.append("다음 알림: 근거에 새로운 변화가 생기면 발송 간격을 확인해 알려드립니다.")
     parent = (packet.get("followUp") or {}).get("parentJobId")
+    from .relation_notice_focus import changed_rule_rows
+    changed = [r["text"] for r in changed_rule_rows(packet) if r.get("meaning")]
     return {"lead": lead, "title": event_summary.get("title"), "sections": [
         *(([("previous-alert", "이전 알림의 후속 변화", ["원본 알림 N-" + parent[:8].upper()])]) if parent else []),
         *(decision.get("sections", []) if policy_only else []),
         *event_summary.get("sections", []),
+        ("changed-rules", "달라진 규칙과 의미", changed),
         ("delivery-cause", "이번에 달라진 근거 · 규칙 데이터", causes),
         *([] if policy_only else decision.get("sections", [])),
         *stories,

@@ -148,11 +148,13 @@ def bind_policy_notice(summary, packet):
     other_events = [e for e in _rows(packet.get("customerEvents")) if not e.get("policyState")]
     if other_events:
         from .composed_rule_presentation import selected_measurements
+        from .relation_notice_focus import measurement_roles
         from .rule_observation_digest import compact_market_values
         previous = ((packet.get("previous") or {}).get("decisionBrief") or {}).get("judgment") or {}
         selections = selected_measurements(summary.get("judgment") or {}, previous, other_events,
                                           evidence["currency"], cause_only=True)
-        market_values, _ = compact_market_values(selections, evidence["currency"], snapshot_facts(packet.get("current") or {}))
+        market_values, _ = compact_market_values(selections, evidence["currency"], snapshot_facts(packet.get("current") or {}),
+                                                roles=measurement_roles(packet) if evidence["status"] == "complete" else None)
         required += ["함께 바뀐 근거: " + line for line in market_values]
     # Keep every cause and remaining restriction, even when several use the
     # same field. A reference measurement is never a substitute for a cause.

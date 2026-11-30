@@ -2,12 +2,27 @@
 
 from copy import deepcopy
 
+from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 
-VERSION = "relation-notice-focus-v1"
+from .relation_observation_language import hypothesis_words
+from .rule_event_presentation import ACTION_LABELS
+
+
+VERSION = "relation-notice-focus-v2"
 CHANGES = {"support-added": "지지 근거 추가", "support-removed": "지지 근거 해제",
            "counter-added": "반대 근거 추가", "counter-removed": "반대 근거 해제",
            "mixed-evidence": "근거 구성 변경", "observed": "처음 확인", "reactivated": "다시 확인",
            "invalidated": "조건 미충족 확인", "expired": "근거 만료"}
+SCOPE = ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")
+RULE_WORDS = {
+    "가격 상승 중 외국인·기관 합산 순매도 추정 이후 가격 반응을 검증하는 가설":
+        ("주가 상승 중 외국인·기관 순매도 추정",
+         "주가는 오르는데 외국인·기관 합산 수급이 순매도로 추정되는지 봅니다."),
+    "관심 종목 + 기준선 재시험 -> 진입 관찰 추론: 과도한 가격 이탈이 기준 경로로 수렴":
+        ("평균 가격 근처에서 매수 대기", "주가가 평균 가격 가까이에 머무는지 보고, 회복이 이어지는지 확인합니다."),
+    "관심 종목 + 기간 회복/매집 -> 진입 관찰 추론: 과도한 가격 이탈이 기준 경로로 수렴":
+        ("저점 이후 주가 회복 확인", "최근 저점에서 주가가 얼마나 회복했고, 이후에도 오르는 흐름이 이어지는지 봅니다."),
+}
 
 
 def notice_rule_ids(event):
@@ -21,10 +36,74 @@ def notice_rule_ids(event):
     return list(dict.fromkeys(comparisons)) or list(event.get("sourceRuleIds") or [])
 
 
+def _scoped_brief(current):
+    brief = current.get("decisionBrief") or {}
+    return brief if (current.get("proofIdentityVerified") is True
+                    and brief.get("authority") == "typedb-materialized-decision-effects"
+                    and all(current.get(key) and brief.get(key) == current[key] for key in SCOPE)) else {}
+
+
+def _candidate_names(brief, rule_ids, hypothesis_id=""):
+    return list(dict.fromkeys(ACTION_LABELS[row["action"]] for row in brief.get("candidates") or []
+        if row.get("action") in ACTION_LABELS and row.get("decisionEffect") == "support" and row.get("ruleId") in rule_ids
+        and (not hypothesis_id or any(h.get("id") == hypothesis_id for h in row.get("hypotheses") or []))))
+
+
+def _role(event, rid, kinds, brief):
+    purpose = event.get("purpose")
+    if purpose in {"management-policy", "execution-constraint"}:
+        return "계좌 관리 기준" if purpose == "management-policy" else "거래 가능 조건"
+    if event.get("contextState") or purpose == "context-evidence":
+        return "시장 상황 참고"
+    if event.get("strategyPhases"):
+        return "전략 단계 확인"
+    if kinds == {"counter-added"}:
+        hypothesis = event.get("hypothesis") or {}
+        names = _candidate_names(brief, event.get("sourceRuleIds") or [], hypothesis.get("id")) if hypothesis.get("id") else []
+        if len(names) == 1:
+            return names[0] + "에 신중할 근거"
+        topic, _ = hypothesis_words(hypothesis)
+        return "‘" + topic + "’을 다시 살펴볼 근거" if topic != "관찰 가설" else "기존 판단에 반대되는 근거"
+    if kinds & {"counter-removed", "support-removed", "invalidated", "expired", "mixed-evidence"}:
+        return ""
+    if "counter-added" in kinds:
+        return "서로 다른 판단에 쓰인 근거"
+    if kinds and kinds <= {"observed", "reactivated", "support-added"}:
+        names = _candidate_names(brief, {rid})
+        if names:
+            return "·".join(names) + " 검토를 뒷받침한 근거"
+        if any(row.get("ruleId") == rid and row.get("decisionEffect") == "defer" for row in brief.get("checks") or []):
+            return "판단을 기다리는 기준"
+        return "가설을 뒷받침한 조건"
+    return ""
+
+
+def _meaning(rule, event):
+    claim = rule.get("claimContract") or {}
+    if claim.get("statement") in RULE_WORDS:
+        return RULE_WORDS[claim["statement"]][1]
+    topic, explanation = hypothesis_words({"claimContract": claim})
+    if topic != "관찰 가설":
+        return explanation + "을 살피는 규칙입니다."
+    check = next((c for c in rule.get("nextChecks") or [] if isinstance(c, str) and 0 < len(c) <= 95), "")
+    if check:
+        return "확인할 내용은 ‘" + check.rstrip(".") + "’입니다."
+    fallback = {
+        "management-policy": "계좌에 설정한 관리 한도를 지키는지 확인합니다.",
+        "execution-constraint": "실제로 거래할 수 있는 조건인지 확인합니다.",
+    }.get(event.get("purpose"), "")
+    if fallback:
+        return fallback
+    topic, explanation = hypothesis_words(event.get("hypothesis") or {})
+    return "이 변화는 " + explanation + "을 살펴볼 때 함께 확인합니다." if topic != "관찰 가설" else ""
+
+
 def changed_rule_rows(packet):
     current = packet.get("current") or {}
     rules = {row.get("id"): row for snapshot in (packet.get("previous") or {}, current)
              for row in snapshot.get("rules") or []}
+    brief = _scoped_brief(current)
+    current_rules = {r.get("id"): r for r in current.get("rules") or []}
     rows, seen = [], set()
     for event in packet.get("customerEvents") or []:
         state = {"applied": "조건 적용", "updated": "적용 근거 변경", "released": "조건 해제"}.get(
@@ -32,9 +111,10 @@ def changed_rule_rows(packet):
         if event.get("policyState") == "applied" and not event.get("previousPolicyState"):
             state = "적용 처음 확인"
         for rid in notice_rule_ids(event):
-            own_changes = [CHANGES[change["kind"]] for change in event.get("evidenceChanges") or []
+            own_kinds = [change["kind"] for change in event.get("evidenceChanges") or []
                            if change.get("kind") in CHANGES and any((r.get("evidence") or {}).get("ruleId") == rid
                                for r in change.get("evidence") or [])]
+            own_changes = [CHANGES[kind] for kind in own_kinds]
             own_state = "·".join(dict.fromkeys(own_changes)) or state
             if (rid, own_state) in seen:
                 continue
@@ -44,9 +124,51 @@ def changed_rule_rows(packet):
             # Unknown internal IDs remain in the audit packet, not the prose.
             if not label or label == rid:
                 label = "연결된 조건"
-            rows.append({"ruleId": rid, "eventId": event.get("eventId"), "state": own_state,
-                         "text": str(label) + " · " + own_state})
+            kinds = set(own_kinds or [event.get("changeKind")])
+            witness = current_rules.get(rid) or {}
+            event_aligned = all(key not in event or event[key] == current.get(key) for key in SCOPE)
+            proven = (current.get("proofIdentityVerified") is True and rule_notice_execution_proven(witness)
+                      and witness.get("matched") is not False and witness.get("evidenceUsableForJudgement") is not False
+                      and not witness.get("referenceOnly") and event_aligned)
+            role = _role(event, rid, kinds, brief) if proven else ""
+            meaning = _meaning(rule, event) if event_aligned else ""
+            short_name = RULE_WORDS.get((rule.get("claimContract") or {}).get("statement"), (label, ""))[0]
+            rows.append({"ruleId": rid, "eventId": event.get("eventId"), "state": own_state, "role": role,
+                         "label": label, "meaning": meaning,
+                         "text": str(short_name) + " · " + own_state + (" — " + meaning if meaning else "")})
     return rows
+
+
+def measurement_roles(packet):
+    roles = {}
+    for row in changed_rule_rows(packet):
+        if row["role"]:
+            roles.setdefault(row["ruleId"], set()).add(row["role"])
+    return {rid: next(iter(values)) if len(values) == 1 else "서로 다른 판단에 쓰인 근거"
+            for rid, values in roles.items()}
+
+
+def new_candidate_roles(packet):
+    """Read confirmed support for a candidate introduced by this alert."""
+    current = packet.get("current") or {}
+    brief = _scoped_brief(current)
+    additions = set()
+    for event in packet.get("customerEvents") or []:
+        if any(key in event and event[key] != current.get(key) for key in SCOPE):
+            continue
+        impact = event.get("decisionImpact") or {}
+        if impact.get("status") == "changed":
+            additions.update(set((impact.get("current") or {}).get("candidateActions") or [])
+                             - set((impact.get("previous") or {}).get("candidateActions") or []))
+    rules = {r.get("id") for r in current.get("rules") or [] if rule_notice_execution_proven(r)
+             and r.get("matched") is True and r.get("evidenceUsableForJudgement") is True and not r.get("referenceOnly")}
+    eligible = additions & ACTION_LABELS.keys()
+    actions = {}
+    for row in brief.get("candidates") or []:
+        if row.get("action") in eligible and row.get("decisionEffect") == "support" and row.get("ruleId") in rules:
+            actions.setdefault(row["ruleId"], set()).add(row["action"])
+    return {rid: "·".join(label for code, label in ACTION_LABELS.items() if code in codes) + " 검토를 뒷받침한 근거"
+            for rid, codes in actions.items()}
 
 
 def focus_relation_notice(summary, packet):
@@ -66,9 +188,7 @@ def focus_relation_notice(summary, packet):
         if key == "notification-purpose":
             sections.append((key, title, rows))
             if transitions and not context_only:
-                selected = [row["text"] for row in transitions[:2]]
-                if len(transitions) > 2:
-                    selected.append("나머지 " + str(len(transitions) - 2) + "개 규칙은 상세에서 확인")
+                selected = changed_rule_text(transitions)
                 sections.append(("changed-rules", "달라진 규칙", selected))
             continue
         if key == "decision-impact" and title in {"핵심 수치", "근거 수치", "확인된 수치"}:
@@ -87,3 +207,8 @@ def focus_relation_notice(summary, packet):
         sections[index:index] = remaining
     result["sections"] = sections
     return result
+
+
+def changed_rule_text(transitions):
+    return [row["text"] for row in transitions[:2]] + (
+        ["나머지 " + str(len(transitions) - 2) + "개 규칙은 상세에서 확인"] if len(transitions) > 2 else [])

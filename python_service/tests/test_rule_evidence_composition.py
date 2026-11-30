@@ -550,7 +550,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         first = compact_rulebox_summary(packet)
         purposes = dict((key, values) for key, _, values in first["sections"])
         self.assertIn("관찰 기준으로 정한 가격 범위", purposes["notification-purpose"][0])
-        self.assertEqual(["현재가는 5일 평균보다 1.34% 위",
+        self.assertEqual(["가설을 뒷받침한 조건", "현재가는 5일 평균보다 1.34% 위",
                           "기준 범위 5일 평균 기준 1% 아래~1.5% 위 · 범위 안"], purposes["decision-impact"])
 
         waiting = deepcopy(packet)
@@ -593,6 +593,38 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertNotIn("+1.34%", " ".join(sections["decision-impact"]))
         self.assertEqual([RELATIVE], [r["ruleId"] for r in summary["focusContract"]["changedRules"]])
         self.assertEqual(saved, packet)
+
+        # The same notice can report an action's supporting premise and a
+        # different rule that argues against it. The counter cannot create SELL.
+        varied = observation_packet()
+        current = varied["current"]
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects",
+            candidates=[{"ruleId": RATE, "action": "BUY", "decisionEffect": "support",
+                         "hypotheses": [{"id": "hypothesis:buy"}]}])
+        for rule in current["rules"]:
+            rule["matched"] = True
+            if rule["id"] == RELATIVE:
+                rule["claimContract"] = {"statement": "가격 상승 중 외국인·기관 합산 순매도 추정 이후 가격 반응을 검증하는 가설"}
+        varied["customerEvents"][0].update(
+            changeKind="counter-added", sourceRuleIds=[RATE],
+            hypothesis={"id": "hypothesis:buy", "qualification": {"status": "observed"}},
+            decisionImpact={"status": "changed", "previous": {"candidateActions": []},
+                            "current": {"candidateActions": ["BUY"]}})
+        result = compact_rulebox_summary(varied)
+        sections = {key: rows for key, _, rows in result["sections"]}
+        self.assertIn("신규 매수에 신중할 근거", sections["decision-impact"])
+        self.assertIn("신규 매수 검토를 뒷받침한 근거", sections["decision-impact"])
+        self.assertNotIn("전량 매도 검토", str(sections["decision-impact"]))
+        self.assertIn("합산 수급이 순매도로 추정되는지", str(sections["changed-rules"]))
+
+        varied["customerEvents"][0].update(changeKind="support-added", sourceRuleIds=[RELATIVE])
+        brief["candidates"] = [{"ruleId": RELATIVE, "action": "SELL", "decisionEffect": "support"}]
+        result = compact_rulebox_summary(varied)
+        sections = {key: rows for key, _, rows in result["sections"]}
+        self.assertIn("전량 매도 검토를 뒷받침한 근거", sections["decision-impact"])
+        brief["worldId"] = "other-world"
+        self.assertNotIn("전량 매도 검토를 뒷받침한 근거", str(compact_rulebox_summary(varied)["sections"]))
 
     def test_observation_digest_preserves_previous_scope_and_separate_multi_rule_boundaries(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary

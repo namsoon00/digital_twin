@@ -52,7 +52,8 @@ class AITokenUsagePersistence:
                 "('','ai-token-allocation-budget-exhausted') LIMIT 1", (deadline,),
             ).fetchone())
         state = token_budget.reserve(self.runtime_settings, state, workload, clock, pool,
-            report_pair=report and prompt_version.endswith(("-write", "-synthesis")), protect_report=protect_report)
+            owner_report=report, report_pair=report and prompt_version.endswith(("-write", "-synthesis")),
+            protect_report=protect_report)
         self._save_execution_state(connection, scope, state, clock)
 
     def settle_tokens(self, connection, call, usage, now, not_started=False, pool=None, failed=False):

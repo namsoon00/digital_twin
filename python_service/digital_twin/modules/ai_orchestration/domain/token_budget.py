@@ -95,7 +95,7 @@ def usage_view(settings, state, now):
     return view
 
 
-def reserve(settings, state, workload, now, pool=None, *, report_pair=False, protect_report=False):
+def reserve(settings, state, workload, now, pool=None, *, owner_report=False, report_pair=False, protect_report=False):
     view = usage_view(settings, state, now)
     runway = RESERVATION * (2 if report_pair else 3 if protect_report else 1)
     if view["exhausted"] or (view["enabled"] and view["remainingTokens"] < runway):
@@ -108,7 +108,10 @@ def reserve(settings, state, workload, now, pool=None, *, report_pair=False, pro
     if limits:
         # Routing must leave at least two call reservations for author/review.
         runway = max(runway, RESERVATION * (3 if pool == "retrieval" else 1))
-        blocked = limits["chargedTokens"] + runway > limits["releasedTokens"]
+        # An explicit owner report can use the remaining daily allowance for
+        # its bounded review pair. Background work still follows hourly pacing.
+        available = view["dailyLimit"] if owner_report and pool == "completion" else limits["releasedTokens"]
+        blocked = limits["chargedTokens"] + runway > available
         if pool != "completion":
             blocked |= limits["preparationCharged"] + RESERVATION > limits["preparationLimit"]
         if pool == "retrieval":

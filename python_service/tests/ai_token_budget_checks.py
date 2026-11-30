@@ -46,6 +46,13 @@ def check_usage_and_budget(test):
     with test.assertRaises(AIControlBudgetWait):
         reserve(pair_settings, contender, "independent-observation", NOW, "completion", protect_report=True)
     test.assertIn("completion", reserve(pair_settings, contender, "independent-observation", NOW, "completion", report_pair=True)["pools"])
+    early = NOW.replace(hour=0)
+    with test.assertRaises(AIControlBudgetWait):
+        reserve(pair_settings, contender, "independent-observation", early, "completion", report_pair=True)
+    test.assertIn("completion", reserve(pair_settings, contender, "independent-observation", early, "completion",
+                                       owner_report=True, report_pair=True)["pools"])
+    with test.assertRaises(AIControlBudgetWait):
+        reserve(pair_settings, baseline, "independent-observation", early, "completion", owner_report=True, report_pair=True)
     for invalid in ({}, {"input_tokens": True, "output_tokens": 2}, {"input_tokens": -1, "output_tokens": 2},
                     {"input_tokens": 1.5, "output_tokens": 2}, {**USAGE, "cached_input_tokens": 90_000}):
         test.assertIsNone(usage_counts(invalid))

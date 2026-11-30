@@ -99,6 +99,10 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
         self.control.fail(job, "injected-terminal-failure", terminal=True)
         self.assertEqual("failed", self.runs.get(run["accountId"], run["analysisId"])["status"])
         self.assertIsNone(self.runs.existing(run["accountId"]))
+        latest = self.runs.status(self.runs.latest(run["accountId"]))
+        self.assertEqual("injected-terminal-failure", latest["waitReason"])
+        self.assertEqual(source()["snapshotAt"], latest["snapshotAt"])
+        self.assertIsNone(self.runs.latest("foreign-account"))
 
     def test_progress_children_final_report_are_atomic_and_resume_uses_same_response(self):
         run = self.create()
@@ -115,7 +119,13 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
             result, children = worker(job)
             if first:
                 call_count = len(calls)
-                original = self.control.insert
+                from digital_twin.modules.ai_orchestration.domain.validation_diagnostic import task_failure
+                with patch.object(self.control, "portfolio_report_writer", side_effect=ValueError("private payload")):
+                    with self.assertRaises(ValueError) as failed:
+                        self.control.complete(job, result, children)
+                diagnostic = task_failure("portfolio-report", failed.exception)[1]
+                self.assertEqual("completion-portfolio-report", diagnostic["reasonCode"])
+                self.assertNotIn("private payload", repr(diagnostic))
                 with patch.object(self.control, "insert", side_effect=RuntimeError("injected enqueue failure")):
                     with self.assertRaises(RuntimeError): self.control.complete(job, result, children)
                 result, children = worker(job)
@@ -127,5 +137,6 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
         report = self.runs.reports.get("analysis-test", saved["reportId"])
         self.assertEqual(4, report["coverage"]["subjects"])
         self.assertEqual(len(calls), len(report["execution"]))
+        self.assertEqual(4, len(calls))
         self.assertIsNone(self.runs.reports.get("other", saved["reportId"]))
         self.assertIsNone(self.runs.existing("analysis-test"))

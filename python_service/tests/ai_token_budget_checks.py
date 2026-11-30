@@ -36,6 +36,16 @@ def check_usage_and_budget(test):
     no_process = settle(reserve(settings, {}, "news-analysis", NOW), "news-analysis", None, not_started=True)
     test.assertEqual(0, usage_view(settings, no_process, NOW)["unknownTokensAllowance"])
     test.assertFalse(usage_view(settings, no_process, NOW)["exhausted"])
+    pair_settings = {"aiDailyTokenBudget": 600_000, "aiTokenBudgetPolicy": "paced-completion-v1"}
+    baseline = {"workloads": {"work": {"input_tokens": 420_000}}}
+    with test.assertRaises(AIControlBudgetWait):
+        reserve(pair_settings, baseline, "independent-observation", NOW, "completion", report_pair=True)
+    reviewed = reserve(pair_settings, baseline, "independent-observation", NOW, "completion")
+    test.assertEqual(100_000, reviewed["pools"]["completion"]["reservedTokens"])
+    contender = {"workloads": {"work": {"input_tokens": 350_000}}}
+    with test.assertRaises(AIControlBudgetWait):
+        reserve(pair_settings, contender, "independent-observation", NOW, "completion", protect_report=True)
+    test.assertIn("completion", reserve(pair_settings, contender, "independent-observation", NOW, "completion", report_pair=True)["pools"])
     for invalid in ({}, {"input_tokens": True, "output_tokens": 2}, {"input_tokens": -1, "output_tokens": 2},
                     {"input_tokens": 1.5, "output_tokens": 2}, {**USAGE, "cached_input_tokens": 90_000}):
         test.assertIsNone(usage_counts(invalid))

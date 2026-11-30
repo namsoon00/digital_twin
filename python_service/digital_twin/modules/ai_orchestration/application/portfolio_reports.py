@@ -21,7 +21,7 @@ class PortfolioReportService:
 
     def analysis(self, account_id, analysis_id=""):
         self._account(account_id)
-        run = self.analyses.get(account_id, analysis_id) if analysis_id else self.analyses.existing(account_id)
+        run = self.analyses.get(account_id, analysis_id) if analysis_id else self.analyses.latest(account_id)
         return self.analyses.status(run)
 
     def accounts(self):

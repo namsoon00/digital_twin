@@ -1,6 +1,6 @@
 """One locked daily row; no scan of historical prompts or call JSON is needed."""
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ..domain import token_budget
 
@@ -33,11 +33,26 @@ class AITokenUsagePersistence:
         self._save_execution_state(connection, key, {"signature": signature, "complete": len(rows) < 100,
                                                      "lastWakeCount": len(rows)}, now)
 
-    def reserve_tokens(self, connection, workload, now, pool):
+    def reserve_tokens(self, connection, workload, now, pool, prompt_version=""):
         clock = datetime.fromisoformat(now.replace("Z", "+00:00"))
         scope = "token-usage:" + now[:10]
         state = self._locked_execution_state(connection, scope, clock)
-        state = token_budget.reserve(self.runtime_settings, state, workload, clock, pool)
+        report = prompt_version.startswith("ai-portfolio-analysis-v2-")
+        protect_report = False
+        view = token_budget.usage_view(self.runtime_settings, state, clock)
+        allocation = view.get("allocation", {})
+        headroom = allocation.get("releasedTokens", 0) - allocation.get("chargedTokens", 0) if allocation else view["remainingTokens"]
+        if not report and view["enabled"] and headroom < 3 * token_budget.RESERVATION:
+            # Only reserve runway for a requested report that can run now or
+            # at the next hourly release. A provider outage holds no runway.
+            deadline = (clock + timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+            protect_report = bool(connection.execute(
+                "SELECT task_id FROM ai_control_tasks FORCE INDEX(ai_control_due) WHERE status='pending' "
+                "AND available_at<=%s AND capability='portfolio-report' AND last_error IN "
+                "('','ai-token-allocation-budget-exhausted') LIMIT 1", (deadline,),
+            ).fetchone())
+        state = token_budget.reserve(self.runtime_settings, state, workload, clock, pool,
+            report_pair=report and prompt_version.endswith(("-write", "-synthesis")), protect_report=protect_report)
         self._save_execution_state(connection, scope, state, clock)
 
     def settle_tokens(self, connection, call, usage, now, not_started=False, pool=None, failed=False):

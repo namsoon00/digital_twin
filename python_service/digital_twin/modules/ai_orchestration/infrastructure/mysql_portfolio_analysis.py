@@ -54,12 +54,26 @@ class MySQLPortfolioAnalysisStore(MySQLOperationalConnection):
                 return None
             raise
 
+    def latest(self, account):
+        active = self.existing(account)
+        if active:
+            return active
+        try:
+            with self.connect() as connection:
+                row = connection.execute("SELECT analysis_id FROM ai_portfolio_analyses WHERE account_id=%s "
+                    "ORDER BY created_at DESC,analysis_id DESC LIMIT 1", (account,)).fetchone()
+            return self.get(account, row["analysis_id"]) if row else None
+        except Exception as error:
+            if mysql_error_code(error) == 1146:
+                return None
+            raise
+
     def create(self, account, request_id, source, send_when_ready):
         request_identity(request_id)
-        run = {"version": contract.VERSION, "analysisId": digest([contract.VERSION, account, request_id]),
+        run = {"version": contract.BATCHED_VERSION, "analysisId": digest([contract.BATCHED_VERSION, account, request_id]),
                "accountId": account, "requestId": request_id, "source": source,
                "worldId": source["subjects"][0]["worldId"], "createdAt": stamp(), "status": "pending",
-               "phase": "read", "batchIndex": 0, "readRound": 0, "step": 0, "completedStep": -1,
+               "phase": "write", "batchIndex": 0, "readRound": 0, "step": 0, "completedStep": -1,
                "results": [], "execution": [], "sendWhenReady": bool(send_when_ready)}
         job = contract.task(run, 0)
         run["taskId"] = job["taskId"]
@@ -158,4 +172,5 @@ class MySQLPortfolioAnalysisStore(MySQLOperationalConnection):
             "reportId": run.get("reportId", ""), "taskStatus": task.get("status", "unknown"),
             "runtimeWait": runtime_wait,
             "waitReason": task.get("last_error", ""), "nextCheckAt": task.get("available_at", ""),
-            "completedModelSteps": len(run["execution"]), "sendWhenReady": run["sendWhenReady"]}
+            "completedModelSteps": len(run["execution"]), "snapshotAt": run["source"]["snapshotAt"],
+            "sendWhenReady": run["sendWhenReady"]}

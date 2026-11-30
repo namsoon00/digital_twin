@@ -11,7 +11,7 @@ POLICY = "paced-completion-v1"
 
 
 def execution_pool(workload, prompt_version=""):
-    if prompt_version.startswith("ai-portfolio-analysis-v1-"):
+    if prompt_version.startswith(("ai-portfolio-analysis-v1-", "ai-portfolio-analysis-v2-")):
         return "retrieval" if prompt_version.endswith("-read") else "completion"
     if workload == "independent-observation":
         if prompt_version.startswith("independent-observation-retrieval-"):
@@ -95,9 +95,10 @@ def usage_view(settings, state, now):
     return view
 
 
-def reserve(settings, state, workload, now, pool=None):
+def reserve(settings, state, workload, now, pool=None, *, report_pair=False, protect_report=False):
     view = usage_view(settings, state, now)
-    if view["exhausted"]:
+    runway = RESERVATION * (2 if report_pair else 3 if protect_report else 1)
+    if view["exhausted"] or (view["enabled"] and view["remainingTokens"] < runway):
         raise AIControlBudgetWait("token", view["resetAt"])
     track_pool = pool is not None
     pool = pool or execution_pool(workload)
@@ -106,7 +107,7 @@ def reserve(settings, state, workload, now, pool=None):
     limits = view.get("allocation")
     if limits:
         # Routing must leave at least two call reservations for author/review.
-        runway = RESERVATION * (3 if pool == "retrieval" else 1)
+        runway = max(runway, RESERVATION * (3 if pool == "retrieval" else 1))
         blocked = limits["chargedTokens"] + runway > limits["releasedTokens"]
         if pool != "completion":
             blocked |= limits["preparationCharged"] + RESERVATION > limits["preparationLimit"]

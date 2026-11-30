@@ -10,6 +10,7 @@ from .portfolio_report import digest, known
 from .insight_schema import obj, array, choice
 
 VERSION = "ai-portfolio-analysis-v1"
+BATCHED_VERSION = "ai-portfolio-analysis-v2"
 REPORT_VERSION = "ai-portfolio-report-v2"
 CAPABILITY = "portfolio-report"
 BATCH_SIZE = 3
@@ -38,7 +39,7 @@ def encoded(value):
 
 
 def task(run, step):
-    identity = [VERSION, run["analysisId"], step]
+    identity = [run["version"], run["analysisId"], step]
     if run.get("resumeRevision"):
         identity.append(run["resumeRevision"])
     return {"taskId": digest(identity), "accountId": run["accountId"],
@@ -46,44 +47,51 @@ def task(run, step):
             "analysisId": run["analysisId"], "step": step, "priority": 30, "question": "보유·관심 전체 보고서"}
 
 
-def schema(phase, data):
+def schema(phase, data, version=VERSION):
     if phase == "read":
         return obj({"sourceIds": {**array({"type": "string"}), "maxItems": 24}, "reason": TEXT})
     if phase == "review":
-        return obj({"approved": array({"type": "string"}), "issues": {**array(obj({"key": TEXT, "reason": TEXT})), "maxItems": 30}})
-    claim = obj({"text": TEXT, "status": choice(["supported", "partial", "unknown"]),
-                 "refs": {**array(obj({"sourceId": {"type": "string"}, "field": {"type": "string", "minLength": 1, "maxLength": 200}})), "maxItems": 6},
-                 "missing": {**array(TEXT), "maxItems": 5}})
+        limit = sum(len(claims) for claims in data["draft"].values()) if version == BATCHED_VERSION else 30
+        return obj({"approved": array({"type": "string"}), "issues": {**array(obj({"key": TEXT, "reason": TEXT})), "maxItems": limit}})
+    compact = version == BATCHED_VERSION
+    claim = obj({"text": {**TEXT, "maxLength": 280} if compact else TEXT, "status": choice(["supported", "partial", "unknown"]),
+                 "refs": {**array(obj({"sourceId": {"type": "string"}, "field": {"type": "string", "minLength": 1, "maxLength": 200}})), "maxItems": 3 if compact else 6},
+                 "missing": {**array(TEXT), "maxItems": 2 if compact else 5}})
     dims = GLOBAL_DIMENSIONS if phase == "synthesis" else DIMENSIONS
     keys = ["portfolio"] if phase == "synthesis" else [s["symbol"] for s in data["subjects"]]
     return obj({key: obj({dim: deepcopy(claim) for dim in dims}) for key in keys})
 
 
-def prompt(phase, data):
+def prompt(phase, data, version=VERSION):
     instruction = {
         "read": "자료 목록에서 아직 읽지 않은 원문/질문 답변을 sourceIds로 선택하라. 모든 종목의 사업/가치/외부 요인/질문 답변을 균형 있게 확인하라. 이미 읽은 자료가 충분하면 빈 배열. 본문 총량은 제한되며 거절된 큰 자료와 읽지 않은 자료는 미확인이다.",
         "write": "각 종목에 대해 지정된 모든 항목의 설명을 작성하라. refs는 selectedSources에 실제 포함된 sourceId와 원문 필드 경로다. 과거 연구의 부분/완료 상태와 판단 변화를 설명하라.",
         "synthesis": "검토를 통과한 모든 종목의 결과와 보유 현황을 종합하라. 일부 종목만 골라 전체 판단을 내리지 말라. 통화가 다른 금액을 합산하지 말고, 실제로 확인된 공통 위험만 연결하라. refs는 제공된 검토 결과의 claims.<항목>.text 또는 positions 필드를 가리킨다. 검토 결과 뒤에는 원자료 인용이 보존되어 있다.",
         "review": "독립 검토자다. draft의 모든 항목을 원자료와 대조하고 근거/시각/범위/인과/부분 답변/매매 권한을 검토하라. 특히 현재를 단정하는 과거자료, 근거 없는 숫자, 전쟁/금리의 추측성 인과, 과거 AI 의견을 사실로 인용하는 문제를 거절하라. approved에는 완전히 검토한 키(종목.항목)만 넣고 나머지는 issues에 이유를 써라. unknown도 설명이 정확하면 승인 가능하다. 원자료가 보이지 않으면 사실 주장을 승인하지 않는다."
     }[phase]
+    if version == BATCHED_VERSION:
+        instruction += ("\n작성 자료는 종목별 상한 안에서 선별했다. 잔여 자료를 읽었다고 표시하지 말라. "
+            "공용 시장 자료는 company 노출을 직접 증명하지 않는다. 근거 검토 단계의 citedSources에는 "
+            "초안에서 인용한 원문 값, 자료 시각, 공개 시각 및 사용 제한이 있다. 함께 제공된 근거가 부족하면 보류한다.")
     return RULES + "\n" + instruction + "\n" + encoded(data)
 
 
-def freeze(job, phase, data):
+def freeze(job, phase, data, version=VERSION):
     current = {key: job[key] for key in ("accountId", "symbol", "worldId", "taskId")}
-    body = prompt(phase, data)
+    body = prompt(phase, data, version)
     if len(body.encode()) > PROMPT_LIMIT:
         raise EvidenceContractError("portfolio-report-input-too-large")
-    return {"protocolVersion": VERSION, "promptVersion": VERSION + "-" + phase,
+    return {"protocolVersion": version, "promptVersion": version + "-" + phase,
             "current": current, "phase": phase, "data": deepcopy(data), "prompt": body,
-            "promptHash": hashlib.sha256(body.encode()).hexdigest(), "outputSchema": schema(phase, data)}
+            "promptHash": hashlib.sha256(body.encode()).hexdigest(), "outputSchema": schema(phase, data, version)}
 
 
 def validate_input(envelope):
     phase, data = envelope.get("phase"), envelope.get("data")
+    version = envelope.get("protocolVersion")
     if (phase not in {"read", "write", "synthesis", "review"} or not isinstance(data, dict)
-            or envelope.get("protocolVersion") != VERSION or envelope.get("promptVersion") != VERSION + "-" + phase
-            or envelope.get("prompt") != prompt(phase, data) or envelope.get("outputSchema") != schema(phase, data)
+            or version not in {VERSION, BATCHED_VERSION} or envelope.get("promptVersion") != version + "-" + phase
+            or envelope.get("prompt") != prompt(phase, data, version) or envelope.get("outputSchema") != schema(phase, data, version)
             or envelope.get("promptHash") != hashlib.sha256(envelope["prompt"].encode()).hexdigest()
             or len(envelope["prompt"].encode()) > PROMPT_LIMIT):
         raise EvidenceContractError("portfolio-report-frozen-input-mismatch")
@@ -140,7 +148,9 @@ def validate_draft(value, data, *, synthesis=False):
                     raise ValueError("report citation was not read")
                 source = records[ref["sourceId"]]
                 if not synthesis and source["symbol"] != symbol:
-                    raise ValueError("report citation crossed subject scope")
+                    from .portfolio_report_batch import shared_market
+                    if symbol not in source.get("publicMarketFor", []) or not shared_market(source):
+                        raise ValueError("report citation crossed subject scope")
                 field(source["data"], ref["field"])
     return deepcopy(value)
 
@@ -189,7 +199,7 @@ def source_record(symbol, kind, original_id, data, at=""):
             "originalId": original_id, "asOf": at, "data": deepcopy(data)}
 
 
-def inventory(subject, session, cutoff, *, snapshot_at=""):
+def inventory(subject, session, cutoff, *, snapshot_at="", include_company=False):
     records = []
     if session:
         for fact in session.checkpoint_inventory():
@@ -206,6 +216,14 @@ def inventory(subject, session, cutoff, *, snapshot_at=""):
         records.append(source_record(subject["symbol"], "dated-opinion", subject["opinion"]["taskId"], subject["opinion"], subject["opinion"]["at"]))
     if subject.get("position"):
         records.append(source_record(subject["symbol"], "position", subject["symbol"], subject["position"], snapshot_at or cutoff))
+    if include_company:
+        company = subject.get("companyReport") or {}
+        company_at = company.get("sourceCutoffAt", "")
+        if known(company_at, cutoff):
+            for group in ("recentFinancials", "annualFinancials"):
+                for entry in (company.get("evidence") or {}).get(group, [])[:4]:
+                    records.append(source_record(subject["symbol"], "company-report:" + group,
+                        company["reportId"] + ":" + digest(entry)[:16], entry, company_at))
     return {r["sourceId"]: r for r in records}
 
 
@@ -262,8 +280,14 @@ def synthesis_data(run):
                 "value": field(result["sources"][ref["sourceId"]]["data"], ref["field"]),
                 "asOf": result["sources"][ref["sourceId"]]["asOf"],
                 "kind": result["sources"][ref["sourceId"]]["kind"]} for ref in claim["refs"]]
+        coverage = result["sourceCoverage"]
+        position = result.get("position", {})
+        if run["version"] == BATCHED_VERSION:
+            coverage = {k: coverage[k] for k in ("available", "read", "unread", "graphLimitation") if k in coverage}
+            from .portfolio_report_batch import synthesis_claims
+            claims = synthesis_claims(claims, max(350, 95_000 // len(run["results"]) - len(encoded(position).encode()) - 550))
         item = source_record(result["symbol"], "reviewed-report-section", result["symbol"],
-                             {"claims": claims, "position": result.get("position", {}), "sourceCoverage": result["sourceCoverage"]}, result["analyzedAt"])
+                             {"claims": claims, "position": position, "sourceCoverage": coverage}, result["analyzedAt"])
         sources[item["sourceId"]] = item
     return {"subjects": [{k: s[k] for k in ("symbol", "name", "scope")} for s in run["source"]["subjects"]],
             "snapshotAt": run["source"]["snapshotAt"], "selectedSources": sources,

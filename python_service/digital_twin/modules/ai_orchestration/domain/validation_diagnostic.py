@@ -140,6 +140,14 @@ def validator_location(error):
     return location
 
 
+def completion_check(step, validate, *args):
+    try:
+        return validate(*args)
+    except ValueError as error:
+        error.completion_check = step
+        raise
+
+
 def task_failure(stage, error):
     execution = exception_diagnostic(error)
     if execution:
@@ -157,6 +165,12 @@ def task_failure(stage, error):
         return "validation:" + issue["reasonCode"], {"version": "ai-task-failure-v2", "stage": stage,
             "category": "validation", **issue, "rawErrorRetained": False}
     location = validator_location(error)
+    completion = getattr(error, "completion_check", "")
+    if completion:
+        reason = "completion-" + completion
+        return "validation:" + reason, {"version": "ai-task-failure-v2", "stage": stage,
+            "category": "validation", "reasonCode": reason, "completionCheck": completion,
+            **location, "rawErrorRetained": False}
     code = "validation:" + known if known else "validation:validator-contract:" + location["validator"] if location else type(error).__name__
     return code, {"version": "ai-task-failure-v1", "stage": stage,
                   "category": "data" if known == "current-facts-unavailable" else "validation" if isinstance(error, ValueError) else "application",

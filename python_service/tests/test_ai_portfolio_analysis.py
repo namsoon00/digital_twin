@@ -38,8 +38,9 @@ def run_fixture(count=4):
         "readRound": 0, "step": 0, "completedStep": -1, "results": [], "execution": [], "sendWhenReady": False}
 
 
-def fake_worker(count=4):
+def fake_worker(count=4, version=c.VERSION):
     state = run_fixture(count)
+    state.update(version=version, phase="write" if version == c.BATCHED_VERSION else "read")
     first = c.task(state, 0); state["taskId"] = first["taskId"]
     runs = SimpleNamespace(state=state)
     runs.get = lambda *_: deepcopy(runs.state)
@@ -73,6 +74,23 @@ class PortfolioAnalysisTests(unittest.TestCase):
         artifact = report_summary(report)
         self.assertEqual(hashlib.sha256(artifact["document"]["html"].encode()).hexdigest(), artifact["document"]["sha256"])
         self.assertIn("전체 4종목", artifact["body"])
+        worker, runs, model, job = fake_worker(13, c.BATCHED_VERSION)
+        while True:
+            _, children = worker(job)
+            if not children:
+                break
+            job = children[0]
+            runs.state["taskId"] = job["taskId"]
+        self.assertEqual(["write", "review", "write", "review", "synthesis", "review"],
+            [call.args[0]["phase"] for call in model.call_args_list])
+        self.assertEqual(13, runs.state["report"]["coverage"]["subjects"])
+        for call in model.call_args_list:
+            env = call.args[0]
+            c.validate_input(env)
+            if env["phase"] == "review":
+                self.assertNotIn("selectedSources", env["data"])
+                if len(env["data"]["draft"]) > 1:
+                    self.assertTrue(all(r["fields"]["quantity"]["value"] == 10 for r in env["data"]["citedSources"].values()))
 
     def test_cached_response_and_completed_transition_are_not_called_again(self):
         worker, runs, model, job = fake_worker(1)
@@ -105,6 +123,15 @@ class PortfolioAnalysisTests(unittest.TestCase):
         self.assertEqual("unknown", admitted["S0"]["portfolio"]["status"])
         env["data"]["subjects"][0]["symbol"] = "FOREIGN"
         with self.assertRaises(Exception): c.validate_input(env)
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import select
+        macro = {"sourceWorldId": "market:shared:global", "value": 4.25}
+        records = [c.source_record(symbol, "graph:macro-print", "macro-id", macro) for symbol in ("S0", "S1")]
+        selected, counts = select({r["sourceId"]: r for r in records}, ("S0", "S1"))
+        self.assertEqual(1, len(selected))
+        self.assertEqual({"S0": 1, "S1": 1}, counts)
+        other = deepcopy(records[1]); other["data"]["accountId"] = "acct"
+        selected, _ = select({records[0]["sourceId"]: records[0], other["sourceId"]: other}, ("S0", "S1"))
+        self.assertEqual(2, len(selected))
 
     def test_review_rejection_is_visible_and_not_sent_as_approved_claim(self):
         worker, runs, model, job = fake_worker(1)

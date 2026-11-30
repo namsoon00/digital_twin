@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renderAIReport, deliveryLabel } from "../../public/modules/reports/ai-report.mjs";
+import { renderAIReport, deliveryLabel, analysisLabel } from "../../public/modules/reports/ai-report.mjs";
 
 test("report retains dated partial answers, missing requirements and safe links", () => {
   const report = {title: "보고서", createdAt: "2026-11-02T05:00:00Z", snapshotAt: "2026-11-01T05:00:00Z", boundary: "과거 의견",
@@ -22,6 +22,8 @@ test("delivery completion is shown only with verified receipt", () => {
   assert.doesNotMatch(deliveryLabel({status: "delivered", receiptVerified: true, deliveryRoute: "ai-research"}), /전송 확인/);
   assert.match(deliveryLabel({status: "other-channel"}), /연구 봇으로만/);
   assert.match(deliveryLabel({status: "delivered", receiptVerified: true, deliveryRoute: "account", deliveredAt: "2026-11-02T05:00:00Z"}), /고객 채널 전송 확인.*서버 접수/);
+  assert.match(analysisLabel({status: "failed", phase: "review", completedSubjects: 12, totalSubjects: 13,
+    snapshotAt: "2026-11-02T01:00:00Z", waitReason: "ai-execution:quota"}), /12 \/ 13종목.*자료 기준.*모델 제공자 사용 한도/);
 });
 
 test("whole portfolio report renders every subject, scoped gaps and escaped citations", () => {

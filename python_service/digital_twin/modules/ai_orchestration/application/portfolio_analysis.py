@@ -1,9 +1,11 @@
 """One bounded model step per central task; checkpoints survive worker waits."""
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timezone
 
-from digital_twin.modules.reasoning.contracts import EvidenceContractError, EvidenceNotReady
+from digital_twin.modules.reasoning.contracts import EvidenceContractError, EvidenceNotReady, quote_use_assessment
 from ..domain import portfolio_analysis as contract
+from ..domain import portfolio_report_batch as batched
 
 
 def now():
@@ -16,8 +18,10 @@ class PortfolioAnalysisWorker:
         self.model, self.publisher, self.accounts = model, publisher, accounts
 
     def _prepare(self, run):
-        start = run["batchIndex"] * contract.BATCH_SIZE
-        subjects = run["source"]["subjects"][start:start + contract.BATCH_SIZE]
+        compact = run["version"] == contract.BATCHED_VERSION
+        size = batched.BATCH_SIZE if compact else contract.BATCH_SIZE
+        start = run["batchIndex"] * size
+        subjects = run["source"]["subjects"][start:start + size]
         active = {(s["accountId"], s["symbol"], s["worldId"]): s for s in self.subjects()}
         records, metadata = {}, {}
         for subject in subjects:
@@ -32,24 +36,35 @@ class PortfolioAnalysisWorker:
                 limitation = "subject-no-longer-active"
             packet = session.packet() if session else {}
             captured = now()
-            records.update(contract.inventory(subject, session, captured, snapshot_at=run["source"]["snapshotAt"]))
+            records.update(contract.inventory(subject, session, captured, snapshot_at=run["source"]["snapshotAt"], include_company=compact))
             metadata[subject["symbol"]] = {"capturedAt": captured, "sourceSnapshots": packet.get("sourceSnapshots", {}),
                 "quoteAssessment": packet.get("quoteAssessment", {}), "coverage": packet.get("coverage", {}),
                 "graphLimitation": limitation, "memoryCoverage": subject["coverage"]}
-        return {"subjects": [{k: s[k] for k in ("symbol", "name", "scope")} for s in subjects],
-                "records": records, "selected": contract.baseline(records), "metadata": metadata,
-                "trace": [], "draft": {}}
+            if compact:
+                metadata[subject["symbol"]]["quoteUse"] = quote_use_assessment(packet)
+        batch = {"subjects": [{k: s[k] for k in ("symbol", "name", "scope")} for s in subjects],
+                 "metadata": metadata, "trace": [], "draft": {}}
+        if compact:
+            selected, read = batched.select(records, metadata)
+            return {**batch, "selected": selected, "selectedCount": read,
+                    "availableCount": dict(Counter(r["symbol"] for r in records.values()))}
+        return {**batch, "records": records, "selected": contract.baseline(records)}
 
     @staticmethod
     def _data(run):
         batch = run["batch"]
+        if run["version"] == contract.BATCHED_VERSION:
+            return {"subjects": batch["subjects"], "snapshotAt": run["source"]["snapshotAt"],
+                    "selectedSources": batch["selected"], "quoteUse": {s: m["quoteUse"] for s, m in batch["metadata"].items()},
+                    "unreadBySubject": {s: batch["availableCount"].get(s, 0) - batch["selectedCount"].get(s, 0)
+                        for s in batch["metadata"]}}
         return {"subjects": batch["subjects"], "snapshotAt": run["source"]["snapshotAt"],
                 "sourceMetadata": batch["metadata"], "selectedSources": batch["selected"],
                 "unreadCount": len(batch["records"]) - len(batch["selected"]), "readTrace": batch["trace"]}
 
     def _call(self, job, run, phase, data):
         if not run.get("work"):
-            envelope = contract.freeze(job, phase, data)
+            envelope = contract.freeze(job, phase, data, run["version"])
             input_id = self.control.save_execution_input(job, envelope)
             if not input_id:
                 raise RuntimeError("portfolio-report-lease-lost")
@@ -63,7 +78,7 @@ class PortfolioAnalysisWorker:
             if (work.get("attempt") != job.get("attempts", 0)
                     or work["envelope"]["current"]["taskId"] != job["taskId"]):
                 previous = work["inputId"]
-                envelope = contract.freeze(job, phase, work["envelope"]["data"])
+                envelope = contract.freeze(job, phase, work["envelope"]["data"], run["version"])
                 input_id = self.control.save_execution_input(job, envelope)
                 if not input_id:
                     raise RuntimeError("portfolio-report-lease-lost")
@@ -88,18 +103,25 @@ class PortfolioAnalysisWorker:
             symbol = subject["symbol"]
             refs = {r["sourceId"] for c in claims[symbol].values() for r in c["refs"]}
             original = next(s for s in run["source"]["subjects"] if s["symbol"] == symbol)
-            available = sum(r["symbol"] == symbol for r in batch["records"].values())
-            read = sum(r["symbol"] == symbol for r in batch["selected"].values())
+            if run["version"] == contract.BATCHED_VERSION:
+                available = batch["availableCount"].get(symbol, 0)
+                read = batch["selectedCount"].get(symbol, 0)
+            else:
+                available = sum(r["symbol"] == symbol for r in batch["records"].values())
+                read = sum(r["symbol"] == symbol for r in batch["selected"].values())
             run["results"].append({**subject, "claims": claims[symbol], "analyzedAt": now(),
                 "position": original.get("position", {}), "sources": {k: batch["selected"][k] for k in refs},
                 "sourceCoverage": {"available": available, "read": read, "unread": available - read,
                     "omittedReads": [v for t in batch["trace"] for v in t.get("omitted", [])
-                        if not v.get("sourceId") or batch["records"][v["sourceId"]]["symbol"] == symbol],
+                        if not v.get("sourceId") or batch.get("records", {})[v["sourceId"]]["symbol"] == symbol],
                     **batch["metadata"][symbol]}, "openQuestions": original.get("openQuestions", [])})
         run.pop("batch", None)
         run["batchIndex"] += 1
         run["readRound"] = 0
-        run["phase"] = "read" if len(run["results"]) < len(run["source"]["subjects"]) else "synthesis"
+        if len(run["results"]) == len(run["source"]["subjects"]):
+            run["phase"] = "synthesis"
+        else:
+            run["phase"] = "write" if run["version"] == contract.BATCHED_VERSION else "read"
 
     def __call__(self, job):
         run = self.runs.get(job["accountId"], job["analysisId"])
@@ -134,7 +156,7 @@ class PortfolioAnalysisWorker:
                 rejected = {s["symbol"]: {d: contract.missing_claim("분석 결과의 인용·범위를 검증하지 못했습니다.") for d in contract.DIMENSIONS} for s in data["subjects"]}
                 self._batch_done(run, rejected)
         elif phase == "review":
-            data = {**self._data(run), "draft": run["batch"]["draft"]}
+            data = self._review_data(run, self._data(run), run["batch"]["draft"])
             response = self._call(job, run, "review", data)
             self._batch_done(run, contract.reviewed(data["draft"], response, contract.DIMENSIONS))
         elif phase == "synthesis":
@@ -147,7 +169,7 @@ class PortfolioAnalysisWorker:
                 run["overallDraft"] = {"portfolio": {d: contract.missing_claim("전체 종합의 근거 검증을 통과하지 못했습니다. 종목별 결과를 확인해 주세요.") for d in contract.GLOBAL_DIMENSIONS}}
                 self._finalize(run, run["overallDraft"]["portfolio"])
         elif phase == "synthesis-review":
-            data = {**contract.synthesis_data(run), "draft": run["overallDraft"]}
+            data = self._review_data(run, contract.synthesis_data(run), run["overallDraft"])
             response = self._call(job, run, "review", data)
             overall = contract.reviewed(data["draft"], response, contract.GLOBAL_DIMENSIONS)["portfolio"]
             self._finalize(run, overall)
@@ -162,6 +184,12 @@ class PortfolioAnalysisWorker:
         run["step"] = job["step"] + 1
         self.runs.checkpoint(job, run)
         return self._transition(run, job)
+
+    @staticmethod
+    def _review_data(run, data, draft):
+        if run["version"] == contract.BATCHED_VERSION:
+            return batched.review_data(data, draft)
+        return {**data, "draft": draft}
 
     @staticmethod
     def _finalize(run, overall):

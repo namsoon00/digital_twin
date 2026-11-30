@@ -29,6 +29,7 @@ from .mysql_task_dispatch import AITaskDispatchPersistence
 from .mysql_diagnostic_progress import DiagnosticProgressPersistence, SCHEMA as DIAGNOSTIC_SCHEMA
 from .mysql_token_usage import AITokenUsagePersistence
 from ..domain.token_budget import usage_counts, RESERVATION, execution_pool
+from ..domain.validation_diagnostic import completion_check
 from .mysql_activity import AIActivityPersistence, SCHEMA as ACTIVITY_SCHEMA
 from .mysql_opinion_memory import OpinionMemoryPersistence, SCHEMA as OPINION_SCHEMA, APPROVED_RESULT_SQL, APPROVED_NARRATIVE_SQL
 from .mysql_commit_confirmation import confirm_artifact_commit, confirmed_transaction, call_completion_confirmed, call_admission_confirmed
@@ -214,20 +215,20 @@ class MySQLAIControlStore(RejectionFeedbackPersistence, ReadContinuationPersiste
                 saved_result.setdefault("resumption", {})["coalescedTaskCount"] = self.coalesce_observations(connection, job, now)
             development = getattr(self, "development_writer", None)
             if development is not None and job["capability"] in OBSERVATIONS and saved_result.get("summary"):
-                saved_result["development"] = development(connection, job, saved_result)
+                saved_result["development"] = completion_check("development", development, connection, job, saved_result)
             portfolio = getattr(self, "portfolio_report_writer", None)
             if portfolio is not None:
-                portfolio(connection, job, saved_result, saved_children)
+                completion_check("portfolio-report", portfolio, connection, job, saved_result, saved_children)
             agenda = getattr(self, "agenda_writer", None)
             if agenda is not None and job["capability"] != "portfolio-report":
-                saved_result["brain"] = agenda(connection, job, saved_result, saved_children)
+                saved_result["brain"] = completion_check("brain-memory", agenda, connection, job, saved_result, saved_children)
             knowledge = getattr(self, "knowledge_writer", None)
             if knowledge is not None and job["capability"] in OBSERVATIONS and (saved_result.get("summary") or saved_result.get("retrievalInputIds")):
-                saved_result["knowledge"] = knowledge(connection, job, saved_result)
+                saved_result["knowledge"] = completion_check("research-knowledge", knowledge, connection, job, saved_result)
             writer = getattr(self, "outbox_writer", None)
             if writer is not None and job["capability"] in OBSERVATIONS and saved_result.get("summary"):
-                saved_result["publication"] = writer(connection, job, saved_result)
-            saved_result["opinionRecordIds"] = self.record_opinions(connection, job, saved_result)
+                saved_result["publication"] = completion_check("publication", writer, connection, job, saved_result)
+            saved_result["opinionRecordIds"] = completion_check("opinion-memory", self.record_opinions, connection, job, saved_result)
             connection.execute("UPDATE ai_control_tasks SET result_json=%s WHERE task_id=%s",
                                (json.dumps(saved_result, ensure_ascii=False), job["taskId"]))
             for child in saved_children:
@@ -537,7 +538,7 @@ class MySQLAIControlStore(RejectionFeedbackPersistence, ReadContinuationPersiste
                     raise AIControlBudgetWait("call", reset)
                 connection.execute("UPDATE ai_control_budget SET used_count=used_count+1 WHERE day_key=%s", (day,))
             pool = execution_pool(workload, prompt_version)
-            self.reserve_tokens(connection, workload, now, pool)
+            self.reserve_tokens(connection, workload, now, pool, prompt_version)
             connection.execute("INSERT INTO ai_control_calls (call_id,workload,status,task_id,prompt_hash,started_at) VALUES (%s,%s,'running',%s,%s,%s)", (call_id, workload, task_id[:64], prompt_hash, now))
             metrics = {"tokenReservation": RESERVATION, "tokenPool": pool, "promptVersion": prompt_version}
             connection.execute("INSERT INTO ai_control_call_metrics (call_id,metrics_json) VALUES (%s,%s)",

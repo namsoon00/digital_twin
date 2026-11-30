@@ -134,9 +134,18 @@ def managed_background_call(callback, deferred_result=None):
         # Central reasoning must not wait behind an entire historical replay.
         # Each pool admits one turn; memory pressure and the shared model-process
         # limiter still apply. Other research workers retain their shared slot.
-        pool = {"ai-evidence": "evidence-capacity", "ai-control": "central-ai-capacity"}.get(worker, "background-capacity")
-        _managed_capacity = BackgroundCapacity(data_dir() / pool,
-            realtime_reader=RealtimeActivity(data_dir() / "realtime-activity.lock").active)
+        ai_pool = {"ai-evidence": "evidence-capacity", "ai-control": "central-ai-capacity"}.get(worker)
+        root = data_dir()
+        if ai_pool:
+            # Source updates can arrive less than 20 seconds apart. Sample
+            # actual lock ownership so that brief idle gaps still admit one
+            # turn. Realtime work can take its lock again at any point.
+            realtime = RealtimeActivity(root / "realtime-activity.lock", quiet_seconds=0)
+            realtime_reader = lambda: not realtime.wait_until_idle(20)
+        else:
+            realtime_reader = RealtimeActivity(root / "realtime-activity.lock").active
+        _managed_capacity = BackgroundCapacity(root / (ai_pool or "background-capacity"),
+                                               realtime_reader=realtime_reader)
     with _managed_capacity.acquire() as admitted:
         return callback() if admitted else deferred_result
 

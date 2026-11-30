@@ -39,6 +39,32 @@ class BackgroundCapacityTests(unittest.TestCase):
             with guard.acquire() as admitted:
                 self.assertTrue(admitted)
 
+    def test_ai_turns_use_the_first_unlocked_gap(self):
+        from digital_twin.infrastructure.realtime_activity import RealtimeActivity
+        with tempfile.TemporaryDirectory() as directory:
+            live = RealtimeActivity(Path(directory) / "realtime-activity.lock")
+            for worker in ("ai-control", "ai-evidence", "model-review"):
+                with self.subTest(worker=worker), patch.dict(os.environ, {
+                    "ORBIT_BACKGROUND_ADMISSION": "1", "ORBIT_BACKGROUND_WORKER": worker,
+                }), patch("digital_twin.infrastructure.settings.data_dir", return_value=Path(directory)), \
+                        patch.object(api, "_managed_capacity", None), \
+                        patch.object(api, "host_memory_pressure", return_value="normal"), patch("builtins.print"):
+                    with live.turn():
+                        pass
+                    expected = "deferred" if worker == "model-review" else "ran"
+                    self.assertEqual(expected, api.managed_background_call(lambda: "ran", "deferred"))
+
+    def test_realtime_probe_wait_has_a_deadline(self):
+        from digital_twin.infrastructure.realtime_activity import RealtimeActivity
+        with tempfile.TemporaryDirectory() as directory:
+            activity = RealtimeActivity(Path(directory) / "live.lock", quiet_seconds=0)
+            clock = Mock(side_effect=[10, 10, 10.25, 10.5])
+            sleep = Mock()
+            with activity.turn():
+                self.assertFalse(activity.wait_until_idle(0.5, monotonic=clock, sleep=sleep))
+            self.assertEqual([0.25, 0.25], [call.args[0] for call in sleep.call_args_list])
+            self.assertTrue(activity.wait_until_idle(0.5))
+
     def test_compiled_batch_is_bounded_independently_of_native_writer_limits(self):
         from digital_twin.modules.reasoning.application.independent_reasoning_engine import IndependentReasoningJobRunner
         runner = IndependentReasoningJobRunner(Mock(), Mock(), Mock(), settings={

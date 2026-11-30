@@ -44,3 +44,13 @@ class RealtimeActivity:
             return self.clock() - os.fstat(fd).st_mtime < self.quiet_seconds
         finally:
             os.close(fd)
+
+    def wait_until_idle(self, timeout, *, monotonic=time.monotonic, sleep=time.sleep):
+        """Probe for an idle gap without holding a lock between attempts."""
+        deadline = monotonic() + timeout
+        while self.active():
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return False
+            sleep(min(0.25, remaining))
+        return True

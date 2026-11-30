@@ -531,6 +531,7 @@ def ai_control_command(args) -> int:
     while True:
         telemetry = []
         stage = "runtime-heartbeat"
+        delay = 60
         try:
             # Liveness is recorded even when memory/capacity defers the turn.
             # Reuse the ledger instead of running schema setup every minute.
@@ -550,6 +551,8 @@ def ai_control_command(args) -> int:
             result = preflight or managed_background_call(
                 execute_turn, {"status": "resource-deferred"},
             )
+            if result.get("status") == "resource-deferred":
+                delay = 15
             pulse(result.get("status"))
             if telemetry:
                 result = {**result, "telemetryFailures": telemetry}
@@ -564,7 +567,7 @@ def ai_control_command(args) -> int:
                               "failure": {"stage": stage, **diagnostic}}), flush=True)
         if args.ai_control_action == "once" or managed_background_should_retire():
             return 0
-        stop.wait(60)
+        stop.wait(delay)
 
 
 def ai_inference_command(args) -> int:

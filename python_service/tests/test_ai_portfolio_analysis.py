@@ -132,6 +132,19 @@ class PortfolioAnalysisTests(unittest.TestCase):
         other = deepcopy(records[1]); other["data"]["accountId"] = "acct"
         selected, _ = select({records[0]["sourceId"]: records[0], other["sourceId"]: other}, ("S0", "S1"))
         self.assertEqual(2, len(selected))
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import financial_excerpt, review_data
+        published = {"observationId": "filing", "period": "2025-12-31", "publishedAt": "2026-04-01",
+            "metrics": [{"key": "revenue", "period": "2025-12-31", "currency": "KRW", "value": 250,
+                         "scope": "CFS", "sourceDocumentId": "filing-1", "provider": "OpenDART", "unused": "x" * 10_000,
+                         "comparison": {"previousPeriod": "2024-12-31", "previousValue": 200, "basis": "year-over-year"}}]}
+        excerpt = financial_excerpt(published)
+        self.assertEqual(250, excerpt["metrics"][0]["value"])
+        self.assertNotIn("unused", excerpt["metrics"][0])
+        filing = c.source_record("S0", "company-report:annualFinancials", "filing", excerpt, "2026-04-01")
+        draft = {"S0": {"business": {"refs": [{"sourceId": filing["sourceId"], "field": "metrics.0.comparison.previousValue"}]}}}
+        witness = review_data({"selectedSources": {filing["sourceId"]: filing}}, draft)["citedSources"][filing["sourceId"]]
+        self.assertEqual(200, witness["fields"]["metrics.0.comparison.previousValue"]["value"])
+        self.assertEqual("filing-1", witness["fields"]["metrics.0.comparison.previousValue"]["context"]["sourceDocumentId"])
 
     def test_review_rejection_is_visible_and_not_sent_as_approved_claim(self):
         worker, runs, model, job = fake_worker(1)

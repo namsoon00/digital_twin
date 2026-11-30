@@ -10,17 +10,55 @@ SOURCE_GROUPS = (
     ("graph:stock", "graph:crypto-asset", "graph:quote"),
     ("graph:company-financial-state", "company-report:recentFinancials"),
     ("graph:valuation-input-bundle", "graph:valuation-assessment", "graph:earnings-scenario-observation"),
-    ("graph:macro-print", "graph:market-proxy-observation"),
+    ("graph:macro-print",),
     ("reviewed-research", "graph:research-evidence"),
     ("company-report:annualFinancials", "graph:company", "graph:business-profile"),
     ("graph:relative-performance-observation", "graph:price-path", "graph:price-bar"),
+    ("graph:market-proxy-observation",),
     ("graph:data-quality", "graph:coverage-gap", "graph:data-quality-status"),
     ("graph:news-article", "dated-opinion"),
 )
 PROVENANCE = ("sourceAsOf", "publishedAt", "observedAt", "provider", "source", "sourceUrl", "period", "reportPeriod", "currency", "unit",
               "sourceTimestampPresent", "sourceTimestampState", "freshnessStatus", "freshnessReferenceState",
               "judgementEvidenceUsable", "valuationDecisionEligible", "admission", "governance", "status", "label", "title",
-              "reviewStatus", "evidence", "missing")
+              "reviewStatus", "evidence", "missing", "frequency", "durationBasis", "scope", "official", "derived",
+              "sourceDocumentId", "sourceMetric", "sourceReferences", "previousPeriod", "currentPeriod", "basis")
+FINANCIAL_METRICS = ("revenue", "operatingIncome", "netIncome", "operatingCashFlow", "freeCashFlow", "capitalExpenditure",
+                     "totalDebt", "stockBasedCompensation", "earningsPerShare")
+FINANCIAL_FIELDS = ("key", "label", "value", "period", "periodStart", "durationBasis", "currency", "unit", "scope",
+                    "official", "derived", "provider", "sourceDocumentId", "sourceMetric", "sourceUrl")
+QUOTE_FIELDS = ("id", "label", "symbol", "kind", "market", "currency", "currentPrice", "previousClose", "priceChangeRate",
+                "changeRate", "change24h", "change7d", "ma5", "ma20", "ma60", "ma5Distance", "ma20Distance", "ma60Distance",
+                "ma20Slope", "ma60Slope", "volume", "volume24h", "volumeRatio", "marketCap", "positionAccountWeight",
+                "positionRole", "profitLossRate", "investorFlowComplete", "foreignNetVolume", "institutionNetVolume",
+                "investorFlowSourceAsOf", "source", "provider", "asOf", "sourceAsOf", "sourceTimestampPresent", "sourceTimestampState",
+                "judgementEvidenceUsable", "freshnessStatus", "freshnessReferenceState", "freshnessGateReason", "maxAgeMinutes",
+                "marketSessionStatus", "admission", "governance", "sourceWorldId", "sourceSnapshotId", "sourceEntityId")
+
+
+def quote_excerpt(fact):
+    return {key: fact[key] for key in QUOTE_FIELDS if key in fact}
+
+
+def financial_excerpt(entry):
+    """Keep whole reported values with their scope, periods and source identity."""
+    candidates = {row.get("key"): row for row in entry.get("metrics", []) if isinstance(row, dict)}
+    metrics = []
+    for key in FINANCIAL_METRICS:
+        row = candidates.get(key) or {}
+        if row.get("value") is None:
+            continue
+        metric = {key: row[key] for key in FINANCIAL_FIELDS if key in row}
+        if row.get("sourceReferences"):
+            metric["sourceReferences"] = row["sourceReferences"][:1]
+        comparison = row.get("comparison") or {}
+        if comparison:
+            metric["comparison"] = {key: comparison[key] for key in ("basis", "previousPeriod", "previousValue",
+                "currentPeriod", "currentValue", "changePct", "previousSource", "source") if key in comparison}
+        metrics.append(metric)
+        if len(metrics) == 5:
+            break
+    return {key: entry[key] for key in ("observationId", "period", "frequency", "publishedAt") if key in entry} | {"metrics": metrics}
 
 
 def shared_market(record):

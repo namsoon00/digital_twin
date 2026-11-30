@@ -207,6 +207,9 @@ def inventory(subject, session, cutoff, *, snapshot_at="", include_company=False
             view = fact
             if fact.get("historicalDocumentReference") or fact.get("questionSourceReference"):
                 view = session.read_document(fact["id"])["facts"][0]
+            if include_company and fact["kind"] in {"stock", "crypto-asset", "quote"}:
+                from .portfolio_report_batch import quote_excerpt
+                view = quote_excerpt(view)
             records.append(source_record(subject["symbol"], "graph:" + fact["kind"], fact["id"], view,
                                         fact.get("sourceAsOf") or fact.get("publishedAt") or fact.get("asOf", "")))
     for answer in subject.get("answers", []):
@@ -217,13 +220,19 @@ def inventory(subject, session, cutoff, *, snapshot_at="", include_company=False
     if subject.get("position"):
         records.append(source_record(subject["symbol"], "position", subject["symbol"], subject["position"], snapshot_at or cutoff))
     if include_company:
+        from .portfolio_report_batch import financial_excerpt
         company = subject.get("companyReport") or {}
         company_at = company.get("sourceCutoffAt", "")
         if known(company_at, cutoff):
             for group in ("recentFinancials", "annualFinancials"):
                 for entry in (company.get("evidence") or {}).get(group, [])[:4]:
+                    if not isinstance(entry, dict) or (entry.get("publishedAt") and not known(entry["publishedAt"], cutoff)):
+                        continue
+                    excerpt = financial_excerpt(entry)
+                    if not excerpt["metrics"]:
+                        continue
                     records.append(source_record(subject["symbol"], "company-report:" + group,
-                        company["reportId"] + ":" + digest(entry)[:16], entry, company_at))
+                        company["reportId"] + ":" + digest(entry)[:16], excerpt, entry.get("publishedAt") or company_at))
     return {r["sourceId"]: r for r in records}
 
 

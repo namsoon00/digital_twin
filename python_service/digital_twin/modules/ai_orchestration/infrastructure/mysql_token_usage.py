@@ -37,7 +37,8 @@ class AITokenUsagePersistence:
         clock = datetime.fromisoformat(now.replace("Z", "+00:00"))
         scope = "token-usage:" + now[:10]
         state = self._locked_execution_state(connection, scope, clock)
-        report = prompt_version.startswith("ai-portfolio-analysis-v2-")
+        from ..domain.portfolio_analysis import COMPACT_VERSIONS
+        report = prompt_version.startswith(tuple(version + "-" for version in COMPACT_VERSIONS))
         protect_report = False
         view = token_budget.usage_view(self.runtime_settings, state, clock)
         allocation = view.get("allocation", {})

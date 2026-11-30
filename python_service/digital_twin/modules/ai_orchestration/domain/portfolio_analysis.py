@@ -11,6 +11,9 @@ from .insight_schema import obj, array, choice
 
 VERSION = "ai-portfolio-analysis-v1"
 BATCHED_VERSION = "ai-portfolio-analysis-v2"
+CITED_VERSION = "ai-portfolio-analysis-v3"
+COMPACT_VERSIONS = {BATCHED_VERSION, CITED_VERSION}
+VERSIONS = {VERSION, *COMPACT_VERSIONS}
 REPORT_VERSION = "ai-portfolio-report-v2"
 CAPABILITY = "portfolio-report"
 BATCH_SIZE = 3
@@ -51,11 +54,12 @@ def schema(phase, data, version=VERSION):
     if phase == "read":
         return obj({"sourceIds": {**array({"type": "string"}), "maxItems": 24}, "reason": TEXT})
     if phase == "review":
-        limit = sum(len(claims) for claims in data["draft"].values()) if version == BATCHED_VERSION else 30
+        limit = sum(len(claims) for claims in data["draft"].values()) if version in COMPACT_VERSIONS else 30
         return obj({"approved": array({"type": "string"}), "issues": {**array(obj({"key": TEXT, "reason": TEXT})), "maxItems": limit}})
-    compact = version == BATCHED_VERSION
+    compact = version in COMPACT_VERSIONS
+    reference = {"type": "string"} if version == CITED_VERSION else obj({"sourceId": {"type": "string"}, "field": {"type": "string", "minLength": 1, "maxLength": 200}})
     claim = obj({"text": {**TEXT, "maxLength": 280} if compact else TEXT, "status": choice(["supported", "partial", "unknown"]),
-                 "refs": {**array(obj({"sourceId": {"type": "string"}, "field": {"type": "string", "minLength": 1, "maxLength": 200}})), "maxItems": 3 if compact else 6},
+                 "refs": {**array(reference), "maxItems": 3 if compact else 6},
                  "missing": {**array(TEXT), "maxItems": 2 if compact else 5}})
     dims = GLOBAL_DIMENSIONS if phase == "synthesis" else DIMENSIONS
     keys = ["portfolio"] if phase == "synthesis" else [s["symbol"] for s in data["subjects"]]
@@ -69,11 +73,22 @@ def prompt(phase, data, version=VERSION):
         "synthesis": "검토를 통과한 모든 종목의 결과와 보유 현황을 종합하라. 일부 종목만 골라 전체 판단을 내리지 말라. 통화가 다른 금액을 합산하지 말고, 실제로 확인된 공통 위험만 연결하라. refs는 제공된 검토 결과의 claims.<항목>.text 또는 positions 필드를 가리킨다. 검토 결과 뒤에는 원자료 인용이 보존되어 있다.",
         "review": "독립 검토자다. draft의 모든 항목을 원자료와 대조하고 근거/시각/범위/인과/부분 답변/매매 권한을 검토하라. 특히 현재를 단정하는 과거자료, 근거 없는 숫자, 전쟁/금리의 추측성 인과, 과거 AI 의견을 사실로 인용하는 문제를 거절하라. approved에는 완전히 검토한 키(종목.항목)만 넣고 나머지는 issues에 이유를 써라. unknown도 설명이 정확하면 승인 가능하다. 원자료가 보이지 않으면 사실 주장을 승인하지 않는다."
     }[phase]
-    if version == BATCHED_VERSION:
+    if version in COMPACT_VERSIONS:
         instruction += ("\n작성 자료는 종목별 상한 안에서 선별했다. 잔여 자료를 읽었다고 표시하지 말라. "
             "공용 시장 자료는 company 노출을 직접 증명하지 않는다. 근거 검토 단계의 citedSources에는 "
             "초안에서 인용한 원문 값, 자료 시각, 공개 시각 및 사용 제한이 있다. 함께 제공된 근거가 부족하면 보류한다.")
-    return RULES + "\n" + instruction + "\n" + encoded(data)
+    rules = RULES
+    if version == CITED_VERSION and phase in {"write", "synthesis"}:
+        from .portfolio_report_evidence import citation_catalog
+        rules = rules.replace("sourceId와 field", "근거 ID")
+        instruction = ("refs에는 제공된 근거 ID 문자열만 넣는다. 배열 경로나 필드 이름은 작성하지 않는다. "
+            "회사 실적과 가치를 설명할 때 공시 기간과 현금흐름을 시세와 구분한다. 보유 종목의 비중을 우선 검토한다. "
+            "research는 과거 질문에서 확인된 답, 이전 의견에 미친 영향과 남은 조건을 구분한다. 영향이 확인되지 않았다면 이를 명시한다. "
+            "risks는 가설을 강화하거나 약화할 다음 지표와 방향을 제시한다. "
+            "전체 종합에서는 검토를 통과한 종목별 설명과 실제 보유 비중을 우선 반영한다. "
+            "근거가 없으면 확인할 자료를 구체적으로 밝히고 판단을 보류한다.")
+        data = {k: v for k, v in data.items() if k != "selectedSources"} | {"evidence": citation_catalog(data)[0]}
+    return rules + "\n" + instruction + "\n" + encoded(data)
 
 
 def freeze(job, phase, data, version=VERSION):
@@ -90,7 +105,7 @@ def validate_input(envelope):
     phase, data = envelope.get("phase"), envelope.get("data")
     version = envelope.get("protocolVersion")
     if (phase not in {"read", "write", "synthesis", "review"} or not isinstance(data, dict)
-            or version not in {VERSION, BATCHED_VERSION} or envelope.get("promptVersion") != version + "-" + phase
+            or version not in VERSIONS or envelope.get("promptVersion") != version + "-" + phase
             or envelope.get("prompt") != prompt(phase, data, version) or envelope.get("outputSchema") != schema(phase, data, version)
             or envelope.get("promptHash") != hashlib.sha256(envelope["prompt"].encode()).hexdigest()
             or len(envelope["prompt"].encode()) > PROMPT_LIMIT):
@@ -162,12 +177,21 @@ def admit_draft(value, data, *, synthesis=False, version=VERSION):
     if not isinstance(value, dict) or set(value) != set(expected):
         raise ValueError("report subject coverage mismatch")
     result = {symbol: {d: {"text": "이 항목은 아직 검증되지 않았습니다.", "status": "unknown", "refs": [], "missing": ["인용·범위 검증"]} for d in dims} for symbol in expected}
+    references = {}
+    if version == CITED_VERSION:
+        from .portfolio_report_evidence import citation_catalog
+        references = citation_catalog(data)[1]
     for symbol in expected:
         if not isinstance(value[symbol], dict):
             continue
         for dim in dims:
             candidate = deepcopy(result)
             claim = deepcopy(value[symbol].get(dim))
+            if version == CITED_VERSION and isinstance(claim, dict) and isinstance(claim.get("refs"), list):
+                ids = claim["refs"]
+                if any(not isinstance(key, str) or key not in references for key in ids):
+                    continue
+                claim["refs"] = [references[key] for key in dict.fromkeys(ids)]
             if version == BATCHED_VERSION and isinstance(claim, dict) and isinstance(claim.get("refs"), list):
                 for ref in claim["refs"]:
                     if not isinstance(ref, dict) or not isinstance(ref.get("field"), str) or not ref["field"].startswith("data."):
@@ -187,6 +211,9 @@ def admit_draft(value, data, *, synthesis=False, version=VERSION):
             candidate[symbol][dim] = claim
             try:
                 validate_draft(candidate, data, synthesis=synthesis)
+                if version == CITED_VERSION and not synthesis:
+                    from .portfolio_report_evidence import validate_priority_citations
+                    validate_priority_citations(symbol, dim, claim, data)
                 result[symbol][dim] = candidate[symbol][dim]
             except (ValueError, TypeError, KeyError):
                 pass
@@ -216,7 +243,7 @@ def source_record(symbol, kind, original_id, data, at=""):
             "originalId": original_id, "asOf": at, "data": deepcopy(data)}
 
 
-def inventory(subject, session, cutoff, *, snapshot_at="", include_company=False):
+def inventory(subject, session, cutoff, *, snapshot_at="", include_company=False, prioritize=False):
     records = []
     if session:
         for fact in session.checkpoint_inventory():
@@ -231,6 +258,9 @@ def inventory(subject, session, cutoff, *, snapshot_at="", include_company=False
                                         fact.get("sourceAsOf") or fact.get("publishedAt") or fact.get("asOf", "")))
     for answer in subject.get("answers", []):
         if known(answer.get("at"), cutoff):
+            if prioritize:
+                from .portfolio_report_evidence import compact_answer
+                answer = compact_answer(answer)
             records.append(source_record(subject["symbol"], "reviewed-research", answer["caseId"], answer, answer["at"]))
     if subject.get("opinion"):
         records.append(source_record(subject["symbol"], "dated-opinion", subject["opinion"]["taskId"], subject["opinion"], subject["opinion"]["at"]))
@@ -308,7 +338,7 @@ def synthesis_data(run):
                 "kind": result["sources"][ref["sourceId"]]["kind"]} for ref in claim["refs"]]
         coverage = result["sourceCoverage"]
         position = result.get("position", {})
-        if run["version"] == BATCHED_VERSION:
+        if run["version"] in COMPACT_VERSIONS:
             coverage = {k: coverage[k] for k in ("available", "read", "unread", "graphLimitation") if k in coverage}
             from .portfolio_report_batch import synthesis_claims
             claims = synthesis_claims(claims, max(350, 95_000 // len(run["results"]) - len(encoded(position).encode()) - 550))
@@ -337,5 +367,8 @@ def build_analysis_report(run, overall, now):
               "boundary": "모든 보유·관심 종목을 검토했습니다. 확보한 자료 범위의 분석이며 전 세계 정보의 완전한 수집을 뜻하지 않습니다. 자료별 기준 시각이 다르고 부족 항목은 보류했습니다. 매매 지시가 아닙니다.",
               "coverage": coverage, "subjects": results, "overall": overall,
               "overallSources": synthesis_data(run)["selectedSources"], "execution": [{k: deepcopy(v) for k, v in step.items() if k != "response"} for step in run["execution"]]}
+    if run["version"] == CITED_VERSION:
+        from .portfolio_report_evidence import briefing
+        report["holdingBriefs"] = [briefing(row) for row in results if row["scope"] == "holding"]
     report["contentHash"] = digest(report)
     return report

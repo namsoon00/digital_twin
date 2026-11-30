@@ -38,4 +38,10 @@ test("whole portfolio report renders every subject, scoped gaps and escaped cita
   for (let i = 0; i < 13; i++) assert.match(html, new RegExp(`id="subject-${i}"`));
   assert.match(html, /전체 종합/); assert.match(html, /실적 원문/); assert.match(html, /20 \/ 50/);
   assert.doesNotMatch(html, /<script>/);
+  report.holdingBriefs = [{symbol: "S0", name: "보유<script>", weightPct: 43.5, change: "현금흐름 판단 보류",
+    nextCheck: "다음 공시에서 상환 재원 확인", evidence: [{label: "영업현금흐름", value: 120, asOf: "2026-11-01T01:00:00Z"}]}];
+  const withBrief = renderAIReport(report);
+  assert.ok(withBrief.indexOf("보유 종목부터 확인") < withBrief.indexOf("전체 종합"));
+  assert.match(withBrief, /계좌 비중 43.5%/); assert.match(withBrief, /영업현금흐름 120/);
+  assert.doesNotMatch(withBrief, /<script>/);
 });

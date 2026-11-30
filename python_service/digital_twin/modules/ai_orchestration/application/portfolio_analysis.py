@@ -18,7 +18,8 @@ class PortfolioAnalysisWorker:
         self.model, self.publisher, self.accounts = model, publisher, accounts
 
     def _prepare(self, run):
-        compact = run["version"] == contract.BATCHED_VERSION
+        compact = run["version"] in contract.COMPACT_VERSIONS
+        prioritize = run["version"] == contract.CITED_VERSION
         size = batched.BATCH_SIZE if compact else contract.BATCH_SIZE
         start = run["batchIndex"] * size
         subjects = run["source"]["subjects"][start:start + size]
@@ -36,7 +37,8 @@ class PortfolioAnalysisWorker:
                 limitation = "subject-no-longer-active"
             packet = session.packet() if session else {}
             captured = now()
-            records.update(contract.inventory(subject, session, captured, snapshot_at=run["source"]["snapshotAt"], include_company=compact))
+            records.update(contract.inventory(subject, session, captured, snapshot_at=run["source"]["snapshotAt"],
+                                              include_company=compact, prioritize=prioritize))
             metadata[subject["symbol"]] = {"capturedAt": captured, "sourceSnapshots": packet.get("sourceSnapshots", {}),
                 "quoteAssessment": packet.get("quoteAssessment", {}), "coverage": packet.get("coverage", {}),
                 "graphLimitation": limitation, "memoryCoverage": subject["coverage"]}
@@ -45,7 +47,7 @@ class PortfolioAnalysisWorker:
         batch = {"subjects": [{k: s[k] for k in ("symbol", "name", "scope")} for s in subjects],
                  "metadata": metadata, "trace": [], "draft": {}}
         if compact:
-            selected, read = batched.select(records, metadata)
+            selected, read = batched.select(records, metadata, prioritize=prioritize)
             return {**batch, "selected": selected, "selectedCount": read,
                     "availableCount": dict(Counter(r["symbol"] for r in records.values()))}
         return {**batch, "records": records, "selected": contract.baseline(records)}
@@ -53,7 +55,7 @@ class PortfolioAnalysisWorker:
     @staticmethod
     def _data(run):
         batch = run["batch"]
-        if run["version"] == contract.BATCHED_VERSION:
+        if run["version"] in contract.COMPACT_VERSIONS:
             return {"subjects": batch["subjects"], "snapshotAt": run["source"]["snapshotAt"],
                     "selectedSources": batch["selected"], "quoteUse": {s: m["quoteUse"] for s, m in batch["metadata"].items()},
                     "unreadBySubject": {s: batch["availableCount"].get(s, 0) - batch["selectedCount"].get(s, 0)
@@ -103,7 +105,7 @@ class PortfolioAnalysisWorker:
             symbol = subject["symbol"]
             refs = {r["sourceId"] for c in claims[symbol].values() for r in c["refs"]}
             original = next(s for s in run["source"]["subjects"] if s["symbol"] == symbol)
-            if run["version"] == contract.BATCHED_VERSION:
+            if run["version"] in contract.COMPACT_VERSIONS:
                 available = batch["availableCount"].get(symbol, 0)
                 read = batch["selectedCount"].get(symbol, 0)
             else:
@@ -121,7 +123,7 @@ class PortfolioAnalysisWorker:
         if len(run["results"]) == len(run["source"]["subjects"]):
             run["phase"] = "synthesis"
         else:
-            run["phase"] = "write" if run["version"] == contract.BATCHED_VERSION else "read"
+            run["phase"] = "write" if run["version"] in contract.COMPACT_VERSIONS else "read"
 
     def __call__(self, job):
         run = self.runs.get(job["accountId"], job["analysisId"])
@@ -193,7 +195,7 @@ class PortfolioAnalysisWorker:
     def _review_draft(run, data, draft, synthesis=False):
         # Reopen a saved author reply exactly once, before freezing the review.
         # Existing review inputs and completed model steps retain their scope.
-        if run["version"] != contract.BATCHED_VERSION or run.get("work") or not run["execution"]:
+        if run["version"] not in contract.COMPACT_VERSIONS or run.get("work") or not run["execution"]:
             return draft
         previous = run["execution"][-1]
         expected = "synthesis" if synthesis else "write"
@@ -204,8 +206,8 @@ class PortfolioAnalysisWorker:
 
     @staticmethod
     def _review_data(run, data, draft):
-        if run["version"] == contract.BATCHED_VERSION:
-            return batched.review_data(data, draft)
+        if run["version"] in contract.COMPACT_VERSIONS:
+            return batched.review_data(data, draft, prioritize=run["version"] == contract.CITED_VERSION)
         return {**data, "draft": draft}
 
     @staticmethod

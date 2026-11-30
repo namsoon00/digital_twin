@@ -29,6 +29,12 @@ def response(envelope, input_id):
         key = next(k for k, r in data["selectedSources"].items() if r["symbol"] == subject["symbol"])
         result[subject["symbol"]] = {d: {"text": "사업 판단을 뒷받침할 공시가 아직 없습니다.", "status": "unknown", "refs": [], "missing": ["기업 공시"]} for d in c.DIMENSIONS}
         result[subject["symbol"]]["portfolio"] = {"text": "계좌 자료에서 보유 수량을 확인했습니다.", "status": "partial", "refs": [{"sourceId": key, "field": "quantity"}], "missing": ["최신 가치 근거"]}
+    if envelope["protocolVersion"] == c.CITED_VERSION:
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_evidence import citation_catalog
+        ids = {(ref["sourceId"], ref["field"]): key for key, ref in citation_catalog(data)[1].items()}
+        for claims in result.values():
+            for claim in claims.values():
+                claim["refs"] = [ids[(ref["sourceId"], ref["field"])] for ref in claim["refs"]]
     return result
 
 
@@ -40,7 +46,7 @@ def run_fixture(count=4):
 
 def fake_worker(count=4, version=c.VERSION):
     state = run_fixture(count)
-    state.update(version=version, phase="write" if version == c.BATCHED_VERSION else "read")
+    state.update(version=version, phase="write" if version in c.COMPACT_VERSIONS else "read")
     first = c.task(state, 0); state["taskId"] = first["taskId"]
     runs = SimpleNamespace(state=state)
     runs.get = lambda *_: deepcopy(runs.state)
@@ -52,8 +58,8 @@ def fake_worker(count=4, version=c.VERSION):
     return worker, runs, model, first
 
 
-def completed_fixture():
-    worker, runs, model, job = fake_worker()
+def completed_fixture(count=4, version=c.VERSION):
+    worker, runs, model, job = fake_worker(count, version)
     while True:
         result, children = worker(job)
         if not children: return runs.state["report"]
@@ -103,6 +109,12 @@ class PortfolioAnalysisTests(unittest.TestCase):
                 self.assertNotIn("selectedSources", env["data"])
                 if len(env["data"]["draft"]) > 1:
                     self.assertTrue(all(r["fields"]["quantity"]["value"] == 10 for r in env["data"]["citedSources"].values()))
+        cited_report = completed_fixture(13, c.CITED_VERSION)
+        self.assertEqual(6, len(cited_report["execution"]))
+        self.assertEqual(13, cited_report["coverage"]["subjects"])
+        html = render_document(cited_report)
+        self.assertLess(html.index("보유 종목부터 확인"), html.index("전체 종합"))
+        self.assertIn("다시 확인할 조건", report_summary(cited_report)["body"])
 
     def test_cached_response_and_completed_transition_are_not_called_again(self):
         worker, runs, model, job = fake_worker(1)
@@ -157,6 +169,24 @@ class PortfolioAnalysisTests(unittest.TestCase):
         witness = review_data({"selectedSources": {filing["sourceId"]: filing}}, draft)["citedSources"][filing["sourceId"]]
         self.assertEqual(200, witness["fields"]["metrics.0.comparison.previousValue"]["value"])
         self.assertEqual("filing-1", witness["fields"]["metrics.0.comparison.previousValue"]["context"]["sourceDocumentId"])
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_evidence import citation_catalog
+        data["selectedSources"][filing["sourceId"]] = filing
+        model_env = c.freeze(job, "write", data, c.CITED_VERSION)
+        self.assertNotIn('"selectedSources"', model_env["prompt"])
+        ids = citation_catalog(data)[1]
+        key = next(k for k, ref in ids.items() if ref["field"] == "metrics.0.value")
+        proposed = response(model_env, "input")
+        proposed["S0"]["business"] = {"text": "공시에서 매출을 확인했습니다.", "status": "partial",
+                                     "refs": [key], "missing": ["현금흐름"]}
+        approved = c.admit_draft(proposed, data, version=c.CITED_VERSION)
+        self.assertEqual(ids[key], approved["S0"]["business"]["refs"][0])
+        foreign = {**filing, "symbol": "OTHER", "sourceId": "foreign-filing"}
+        data["selectedSources"][foreign["sourceId"]] = foreign
+        # Rebuild the map after introducing a second company's evidence.
+        foreign_id = next(k for k, ref in citation_catalog(data)[1].items() if ref["sourceId"] == "foreign-filing")
+        for bad in ("F-invented", "metrics.0.value", foreign_id):
+            proposed["S0"]["business"]["refs"] = [bad]
+            self.assertEqual("unknown", c.admit_draft(proposed, data, version=c.CITED_VERSION)["S0"]["business"]["status"])
 
     def test_review_rejection_is_visible_and_not_sent_as_approved_claim(self):
         worker, runs, model, job = fake_worker(1)

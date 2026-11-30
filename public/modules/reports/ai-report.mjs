@@ -102,11 +102,21 @@ function claimsView(claims, titles, sources = {}) {
 }
 function renderAnalysis(report) {
   const c = report.coverage;
+  const holdingBriefs = (report.holdingBriefs || []).map(brief => {
+    const index = report.subjects.findIndex(row => row.symbol === brief.symbol);
+    const weight = Number.isFinite(brief.weightPct) ? ` · 계좌 비중 ${e(brief.weightPct)}%` : " · 계좌 비중 미확인";
+    const basis = (brief.evidence || []).map(item => `${item.label} ${item.value}${item.unit ? " " + item.unit : ""} (${item.period || reportDate(item.asOf)})`);
+    return `<article><h3>${e(brief.name)}${weight}</h3><p><strong>이전 판단에서 달라진 점</strong><br>${e(brief.change)}</p>
+      ${basis.length ? `<p><strong>확인한 근거</strong></p>${lines(basis)}` : ""}
+      <p><strong>다시 확인할 조건</strong><br>${e(brief.nextCheck)}</p>
+      ${index >= 0 ? `<a href="#subject-${index}">${basis.length ? "인용 근거와 종목 분석 보기" : "보류 이유와 종목 분석 보기"}</a>` : ""}</article>`;
+  });
   return `<section class="report-intro"><h2>${e(report.title)}</h2><p class="boundary">${e(report.boundary)}</p>
     <p>분석 ${e(reportDate(report.analysisStartedAt))} ~ ${e(reportDate(report.createdAt))}<br>계좌 기준 ${e(reportDate(report.snapshotAt))}</p>
     <div class="metrics"><div><strong>${e(c.subjects)}</strong>전체 종목</div><div><strong>${e(c.withReviewedAnalysis)}</strong>검토된 설명이 있는 종목</div>
       <div><strong>${e(c.withGaps)}</strong>부족 항목이 있는 종목</div><div><strong>${e(c.sourcesRead)} / ${e(c.sourcesAvailable)}</strong>본문 확인 / 확보 자료</div></div>
     <nav class="contents">${report.subjects.map((s, i) => `<a href="#subject-${i}">${e(s.name)} (${e(s.symbol)})</a>`).join("")}</nav></section>
+    ${holdingBriefs.length ? `<section class="subject"><h2>보유 종목부터 확인</h2>${holdingBriefs.join("")}</section>` : ""}
     <section class="subject"><h2>전체 종합</h2>${claimsView(report.overall, globalDimensions, report.overallSources)}</section>
     ${report.subjects.map((s, i) => `<section class="subject" id="subject-${i}"><header><span class="tag">${s.scope === "holding" ? "보유" : "관심"}</span><h2>${e(s.name)} <small>${e(s.symbol)}</small></h2></header>
       <p class="meta">분석 ${e(reportDate(s.analyzedAt))} · 확보 자료 ${e(s.sourceCoverage.available)}건 중 ${e(s.sourceCoverage.read)}건 확인</p>

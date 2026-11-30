@@ -135,7 +135,7 @@ def validate_execution_input(envelope):
     if envelope.get("promptVersion") in focused_retrieval.VERSIONS:
         return focused_retrieval.validate_input(envelope)
     from . import portfolio_analysis
-    if str(envelope.get("promptVersion", "")).startswith((portfolio_analysis.VERSION + "-", portfolio_analysis.BATCHED_VERSION + "-")):
+    if str(envelope.get("promptVersion", "")).startswith(tuple(version + "-" for version in portfolio_analysis.VERSIONS)):
         return portfolio_analysis.validate_input(envelope)
     if envelope.get("promptVersion") in investment_meaning_prompt.VERSIONS:
         return investment_meaning_prompt.validate_input(envelope)

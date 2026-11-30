@@ -11,7 +11,8 @@ POLICY = "paced-completion-v1"
 
 
 def execution_pool(workload, prompt_version=""):
-    if prompt_version.startswith(("ai-portfolio-analysis-v1-", "ai-portfolio-analysis-v2-")):
+    from .portfolio_analysis import VERSIONS
+    if prompt_version.startswith(tuple(version + "-" for version in VERSIONS)):
         return "retrieval" if prompt_version.endswith("-read") else "completion"
     if workload == "independent-observation":
         if prompt_version.startswith("independent-observation-retrieval-"):

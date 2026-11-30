@@ -69,18 +69,24 @@ def shared_market(record):
     return None
 
 
-def select(records, subjects):
+def select(records, subjects, *, prioritize=False):
     chosen, common = {}, {}
     counts = Counter()
     by_subject = {symbol: [] for symbol in subjects}
     for record in records.values():
         by_subject[record["symbol"]].append(record)
+    groups = SOURCE_GROUPS
+    if prioritize:
+        from .portfolio_report_evidence import citation_fields
+        groups = (("position",), ("reviewed-research",), ("company-report:recentFinancials",), ("dated-opinion",),
+                  *(tuple(kind for kind in group if kind not in {"position", "reviewed-research", "company-report:recentFinancials", "dated-opinion"})
+                    for group in SOURCE_GROUPS))
     for symbol, candidates in by_subject.items():
         candidates.sort(key=lambda r: r["asOf"] or "", reverse=True)
         remaining = SUBJECT_BYTES
-        for group in SOURCE_GROUPS:
+        for group in groups:
             for record in candidates:
-                if record["kind"] not in group:
+                if record["kind"] not in group or (prioritize and not citation_fields(record)):
                     continue
                 identity = shared_market(record)
                 if identity in common:
@@ -88,7 +94,7 @@ def select(records, subjects):
                     counts[symbol] += 1
                     break
                 size = len(encoded(record).encode()) + 100
-                if size > remaining:
+                if size > remaining or (prioritize and record["kind"] == "reviewed-research" and size > 3000):
                     continue
                 source_id = record["sourceId"]
                 chosen[source_id] = record
@@ -101,9 +107,13 @@ def select(records, subjects):
     return chosen, dict(counts)
 
 
-def review_data(data, draft):
+def review_data(data, draft, *, prioritize=False):
     """Send the cited scalar with its enclosing provenance, once per path."""
     cited = {}
+    provenance = PROVENANCE
+    if prioritize:
+        from .portfolio_report_evidence import CONTEXT_FIELDS
+        provenance = tuple(dict.fromkeys((*provenance, *CONTEXT_FIELDS)))
     for claims in draft.values():
         for claim in claims.values():
             for ref in claim["refs"]:
@@ -119,7 +129,7 @@ def review_data(data, draft):
                 context = {}
                 for part in path.split("."):
                     if isinstance(node, dict):
-                        context.update({key: node[key] for key in PROVENANCE if key in node and node[key] is not None})
+                        context.update({key: node[key] for key in provenance if key in node and node[key] is not None})
                         node = node[part]
                     else:
                         node = node[int(part)]

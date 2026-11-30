@@ -70,7 +70,7 @@ class MySQLPortfolioAnalysisStore(MySQLOperationalConnection):
 
     def create(self, account, request_id, source, send_when_ready):
         request_identity(request_id)
-        run = {"version": contract.BATCHED_VERSION, "analysisId": digest([contract.BATCHED_VERSION, account, request_id]),
+        run = {"version": contract.CITED_VERSION, "analysisId": digest([contract.CITED_VERSION, account, request_id]),
                "accountId": account, "requestId": request_id, "source": source,
                "worldId": source["subjects"][0]["worldId"], "createdAt": stamp(), "status": "pending",
                "phase": "write", "batchIndex": 0, "readRound": 0, "step": 0, "completedStep": -1,

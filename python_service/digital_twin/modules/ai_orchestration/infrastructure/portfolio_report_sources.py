@@ -1,6 +1,7 @@
 """Bounded, account-scoped reads. No provider calls, model runs or graph writes."""
 from copy import deepcopy
 import json
+import math
 
 from digital_twin.infrastructure.mysql_operational_connection import MySQLOperationalConnection
 from digital_twin.infrastructure.snapshot_payload_codec import snapshot_json_loads
@@ -40,9 +41,17 @@ class PortfolioReportSourceReader(MySQLOperationalConnection):
                     continue
                 universe[p.symbol] = {"symbol": p.symbol, "name": p.name or p.symbol, "scope": scope}
                 if full:
-                    universe[p.symbol]["position"] = {key: getattr(p, key) for key in
+                    position = {key: getattr(p, key) for key in
                         ("currency", "market", "quantity", "current_price", "average_price", "account_value_krw",
                          "account_value_basis", "valuation_fx_state", "source_as_of", "freshness_status")}
+                    total, value = snapshot.portfolio.total, p.account_value_krw
+                    if (scope == "holding" and p.account_value_basis == snapshot.portfolio.valuation_basis
+                            and p.account_value_basis not in {"", "legacy-unknown"}
+                            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (total, value))
+                            and total > 0 and 0 < value <= total):
+                        position.update(account_weight_pct=round(100 * value / total, 2), portfolio_total_krw=total,
+                                        weight_basis="동일 계좌 스냅샷의 원화 평가액 ÷ 원화 총액")
+                    universe[p.symbol]["position"] = position
         # Configured interests missing from a partial source must stay visible.
         for symbol in account.watchlist_symbols:
             universe.setdefault(symbol, {"symbol": symbol, "name": symbol, "scope": "watchlist"})

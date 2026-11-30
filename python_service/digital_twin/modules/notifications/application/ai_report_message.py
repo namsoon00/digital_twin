@@ -72,6 +72,11 @@ def analysis_summary(report):
     lines = ["📑 보유·관심 전체 AI 분석", "", "분석 완료 " + date_label(report["createdAt"]),
         f"전체 {c['subjects']}종목 · 보유 {c['holdings']} · 관심 {c['watchlist']}",
         f"검토된 설명 {c['withReviewedAnalysis']}종목 · 부족 항목이 남은 종목 {c['withGaps']}개", ""]
+    briefs = report.get("holdingBriefs", [])
+    for brief in briefs[:2]:
+        weight = f" · 계좌 비중 {brief['weightPct']}%" if brief["weightPct"] is not None else " · 계좌 비중 미확인"
+        lines += ["보유 · " + brief["name"] + weight, "이전 판단에서 달라진 점 · " + brief["change"],
+                  "다시 확인할 조건 · " + brief["nextCheck"], ""]
     for key, title in (("overview", "전체 판단"), ("market", "시장·산업"), ("portfolio", "보유 구조와 위험"), ("priorities", "다음 확인")):
         claim = report["overall"][key]
         lines += [title, claim["text"]]

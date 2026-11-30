@@ -34,6 +34,19 @@ def render_document(report):
         '<p class="meta">분석 시작 ' + escape(report["analysisStartedAt"]) + '<br>완료 ' + escape(report["createdAt"]) + '<br>계좌 기준 ' + escape(report["snapshotAt"]) + '</p>',
         f'<p>전체 {c["subjects"]}종목 · 보유 {c["holdings"]} · 관심 {c["watchlist"]} · 검토된 설명 {c["withReviewedAnalysis"]}종목 · 부족 항목 {c["withGaps"]}종목<br>확보 자료 {c["sourcesAvailable"]}건 중 본문 확인 {c["sourcesRead"]}건</p>',
         '<section><h2>전체 종합</h2>' + claims(report["overall"], GLOBAL_DIMENSIONS, report["overallSources"]) + '</section>']
+    briefs = report.get("holdingBriefs") or []
+    if briefs:
+        overview = ['<section><h2>보유 종목부터 확인</h2>']
+        for brief in briefs:
+            weight = f' · 계좌 비중 {brief["weightPct"]}%' if brief["weightPct"] is not None else ' · 계좌 비중 미확인'
+            overview.extend(['<h3>' + escape(brief["name"] + weight) + '</h3>',
+                '<p><strong>이전 판단에서 달라진 점</strong><br>' + escape(brief["change"]) + '</p>'])
+            if brief["evidence"]:
+                overview.append('<p><strong>확인한 근거</strong></p><ul>' + ''.join('<li>' + escape(
+                    f'{item["label"]} {item["value"]} {item["unit"]} ({item["period"] or item["asOf"] or "시각 미확인"})')
+                    + '</li>' for item in brief["evidence"]) + '</ul>')
+            overview.append('<p><strong>다시 확인할 조건</strong><br>' + escape(brief["nextCheck"]) + '</p>')
+        parts[-1:-1] = [*overview, '</section>']
     for subject in report["subjects"]:
         parts += ['<section><h2>' + escape(subject["name"]) + ' (' + escape(subject["symbol"]) + ') · ' + ('보유' if subject["scope"] == 'holding' else '관심') + '</h2>',
                   '<p class="meta">분석 ' + escape(subject["analyzedAt"]) + '</p>', claims(subject["claims"], DIMENSIONS, subject["sources"])]

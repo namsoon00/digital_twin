@@ -172,7 +172,7 @@ class IndependentTypeDBTests(unittest.TestCase):
         text = typedb_observation_telegram_message(job.context)
         self.assertIn("체결·매수·매도 흐름 자료 지연", text)
         self.assertIn("허용 경과 시간 5분", text)
-        self.assertIn("원천 확인 후 20분", text)
+        self.assertIn("자료가 기록된 뒤 20분이 지났습니다.", text)
         self.assertNotIn("현재 전체 데이터", text)
         self.assertNotIn("근거가 이전 분석보다", text)
         self.assertIn("자료 기준", text)
@@ -258,7 +258,7 @@ class IndependentTypeDBTests(unittest.TestCase):
         context["relationChangeEvidence"] = relation_change_evidence(context, previous)
         text = typedb_observation_telegram_message(context)
         self.assertIn("판단에 쓰인 수치", text)
-        self.assertIn("20일 평균 가격 대비 현재 +0.8% / 기준 0% 초과", text)
+        self.assertIn("20일 평균 가격 대비 +0.8%입니다. 규칙 기준은 0% 초과", text)
         self.assertNotIn('-1.25% →', text, 'an ambient prior value is not a preserved condition comparison')
         self.assertIn("이전 알림 -1.25% → 이번 +0.8%", context['customerInvestmentDetailText'])
 

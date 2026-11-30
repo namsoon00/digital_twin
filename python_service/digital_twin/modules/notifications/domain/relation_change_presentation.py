@@ -463,9 +463,10 @@ def readable_relation_change(packet):
                 field = criterion.get("metric") or ""
                 if field not in FIELDS:
                     continue
-                result_rows.append(condition_clause(field, criterion.get("operator"), criterion.get("threshold"), currency)
-                    + " · 실제 " + measurement(field, criterion.get("observedValue"), currency)
-                    + " · " + {"passed": "충족", "failed": "미충족", "unknown": "확인 불가"}.get(criterion.get("state"), "상태 미기록"))
+                result_rows.append(FIELDS[field][0] + " 실제 값은 " + measurement(field, criterion.get("observedValue"), currency)
+                    + "입니다. 기준은 " + condition_clause(field, criterion.get("operator"), criterion.get("threshold"), currency)
+                    + "이며, " + {"passed": "기준을 충족했습니다.", "failed": "기준에 미달했습니다.",
+                                  "unknown": "충족 여부를 확인할 수 없습니다."}.get(criterion.get("state"), "판정 기록을 확인할 수 없습니다."))
         kinds = {e.get("changeKind") for e in events}
         lead = {
             frozenset({"outcome-confirmed"}): "앞선 알림에서 확인하기로 한 결과가 기준을 충족했습니다.",

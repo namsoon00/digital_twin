@@ -101,10 +101,11 @@ def event_impact(event, brief=None, *, changes_only=False):
             unavailable = {row.get("action") for row in (brief or {}).get("unavailableCandidates", [])}
             if changes_only:
                 added = set(after.get("candidateActions") or []) - set(before.get("candidateActions") or [])
-                for label, changed in (("검토 후보 추가", added), ("검토 후보 제외", removed)):
+                for ending, changed in ((" 검토 후보가 새로 생겼습니다.", added),
+                                        (" 후보가 이번 검토 대상에서 빠졌습니다.", removed)):
                     names = "·".join(name for action, name in ACTION_LABELS.items() if action in changed)
                     if names:
-                        parts.append(label + " — " + names)
+                        parts.append(names + ending)
             elif removed:
                 names = "·".join(ACTION_LABELS[a] for a in before.get("candidateActions", []) if a in removed and a in ACTION_LABELS)
                 parts.append("이전 ‘" + names + "’ 후보는 이번 판단에 사용할 수 없습니다. "

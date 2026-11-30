@@ -1,5 +1,6 @@
 """A bounded notification view of a frozen judgment and receipt comparison."""
 
+from digital_twin.modules.reasoning.contracts import condition_execution_proven
 from digital_twin.modules.notifications.domain.observation_market_snapshot import clock, decimal, numeric, snapshot_facts
 from digital_twin.modules.notifications.domain.alert_formatting import price_money
 from digital_twin.modules.notifications.domain.relation_change_presentation import (
@@ -12,6 +13,7 @@ from digital_twin.modules.notifications.domain.rule_event_presentation import (
 )
 from digital_twin.modules.notifications.domain.rule_policy_lifecycle import release_conclusion
 from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_policy_notice
+from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation
 from digital_twin.modules.notifications.domain.relation_notice_focus import focus_relation_notice, notice_rule_ids
 from digital_twin.modules.notifications.domain.rule_observation_digest import (
     compact_market_values, correction_digest, current_policy_lead, measurement_predicate, observation_digest, observation_judgment,
@@ -23,7 +25,7 @@ from digital_twin.modules.notifications.domain.composed_rule_presentation import
 )
 
 
-VERSION = "compact-rulebox-v13"
+VERSION = "compact-rulebox-v14"
 
 MARKET_CHANGES = {
     "observed": "주가 흐름을 살펴볼 조건이 처음 확인됐습니다.",
@@ -79,7 +81,7 @@ def _window_measurement(window, older, condition, old_condition, symbol):
     if prior:
         text += decimal(prior['priceChangePct'], signed=True) + '% → '
     text += decimal(window['priceChangePct'], signed=True) + '%'
-    return text + (' (직전 알림 → 이번)' if prior else ' (이전 알림의 같은 기간 수치 없음)')
+    return text + (' (직전 알림 → 이번)' if prior else '')
 
 
 def _purpose(events):
@@ -172,7 +174,7 @@ def _pending_action_line(events, plan):
     return ""
 
 
-def _measurements(current, previous, judgment, events, currency, transitions, *, plain_market=False):
+def _measurements(current, previous, judgment, events, currency, transitions):
     before_rules = {r.get("id"): r for r in previous.get("rules", [])}
     for event in events:
         for rid in event.get('sourceRuleIds') or []:
@@ -211,7 +213,7 @@ def _measurements(current, previous, judgment, events, currency, transitions, *,
             field, actual = condition.get("field"), condition.get("observedValue")
             if (condition.get("judgementEvidenceUsable") is False
                     or condition.get("freshnessStatus") in {"stale", "expired", "missing", "unknown"}
-                    or not (condition.get("matchedByTypeDB") is True or condition.get("matched") is True
+                    or not (condition_execution_proven(condition) or condition.get("matched") is True
                             or condition.get('resolutionMatchedByTypeDB') is True)):
                 continue
             if rule.get("id") in cause_ids and condition.get("modelSignalMatched"):
@@ -238,15 +240,13 @@ def _measurements(current, previous, judgment, events, currency, transitions, *,
             has_change = is_cause and numeric(older) is not None and older != actual
             label = rule.get("label") if rule.get("label") != rule.get("id") else ""
             text = (str(label) + ": " if label else "") + FIELDS[field][0] + " "
-            text += (value_text(field, older) + " → " if has_change else "현재 ")
-            text += value_text(field, actual)
+            text += value_text(field, actual) + (" (이전 알림 " + value_text(field, older) + ")" if has_change else "") + "입니다."
             saved = condition.get("resolvedThreshold") or {}
             expected = saved.get("value")
             if expected is not None and condition.get("operator"):
                 resolution = condition.get('resolutionMatchedByTypeDB') is True
                 operator = condition.get('resolutionOperator') if resolution else condition['operator']
-                text += (" / 해제 기준 " if resolution else " / 기준 ") + value_text(field, expected) + " " + {
-                    ">": "초과", ">=": "이상", "<": "미만", "<=": "이하", "=": "일치", "==": "일치"}.get(operator, operator)
+                text += (" 해제 기준 " if resolution else " 규칙 기준은 ") + value_text(field, expected) + " " + OPERATORS.get(operator, operator) + "입니다."
             at = condition.get("observedAt")
             if at and at != current.get("observedAt"):
                 text += " · " + clock(at)
@@ -278,11 +278,7 @@ def _measurements(current, previous, judgment, events, currency, transitions, *,
                                events, currency, limit=max(2, 4 - len(policy_values)), cause_only=True,
                                rule_labels={r.get("id"): r.get("label") for r in current.get("rules") or []})
     if exact:
-        if plain_market and all(numeric(row["measurement"].get("expectedValue")) is not None
-                and row["measurement"].get("operator") in OPERATORS for row in exact):
-            values, _ = compact_market_values(exact, currency)
-        else:
-            values = [row["text"] for row in exact]
+        values, _ = compact_market_values(exact, currency, snapshot_facts(current))
         return "\n".join(values + policy_values[:2]), exact
     result = _unique(changed + unchanged + reference)
     return ("\n".join(result[:3]) if result else "이번 변화의 비교 수치를 확인할 자료가 부족합니다."), []
@@ -394,7 +390,11 @@ def compact_rulebox_summary(packet):
             strategy["lead"] = policy_lead + " " + strategy["lead"]
         return focus_relation_notice(bind_policy_notice(strategy, packet), packet)
     observation = observation_digest(packet, judgment, currency, VERSION) or correction_digest(packet, judgment, currency, VERSION)
-    if observation:
+    if observation and not any(row.get("decisionEffect") == "defer" for row in brief.get("checks") or []):
+        limits = action_explanation(current, brief, judgment, [], currency).get("limits") or []
+        if limits:
+            observation["sections"] = [(key, title, rows + limits if key == "decision-basis" else rows)
+                                       for key, title, rows in observation["sections"]]
         return observation
     released_lead = release_conclusion(packet)
     lead = released_lead or policy_lead or _conclusion(judgment, events)
@@ -405,8 +405,16 @@ def compact_rulebox_summary(packet):
     action = _new_action_line(events)
     context_only = hypothesis_change and all(e.get("contextState") for e in events)
     failed = failed_measurement_names(events, current.get("symbol")) if evidence_only else []
-    measurements, selections = _measurements(current, previous, judgment, events, currency,
-                                             packet.get("transitions") or [], plain_market=evidence_only)
+    measurements, selections = _measurements(current, previous, judgment, events, currency, packet.get("transitions") or [])
+    explanation = action_explanation(current, brief, judgment, selections, currency) if evidence_only and not context_only else {}
+    limits = explanation.get("limits") or []
+    focused_wait = explanation.get("range") and len(selections) == 2 and len(events) == 1 and not failed and not action and not policy_lead
+    if observation and not focused_wait:
+        if limits:
+            observation["sections"] = [
+                (key, title, rows + limits if key == "decision-basis" else rows)
+                for key, title, rows in observation["sections"]]
+        return observation
     if hypothesis_change:
         opposing = any(r.get("opposingDirections") for r in saved_composition(judgment).get("relationships") or [])
         rule_ids = {rid for event in events for rid in notice_rule_ids(event)}
@@ -482,19 +490,29 @@ def compact_rulebox_summary(packet):
                      if windows else "새 자료에서 같은 시장 조건이 유지되는지 확인합니다.")
     elif failed:
         next_text = "다음 시세에서 " + "·".join(failed) + " 조건이 다시 성립하는지 확인합니다."
-    elif pending_change and len(events) == 1 and selections:
-        measured = selections[0]
-        row = measured["measurement"]
-        if numeric(row.get("expectedValue")) is not None and row.get("operator") in OPERATORS:
-            next_text = "다음 시세에서도 " + measurement_predicate(measured, currency) + " 조건이 이어지는지 확인합니다."
+    elif selections and hypothesis_change:
+        predicates = _unique(measurement_predicate(s, currency) for s in selections
+                             if numeric(s["measurement"].get("expectedValue")) is not None
+                             and s["measurement"].get("operator") in OPERATORS)
+        if predicates:
+            next_text = "새 자료에서도 아래 기준을 충족하는지 확인합니다. " + " · ".join(predicates[:2]) + "."
     # Separate rows survive the shared customer-language normalizer, which
     # deliberately folds whitespace inside a single prose row.
     measurement_rows = ([target_text] if target_text else []) + measurements.splitlines()
     if failed:
         measurement_rows.insert(0, "조건을 충족하지 않은 시점의 " + "·".join(failed) + " 수치는 확인할 수 없습니다.")
+    decision_rows = [together, *limits]
+    show_wait = focused_wait and not opposing
+    if show_wait:
+        lead, next_text = explanation["lead"], explanation["next"]
+        purpose = explanation["reason"]
+        measurement_rows = [explanation["range"]]
+        decision_rows = [value for value in [explanation["support"], *limits] if value]
+        if not decision_rows:
+            decision_rows = [together]
     return focus_relation_notice(bind_policy_notice({"version": VERSION, "lead": lead, "judgment": judgment, "decisionImpact": impact,
         "sections": [("notification-purpose", "알림 이유", [purpose]),
-                     ("decision-impact", "핵심 수치", measurement_rows),
-                     ("decision-basis", "함께 보면", [together]),
+                     ("decision-impact", "현재가와 대기 범위" if show_wait else "핵심 수치", measurement_rows),
+                     ("decision-basis", "매수세와 검증 결과" if show_wait and limits else "함께 보면", decision_rows),
                      ("current-snapshot", "현재", [quote_only if evidence_only else market]),
                      ("next-check-contract", "다음 확인", [next_text])]}, packet), packet)

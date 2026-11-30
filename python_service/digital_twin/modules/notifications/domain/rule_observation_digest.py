@@ -112,29 +112,19 @@ def _name(selected, rules):
     return label if label and label != rule.get("id") else ((_context(row) + " · ") if _context(row) else "") + MEASURES[field][0]
 
 
-def _values(selected, currency, include_name, rules):
+def _value_sentence(selected, currency):
     row, prior, field = selected["measurement"], selected.get("previous"), selected["field"]
-    context, lines = row.get("context") or {}, []
-    prefix = _name(selected, rules) + ": " if include_name else ""
-    relative = field == "relativeReturnPct" and context.get("comparisonWindow") == "session-change"
-    if relative:
-        stock, proxy = numeric(context.get("stockChangeRate")), numeric(context.get("proxyChangeRate"))
-        if stock is not None and proxy is not None and context.get("proxySymbol"):
-            lines.append(prefix + "전일 종가 대비: 종목 " + decimal(stock, signed=True) + "% · "
-                         + str(context["proxySymbol"]) + " " + decimal(proxy, signed=True) + "%")
-    label = "등락률 차이" if relative else ((_context(row) + " · ") if _context(row) else "") + MEASURES[field][0]
-    value = _number(field, row["observedValue"], currency)
-    if prior is not None:
-        older = _number(field, prior["observedValue"], currency)
-        value = older + " → " + value if numeric(prior["observedValue"]) != numeric(row["observedValue"]) else value + " (이전 알림과 같음)"
-    text = prefix + label + " " + value + " / 기준 " + _number(field, row["expectedValue"], currency) + " " + OPERATORS[row["operator"]]
-    if prior is None:
-        text += " · 이전 비교값 없음"
+    label = ((_context(row) + " · ") if _context(row) else "") + MEASURES[field][0]
+    text = label + " " + _number(field, row["observedValue"], currency)
+    if prior is not None and numeric(prior["observedValue"]) != numeric(row["observedValue"]):
+        text += " (이전 알림 " + _number(field, prior["observedValue"], currency) + ")"
+    text += "입니다."
+    if numeric(row.get("expectedValue")) is not None and row.get("operator") in OPERATORS:
+        text += " 규칙 기준은 " + _number(field, row["expectedValue"], currency) + " " + OPERATORS[row["operator"]] + "입니다."
     source_at = (row.get("provenance") or {}).get("sourceAsOf")
     if isinstance(source_at, str) and len(source_at) == 10:
-        text += " · " + source_at + " 자료"
-    lines.append(text)
-    return lines
+        text += " " + source_at + " 자료입니다."
+    return text
 
 
 def measurement_predicate(selected, currency):
@@ -147,25 +137,55 @@ def measurement_predicate(selected, currency):
     return label + " " + _number(field, row["expectedValue"], currency) + " " + OPERATORS[row["operator"]]
 
 
-def measured_band(selections, currency):
+def measured_bands(selections):
     """Two bounds can describe one measured condition, provided their witness is identical."""
-    if len(selections) != 2:
-        return {}
-    first, second = selections
-    lower, upper = first["measurement"], second["measurement"]
-    if lower.get("operator") in {"<", "<="}:
-        lower, upper = upper, lower
-    if (first["ruleId"] != second["ruleId"] or first["field"] != second["field"]
-            or lower.get("operator") not in {">", ">="} or upper.get("operator") not in {"<", "<="}
-            or any(lower.get(k) != upper.get(k)
-                   for k in ("evidenceId", "conditionId", "observedValue", "provenance", "context"))):
-        return {}
-    field = first["field"]
-    label = MEASURES[field][0]
-    lo = _number(field, lower["expectedValue"], currency) + " " + OPERATORS[lower["operator"]]
-    hi = _number(field, upper["expectedValue"], currency) + " " + OPERATORS[upper["operator"]]
-    actual = _number(field, lower["observedValue"], currency)
-    return {"label": label, "actual": actual, "bounds": lo + "이고 " + hi}
+    groups = {}
+    for index, selected in enumerate(selections):
+        row = selected["measurement"]
+        if row.get("conditionId") and row.get("evidenceId"):
+            key = selected["ruleId"], selected["field"], row["conditionId"], row["evidenceId"]
+            groups.setdefault(key, []).append((index, row))
+    bands = []
+    for (rule_id, field, _, _), pair in groups.items():
+        if len(pair) != 2:
+            continue
+        lower, upper = sorted((row for _, row in pair), key=lambda row: row.get("operator") != ">=")
+        lo, hi = numeric(lower.get("expectedValue")), numeric(upper.get("expectedValue"))
+        actual = numeric(lower.get("observedValue"))
+        if (lower.get("operator") == ">=" and upper.get("operator") == "<="
+                and lo is not None and hi is not None and actual is not None and lo < hi
+                and all(lower.get(key) == upper.get(key) for key in ("observedValue", "provenance", "context", "role"))):
+            bands.append({"ruleId": rule_id, "field": field, "low": lo, "high": hi, "actual": actual,
+                          "indices": tuple(index for index, _ in pair)})
+    return bands
+
+
+AVERAGE_DAYS = {"ma5Distance": 5, "ma20Distance": 20, "ma60Distance": 60}
+
+
+def _average_distance(value, noun=""):
+    if value == 0:
+        return "같은 가격"
+    return decimal(abs(value)) + ("% 낮" if value < 0 else "% 높") + ("은 가격" if noun else "습니다")
+
+
+def band_sentences(band, currency, facts):
+    field, low, high, actual = (band[k] for k in ("field", "low", "high", "actual"))
+    days = AVERAGE_DAYS.get(field)
+    if not days:
+        value = _number(field, actual, currency)
+        bounds = _number(field, low, currency) + "부터 " + _number(field, high, currency) + "까지"
+        return MEASURES[field][0] + " " + value + "입니다.", "규칙 범위는 " + bounds + "입니다."
+    average = numeric(facts.get("ma" + str(days)))
+    price = numeric(facts.get("currentPrice"))
+    label = str(days) + "일 평균 가격"
+    seen = "주가는 " + label + "보다 " + _average_distance(actual) + "." if actual else "주가는 " + label + "과 같습니다."
+    bounds = "규칙 범위는 " + label + "보다 " + _average_distance(low, "가격") + "부터 " + _average_distance(high, "가격") + "까지"
+    if price and average and price > 0 and average > 0 and decimal((price / average - 1) * 100) == decimal(actual):
+        if actual:
+            seen = "주가 " + price_money(price, currency) + "은 " + label + " " + price_money(average, currency) + "보다 " + _average_distance(actual) + "."
+        bounds += "(당시 약 " + price_money(average * (1 + low / 100), currency) + "~" + price_money(average * (1 + high / 100), currency) + ")"
+    return seen, bounds + "입니다."
 
 
 def _correction_only(event):
@@ -194,33 +214,46 @@ def _measured_changes(current, previous, events, judgment, currency):
     return causes, rules, selections
 
 
-def compact_market_values(selections, currency):
+def compact_market_values(selections, currency, facts=None):
     rows, relative = [], {}
-    for selected in selections:
+    bands = measured_bands(selections)
+    by_index = {idx: band for band in bands for idx in band["indices"]}
+    for index, selected in enumerate(selections):
+        band = by_index.get(index)
+        if band:
+            if index == band["indices"][0]:
+                rows.append(" ".join(band_sentences(band, currency, facts or {})))
+            continue
         row, field = selected["measurement"], selected["field"]
         prior = numeric((selected.get("previous") or {}).get("observedValue"))
         value = numeric(row["observedValue"])
         context = row.get("context") or {}
         proxy = context.get("proxySymbol")
-        if field != "relativeReturnPct" or context.get("comparisonWindow") != "session-change" or not proxy or not value:
-            rows.extend(_values(selected, currency, False, {}))
+        if (field != "relativeReturnPct" or context.get("comparisonWindow") != "session-change" or not proxy or not value
+                or numeric(row.get("expectedValue")) is None or row.get("operator") not in OPERATORS):
+            rows.append(_value_sentence(selected, currency))
             continue
         stock, comparison = numeric(context.get("stockChangeRate")), numeric(context.get("proxyChangeRate"))
         both_down = stock is not None and comparison is not None and stock < 0 and comparison < 0
-        key = (str(proxy), row.get("evidenceId"), value, prior, both_down, (row.get("provenance") or {}).get("sourceAsOf"))
+        key = (str(proxy), row.get("evidenceId"), value, prior, both_down, stock, comparison,
+               (row.get("provenance") or {}).get("sourceAsOf"))
         thresholds = relative.setdefault(key, [])
         boundary = _number(field, row["expectedValue"], currency) + " " + OPERATORS[row["operator"]]
         if boundary not in thresholds:
             thresholds.append(boundary)
     facts = []
-    for (proxy, _, value, prior, both_down, _clock), thresholds in relative.items():
+    for (proxy, _, value, prior, both_down, stock, comparison, at), thresholds in relative.items():
         if both_down:
             line = proxy + "보다 " + decimal(abs(value)) + "%p " + ("덜 하락했습니다." if value > 0 else "더 하락했습니다.")
         else:
             line = proxy + "보다 수익률이 " + decimal(abs(value)) + "%p " + ("높았습니다." if value > 0 else "낮았습니다.")
         if prior is not None and prior != value:
             line += " 이전 차이 " + _number("relativeReturnPct", prior, currency) + "."
-        facts.append(line + " 기준 " + " / ".join(thresholds))
+        if stock is not None and comparison is not None:
+            line += " 전일 종가 대비 종목 " + decimal(stock, signed=True) + "% · " + proxy + " " + decimal(comparison, signed=True) + "%."
+        if isinstance(at, str) and len(at) == 10:
+            line += " " + at + " 자료입니다."
+        facts.append(line + " 규칙 기준은 " + " · ".join(thresholds) + "입니다.")
     return facts + rows, {(key[0], key[2] > 0) for key in relative}
 
 
@@ -281,12 +314,12 @@ def observation_digest(packet, judgment, currency, summary_version):
     states = list(dict.fromkeys(STATES[e["changeKind"]] for e in events))
     names = list(dict.fromkeys(_name(s, rules) for s in selections))
     change = " · ".join(names + states)
-    values = [line for s in selections for line in _values(s, currency, len(causes) > 1, rules)]
-    band = measured_band(selections, currency)
-    if band:
-        observed = band["label"] + " " + band["actual"]
-        change = observed + "입니다. 이 값이 관찰 범위에 해당합니다."
-        values = ["관찰 범위 " + band["bounds"]]
+    market_facts = snapshot_facts(current)
+    values, _ = compact_market_values(selections, currency, market_facts)
+    bands = measured_bands(selections)
+    band = bands[0] if len(bands) == 1 and len(selections) == 2 else None
+    if band and band["low"] <= band["actual"] <= band["high"]:
+        change = "관찰 기준으로 정한 가격 범위에 들어왔습니다." if band["field"] in AVERAGE_DAYS else "관찰 기준으로 정한 범위에 들어왔습니다."
     hypotheses = list(dict.fromkeys(hypothesis_words(e.get("hypothesis") or {})[0] for e in events))
     # Keep material opposing evidence visible even when the other rule did not change.
     composition = saved_composition(judgment)
@@ -296,7 +329,7 @@ def observation_digest(packet, judgment, currency, summary_version):
     opposing = any(r.get("opposingDirections") for r in related)
     if not opposing and len(causes) > 1 and any(r.get("sharedObservation") and {r.get("left"), r.get("right")} <= group_ids for r in related):
         hypotheses.append("같은 자료를 쓰는 규칙은 별개의 확인 근거로 합산하지 않음")
-    facts = snapshot_facts(current)
+    facts = market_facts
     plan = scoped_response_plan(judgment)
     policy = current_policy_lead(current, plan)
     lead = policy or observation_judgment(plan, numeric(facts.get("quantity")), causes, opposing)
@@ -305,7 +338,7 @@ def observation_digest(packet, judgment, currency, summary_version):
     price = numeric(facts.get("currentPrice"))
     market = price_money(price, currency) if price is not None else "현재가 미확인"
     next_checks = list(dict.fromkeys(measurement_predicate(s, currency) for s in selections))
-    next_rows = ["새 자료에서 " + condition + " 조건 유지 여부" for condition in next_checks]
+    next_rows = ["다음 시세에서도 " + condition + "인지 확인합니다." for condition in next_checks]
     if band:
         next_rows = ["다음 시세에서도 같은 범위에 머무는지 확인합니다."]
     return {"version": summary_version, "observationDigestVersion": VERSION,

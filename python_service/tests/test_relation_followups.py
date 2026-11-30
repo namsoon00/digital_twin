@@ -116,7 +116,7 @@ class RelationFollowUpTests(unittest.TestCase):
         self.assertTrue(packet["eligible"])
         self.context["relationChangeEvidence"] = packet
         text = typedb_observation_telegram_message(self.context)
-        self.assertIn("유효성 검사 10/13 10:45 KST", text)
+        self.assertIn("10/13 10:45 KST에 다시 확인했습니다.", text)
         self.assertIn("25분", text)
         self.assertNotIn("20분 전 기준", text)
         self.assertFalse(relation_change_evidence(self.context, receipt(packet))["eligible"])
@@ -331,8 +331,8 @@ class RelationFollowUpTests(unittest.TestCase):
         self.context["relationChangeEvidence"] = relation_change_evidence(self.context, self.original)
         job = NotificationJob.create("preview", account_id="main", message_type="investmentInsight", context=self.context)
         text = NotificationRenderingService().render(job)
-        for value in ("체결·수급 자료 지연", "N-A1234567", "지금도 유지되는지 확인할 수 없습니다",
-                      "10/13 10:20 KST", "유효성 검사 10/13 10:40 KST", "20분", "5분"):
+        for value in ("체결·수급 자료 지연", "N-A1234567", "앞선 신호의 판단을 보류합니다",
+                      "10/13 10:20 KST", "10/13 10:40 KST에 다시 확인했습니다.", "20분", "5분"):
             self.assertIn(value, text)
         for omitted in ("현재 전체 데이터", "평가 수익률", "재무 참고", "자료 상태", "model-signal"):
             self.assertNotIn(omitted, text)
@@ -358,7 +358,7 @@ class RelationFollowUpTests(unittest.TestCase):
         self.assertIn("새 자료로 앞선 신호를 다시 확인할 수 있습니다", text)
         self.assertIn("새 자료에서 다시 확인한 수치", text)
         self.assertIn("체결강도 120", text)
-        self.assertIn("자료가 다시 들어왔는지 확인", text)
+        self.assertIn("앞선 판단이 유지되는지 새 자료로 확인", text)
         self.assertNotIn("근거가 이전 분석보다 강해졌습니다", text)
         coverage["ccnl"]["tradeStrengthDecisionUsable"] = False
         self.context["relationChangeEvidence"] = relation_change_evidence(self.context, interrupted)

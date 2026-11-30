@@ -219,6 +219,6 @@ class RuleNoticeDeliveryValueTests(TestCase):
             'current': {'blockedActions': ['ADD'], 'candidateActions': ['BUY']}}
         result = compact_rulebox_summary(packet)
         basis = next(rows[0] for key, _, rows in result['sections'] if key == 'decision-basis')
-        self.assertIn('검토 후보 제외 — 보유 유지', basis)
+        self.assertIn('보유 유지 후보가 이번 검토 대상에서 빠졌습니다.', basis)
         self.assertNotIn('신규 매수', basis)
         self.assertNotIn('추가매수', basis)

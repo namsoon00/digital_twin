@@ -71,9 +71,9 @@ def focus_relation_notice(summary, packet):
                     selected.append("나머지 " + str(len(transitions) - 2) + "개 규칙은 상세에서 확인")
                 sections.append(("changed-rules", "달라진 규칙", selected))
             continue
-        if key == "decision-impact":
+        if key == "decision-impact" and title in {"핵심 수치", "근거 수치", "확인된 수치"}:
             title = "판단에 쓰인 수치"
-        elif key == "decision-basis":
+        elif key == "decision-basis" and title == "함께 보면":
             title = "판단의 범위"
         elif key == "current-snapshot":
             title = "참고 시세"

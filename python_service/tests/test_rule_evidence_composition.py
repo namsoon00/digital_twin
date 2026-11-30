@@ -447,8 +447,8 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
                 # The rate rule itself requires relative resilience at +1%p.
                 # Keep that input, but exclude the other rule's +2%p threshold.
                 self.assertIn("IEF", sections["decision-impact"])
-                self.assertIn("기준 +1%p 이상", sections["decision-impact"])
-                self.assertNotIn("기준 +2%p 이상", sections["decision-impact"])
+                self.assertIn("기준은 +1%p 이상", sections["decision-impact"])
+                self.assertNotIn("+2%p 이상", sections["decision-impact"])
             else:
                 self.assertNotIn("미국 10년 국채 금리", sections["decision-impact"])
                 self.assertNotIn("IEF", sections["decision-impact"])
@@ -484,16 +484,16 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
             role="typedb-observation", headline="🔗 관계 변화 · 테스트", lead=summary["lead"], layout="compact-rulebox-v1",
             sections=tuple(CustomerInvestmentSection(key, title, tuple(rows)) for key, title, rows in summary["sections"])))
         text = render_customer_investment_document(document)
-        for expected in ("IEF 대비 상대 강세", "종목 +0.5% · IEF -2.5%", "등락률 차이 +3%p / 기준 +2%p 이상",
-                         "이전 비교값 없음", "IEF와의 등락률 차이 +2%p 이상", "$100"):
+        for expected in ("IEF 대비 상대 강세", "종목 +0.5% · IEF -2.5%", "IEF보다 수익률이 3%p 높았습니다.",
+                         "규칙 기준은 +2%p 이상", "IEF와의 등락률 차이 +2%p 이상", "$100"):
             self.assertIn(expected, text)
-        for unrelated in ("추가매수를 중단", "-40%", "금리 하락", "외부 충격이", "알림 이유", "매매 시점은 아직 검증"):
+        for unrelated in ("추가매수를 중단", "-40%", "금리 하락", "외부 충격이", "알림 이유", "이전 비교값 없음"):
             self.assertNotIn(unrelated, text)
         self.assertEqual(1, text.count("지지 근거 추가"))
         self.assertLess(text.index("지금은 흐름을 더 지켜볼 단계입니다"), text.index("달라진 규칙"))
         self.assertIn("\n\n<b>규칙에 사용된 수치</b>\n• ", text)
         self.assertIn("\n\n<b>관련 가능한 설명</b>\n• ", text)
-        self.assertIn("\n\n<b>다음 확인</b>\n• 새 자료에서 ", text)
+        self.assertIn("\n\n<b>다음 확인</b>\n• 다음 시세에서도 ", text)
         self.assertEqual([RELATIVE], [r["ruleId"] for r in summary["focusContract"]["changedRules"]])
         self.assertEqual("passed", customer_investment_document_quality(document)["status"])
         self.assertEqual(original, packet)
@@ -541,8 +541,35 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         group["sourceMeasurements"] = source
         first = compact_rulebox_summary(packet)
         purposes = dict((key, values) for key, _, values in first["sections"])
-        self.assertIn("+1.34%", purposes["notification-purpose"][0])
-        self.assertEqual(["관찰 범위 -1% 이상이고 +1.5% 이하"], purposes["decision-impact"])
+        self.assertIn("관찰 기준으로 정한 가격 범위", purposes["notification-purpose"][0])
+        self.assertEqual(1, len(purposes["decision-impact"]))
+        self.assertIn("5일 평균 가격보다 1.34% 높습니다.", purposes["decision-impact"][0])
+        self.assertIn("1% 낮은 가격부터 1.5% 높은 가격까지", purposes["decision-impact"][0])
+
+        waiting = deepcopy(packet)
+        saved = waiting["current"]
+        saved["facts"] += [{"id": "ma5", "value": 100 / 1.0134}]
+        next(item for item in saved["facts"] if item["id"] == "quantity")["value"] = 0
+        for rule in saved["rules"]:
+            rule["matched"] = True
+        saved["decisionBrief"].update(IDENTITY, authority="typedb-materialized-decision-effects",
+            checks=[{"ruleId": RELATIVE, "decisionEffect": "defer"}], unavailableCandidates=[{
+                "ruleId": RATE, "action": "BUY", "exclusionReasons": ["outside-allowed-actions"],
+                "hypotheses": [{"id": "hypothesis:buy", "executionEligible": False, "qualification": "observed", "outcomeCount": 4}]}])
+        saved["hypotheses"] = [{"id": "hypothesis:buy", "qualification": {
+            "status": "observed", "decisiveOutcomeCount": 4, "directionalHitRate": 0, "policy": {"activeFloor": 12}}}]
+        waiting["customerEvents"][0]["decisionImpact"] = {"status": "changed",
+            "previous": {"candidateActions": ["BUY"]}, "current": {"candidateActions": []}}
+        wait_summary = compact_rulebox_summary(waiting)
+        self.assertEqual("지금은 신규 매수를 보류합니다.", wait_summary["lead"])
+        sections = {key: rows for key, _, rows in wait_summary["sections"]}
+        self.assertIn("당시 약", sections["decision-impact"][0])
+        self.assertIn("적중률은 0%", " ".join(sections["decision-basis"]))
+        self.assertIn("최소 12건", " ".join(sections["decision-basis"]))
+        self.assertIn("위쪽 경계를 넘으면", sections["next-check-contract"][0])
+        self.assertIn("아래쪽 경계를 밑돌면", sections["next-check-contract"][0])
+        saved["decisionBrief"]["worldId"] = "unrelated"
+        self.assertNotIn("적중률은 0%", str(compact_rulebox_summary(waiting)["sections"]))
 
         event.update(changeKind="support-removed", evidenceChanges=[
             {"kind": "support-removed", "evidence": [{"evidence": {"ruleId": RELATIVE}}]}])
@@ -573,7 +600,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
                     row["context"].update(stockChangeRate=0, relativeReturnPct=2.5)
             group["sourceMeasurements"] = measurement_packet(p["hypothesisContractId"], p["symbol"],
                 p["modelReleaseId"], p["sourceFeatureSnapshotId"], AT, p["measurements"])
-        self.assertIn("+2.5%p → +3%p", str(compact_rulebox_summary(packet)["sections"]))
+        self.assertIn("이전 차이 +2.5%p", str(compact_rulebox_summary(packet)["sections"]))
         valid_before = deepcopy(old)
         for incompatible in ("later-receipt", "other-currency", "other-model"):
             packet["previous"] = deepcopy(valid_before)
@@ -584,15 +611,15 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
                 group["sourceMeasurements"] = measurement_packet(p["hypothesisContractId"], p["symbol"],
                     "other-model" if incompatible == "other-model" else p["modelReleaseId"], p["sourceFeatureSnapshotId"],
                     "2026-08-11T07:00:00Z" if incompatible == "later-receipt" else AT, p["measurements"])
-            self.assertNotIn("+2.5%p →", str(compact_rulebox_summary(packet)["sections"]), incompatible)
+            self.assertNotIn("이전 차이 +2.5%p", str(compact_rulebox_summary(packet)["sections"]), incompatible)
         packet["previous"] = old
         old_judgment = old["decisionBrief"]["judgment"]
         old_judgment["accountId"] = old_judgment["evidenceComposition"]["accountId"] = "another-account"
-        self.assertNotIn("+2.5%p →", str(compact_rulebox_summary(packet)["sections"]))
+        self.assertNotIn("이전 차이 +2.5%p", str(compact_rulebox_summary(packet)["sections"]))
         packet["customerEvents"][0]["ruleComparisons"].append({"ruleId": RATE})
         summary = compact_rulebox_summary(packet)
         sections = {key: "\n".join(rows) for key, _, rows in summary["sections"]}
-        for expected in ("기준 +1%p 이상", "기준 +2%p 이상", "기준 -0.15%p 이하", "2026-08-07 자료"):
+        for expected in ("+1%p 이상", "+2%p 이상", "-0.15%p 이하", "2026-08-07 자료"):
             self.assertIn(expected, sections["decision-impact"])
         for expected in ("+1%p 이상", "+2%p 이상", "-0.15%p 이하"):
             self.assertIn(expected, sections["next-check-contract"])
@@ -649,7 +676,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         judgment["responsePlan"]["worldId"] = IDENTITY["worldId"]
         event["decisionImpact"] = {"status": "changed", "previous": {"candidateActions": ["TRIM"]},
                                    "current": {"candidateActions": []}}
-        self.assertIn("검토 후보 제외 — 일부 축소", str(compact_rulebox_summary(packet)["sections"]))
+        self.assertIn("일부 축소 후보가 이번 검토 대상에서 빠졌습니다.", str(compact_rulebox_summary(packet)["sections"]))
 
     def test_observation_digest_cannot_hide_action_changes_or_upgrade_incomplete_proof(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary

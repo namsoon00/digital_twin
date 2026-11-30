@@ -37,12 +37,10 @@ def _measurement(rule_id, condition, previous, role, currency):
     before = numeric(prior.get("observedValue"))
     old_target = numeric((prior.get("resolvedThreshold") or {}).get("value"))
     prefix = "해제 근거: " if resolution else "변경 근거: "
-    text = prefix + FIELDS[field][0] + " "
-    text += (_value(field, before, currency) + " → ") if before is not None and before != actual else "현재 "
-    text += _value(field, actual, currency)
-    text += (" / 해제 기준 " if resolution else " / 적용 기준 ") + _value(field, target, currency) + " " + OPERATORS[operator]
-    if before is None:
-        text += " (이전 비교값 없음)"
+    text = prefix + FIELDS[field][0] + " " + _value(field, actual, currency)
+    if before is not None and before != actual:
+        text += " (이전 알림 " + _value(field, before, currency) + ")"
+    text += "입니다. " + ("해제 기준 " if resolution else "적용 기준 ") + _value(field, target, currency) + " " + OPERATORS[operator] + "입니다."
     if old_target is not None and old_target != target:
         text += " · 기준 변경 " + _value(field, old_target, currency) + " → " + _value(field, target, currency)
     return {"role": role, "ruleId": rule_id, "conditionId": condition.get("conditionId"), "field": field,
@@ -121,8 +119,8 @@ def policy_notice_evidence(packet):
             continue
         remaining.append({"role": "remaining", "ruleId": rid, "field": field,
             "observedValue": actual, "threshold": target, "operator": operator,
-            "text": "유지 중인 조건: " + FIELDS[field][0] + " " + _value(field, actual, currency)
-                    + " / 해제 기준 " + _value(field, target, currency) + " " + OPERATORS[operator]})
+            "text": FIELDS[field][0] + " " + _value(field, actual, currency)
+                    + "입니다. 해제하려면 " + _value(field, target, currency) + " " + OPERATORS[operator] + "이어야 합니다."})
     measurements = causes + remaining
     if any("scope-mismatch" in issue for issue in issues):
         measurements = []

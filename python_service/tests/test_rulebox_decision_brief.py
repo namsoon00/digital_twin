@@ -342,7 +342,7 @@ class RuleBoxDecisionBriefTests(unittest.TestCase):
         self.assertTrue(delivered.startswith("<b>🔗 관리 기준 점검"), "the final template must keep the admitted policy purpose")
         self.assertEqual("relation-change", presentation_metadata(job.message_type, job.context)["kind"], "label changes cannot reroute transport")
         self.assertNotIn("살펴볼 가설", delivered)
-        self.assertIn("계좌 전체 대비 비중 현재 78%", delivered)
+        self.assertIn("계좌 전체 대비 비중 78%입니다.", delivered)
         self.assertEqual("passed", job.context["customerInvestmentDocumentQuality"]["status"])
         job.context["transportDelivery"] = {"message": delivered, "relationChangeEvidence": deepcopy(packet)}
         self.assertEqual(delivered, renderer.render(job), "a partial retry must preserve the exact frozen body")
@@ -583,7 +583,7 @@ class CompactRuleBoxJudgmentTests(unittest.TestCase):
         next(f for f in packet['previous']['facts'] if f['id'] == 'profitLossRate')['value'] = -2
         ctx['relationChangeEvidence'] = relation_change_evidence(ctx, packet['previous'])
         body = typedb_observation_telegram_message(ctx)
-        self.assertIn('평가 수익률 -16% → -18% / 기준 -15% 이하', body)
+        self.assertIn('평가 수익률 -18% (이전 알림 -16%)입니다. 규칙 기준은 -15% 이하', body)
         self.assertNotIn('-2% → -18%', body)
         self.assertIn('가격 8,200원', body)
         self.assertNotIn('보유 수익률 -18%', body)

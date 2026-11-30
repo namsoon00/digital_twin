@@ -126,7 +126,7 @@ def assert_policy_evidence_variants(test, packet):
     for c in no_prior['customerEvents'][0]['previousConditions']:
         c['conditionId'] = 'different-condition'
     result = compact_rulebox_summary(no_prior)
-    test.assertIn('이전 비교값 없음', str(result['sections']))
+    test.assertNotIn('이전 알림 ', str(result['sections']))
     test.assertIsNone(result['evidenceContract']['measurements'][0]['previousValue'])
     target = deepcopy(packet)
     next(c for c in target['customerEvents'][0]['previousConditions'] if c.get('field') == 'profitLossRate')['resolvedThreshold']['value'] = -1

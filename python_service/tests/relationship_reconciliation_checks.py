@@ -157,7 +157,7 @@ def assert_frozen_window_comparison(test):
                                 condition, older_condition, 'TEST')
     test.assertIn('이전 알림과 같음', equal)
     test.assertNotIn('→', equal)
-    test.assertIn('수치 없음', _window_measurement(current, [], condition, {}, 'TEST'))
+    test.assertEqual('20일 구간 가격 등락 -22.42%', _window_measurement(current, [], condition, {}, 'TEST'))
     bad = dict(old, sourceFeatureSnapshotId='wrong')
     test.assertNotIn('→', _window_measurement(current, [bad], condition, older_condition, 'TEST'))
     test.assertNotIn('→', _window_measurement(current, [old], condition,

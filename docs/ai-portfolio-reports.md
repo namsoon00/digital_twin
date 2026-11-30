@@ -30,6 +30,15 @@ create reports or send messages. Reports are accessible only to local owners or
 authenticated owners; shared viewers cannot read them. Report payloads contain
 the projected evidence, not raw account snapshots or credentials.
 
+New full AI analyses save a quality review in the report's completion transaction.
+The review uses the frozen evidence, existing model-review results and the most
+recent full analysis among the preceding 20 reports for the same account. It
+checks cited filing periods and units, position weight, references to the impact
+of reviewed research, changes in the reviewed comparison text and whether a
+reviewed follow-up is present. Follow-up text still needs to be read to verify
+its specific threshold and timing. The owner report page shows the checks.
+There is no periodic audit, additional model call or audit notification.
+
 The separate **고객 채널로 요약 받기** button requests customer delivery once per report.
 The report row lock and notification outbox insertion commit together. The
 `aiReport` type uses the selected account's notification bot and recipient, as

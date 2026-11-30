@@ -131,6 +131,13 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
                 result, children = worker(job)
                 self.assertEqual(call_count, len(calls))
                 first = False
+            if not children:
+                staged = self.runs.get("analysis-test", run["analysisId"])["report"]
+                self.assertIsNone(self.runs.reports.get("analysis-test", staged["reportId"]))
+                with patch.object(self.control, "activity", side_effect=RuntimeError("after report write")):
+                    with self.assertRaisesRegex(RuntimeError, "after report write"):
+                        self.control.complete(job, result, children)
+                self.assertIsNone(self.runs.reports.get("analysis-test", staged["reportId"]))
             self.assertTrue(self.control.complete(job, result, children))
             if not children: break
         saved = self.runs.get("analysis-test", run["analysisId"])
@@ -138,5 +145,12 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
         self.assertEqual(4, report["coverage"]["subjects"])
         self.assertEqual(len(calls), len(report["execution"]))
         self.assertEqual(4, len(calls))
+        self.assertEqual(["S0", "S1"], [row["symbol"] for row in report["qualityReview"]["holdings"]])
+        self.assertIsNone(report["qualityReview"]["priorReportCreatedAt"])
+        self.assertFalse(self.control.complete(job, result, children))
+        with patch("digital_twin.modules.ai_orchestration.infrastructure.mysql_portfolio_reports.review_new_report") as review:
+            with self.runs.reports.transaction() as db:
+                self.assertEqual(report, self.runs.reports.save_analysis_with_connection(db, staged))
+            review.assert_not_called()
         self.assertIsNone(self.runs.reports.get("other", saved["reportId"]))
         self.assertIsNone(self.runs.existing("analysis-test"))

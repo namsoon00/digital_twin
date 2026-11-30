@@ -100,6 +100,28 @@ function claimsView(claims, titles, sources = {}) {
       }).join("")}</article>`;
   }).join("");
 }
+function qualityReviewView(report) {
+  const review = report.qualityReview;
+  if (!review) return "";
+  const names = new Map(report.subjects.map(subject => [subject.symbol, subject.name]));
+  const comparisons = {"same-text": "직전 조사 판단의 설명과 같음", "changed-text": "직전 조사 판단의 설명과 달라짐", "no-prior-review": "직전 조사 판단과 비교할 근거 부족"};
+  const holdings = review.holdings.map(holding => {
+    const findings = [
+      comparisons[holding.comparison],
+      holding.reviewedResearchImpact ? "기존 조사에서 판단에 미친 영향을 인용함" : "조사가 판단에 미친 영향의 인용 근거 부족",
+      ...(holding.newReviewedAnswerCited ? ["직전 보고서 이후 검토된 답변을 인용함"] : []),
+      holding.datedBusinessEvidence ? "사업 설명의 공시 수치 확인" : "사업 설명의 공시 수치 근거 부족",
+      holding.datedValuationEvidence ? "가치 설명의 공시 수치 확인" : "가치 설명의 공시 수치 근거 부족",
+      holding.weightBacked ? "계좌 비중 인용 확인" : "계좌 비중 인용 근거 부족",
+      holding.nextCheck === "reviewed-narrative" ? "검토된 위험 설명 있음 · 후속 조건의 지표·시점·기준은 아래 종목 분석에서 확인" : "후속 조건의 인용 근거 부족"
+    ];
+    return `<article><h3>${e(names.get(holding.symbol) || holding.symbol)}</h3>${lines(findings)}</article>`;
+  });
+  return `<section class="subject"><h2>작성 시 자동 검증</h2>
+    <p class="meta">${review.priorReportCreatedAt ? "비교 보고서 " + e(reportDate(review.priorReportCreatedAt)) : "비교 범위에 이전 전체 AI 분석 없음"} ·
+      전체 종합 ${e(review.overallSectionsReviewed)} / ${e(review.overallSections)}항목에 검토된 설명 있음</p>
+    ${holdings.length ? holdings.join("") : "<p>이 보고서의 보유 종목이 없습니다.</p>"}</section>`;
+}
 function renderAnalysis(report) {
   const c = report.coverage;
   const holdingBriefs = (report.holdingBriefs || []).map(brief => {
@@ -116,6 +138,7 @@ function renderAnalysis(report) {
     <div class="metrics"><div><strong>${e(c.subjects)}</strong>전체 종목</div><div><strong>${e(c.withReviewedAnalysis)}</strong>검토된 설명이 있는 종목</div>
       <div><strong>${e(c.withGaps)}</strong>부족 항목이 있는 종목</div><div><strong>${e(c.sourcesRead)} / ${e(c.sourcesAvailable)}</strong>본문 확인 / 확보 자료</div></div>
     <nav class="contents">${report.subjects.map((s, i) => `<a href="#subject-${i}">${e(s.name)} (${e(s.symbol)})</a>`).join("")}</nav></section>
+    ${qualityReviewView(report)}
     ${holdingBriefs.length ? `<section class="subject"><h2>보유 종목부터 확인</h2>${holdingBriefs.join("")}</section>` : ""}
     <section class="subject"><h2>전체 종합</h2>${claimsView(report.overall, globalDimensions, report.overallSources)}</section>
     ${report.subjects.map((s, i) => `<section class="subject" id="subject-${i}"><header><span class="tag">${s.scope === "holding" ? "보유" : "관심"}</span><h2>${e(s.name)} <small>${e(s.symbol)}</small></h2></header>

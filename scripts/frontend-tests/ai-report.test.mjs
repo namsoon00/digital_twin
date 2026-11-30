@@ -44,4 +44,13 @@ test("whole portfolio report renders every subject, scoped gaps and escaped cita
   assert.ok(withBrief.indexOf("보유 종목부터 확인") < withBrief.indexOf("전체 종합"));
   assert.match(withBrief, /계좌 비중 43.5%/); assert.match(withBrief, /영업현금흐름 120/);
   assert.doesNotMatch(withBrief, /<script>/);
+  assert.doesNotMatch(withBrief, /작성 시 자동 검증/);
+  report.qualityReview = {priorReportCreatedAt: null, overallSections: 4, overallSectionsReviewed: 1, holdings: [
+    {symbol: "S0", comparison: "no-prior-review", datedBusinessEvidence: true, nextCheck: "missing"}
+  ]};
+  const audited = renderAIReport(report);
+  assert.match(audited, /작성 시 자동 검증/);
+  assert.match(audited, /사업 설명의 공시 수치 확인/);
+  assert.match(audited, /후속 조건의 인용 근거 부족/);
+  assert.doesNotMatch(audited, /<script>/);
 });

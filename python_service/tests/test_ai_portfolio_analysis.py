@@ -67,6 +67,46 @@ def completed_fixture(count=4, version=c.VERSION):
 
 
 class PortfolioAnalysisTests(unittest.TestCase):
+    def test_quality_review_requires_scoped_dated_evidence_and_reviewed_impact(self):
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_quality import review_new_report
+
+        current = completed_fixture(1)
+        subject = current["subjects"][0]
+        prior = deepcopy(current)
+        prior["createdAt"] = "2026-11-02T01:00:00Z"
+        current["createdAt"] = "2026-11-03T01:00:00Z"
+        filing = c.source_record("S0", "company-report:recentFinancials", "filing", {
+            "metrics": [{"value": 125, "period": "2026-09-30", "currency": "KRW", "sourceDocumentId": "filing"}]
+        }, "2026-11-02T03:00:00Z")
+        answer = c.source_record("S0", "reviewed-research", "answer", {
+            "judgmentImpact": {"effect": "maintained", "reason": "공시로 현금흐름을 확인함"}
+        }, "2026-11-02T03:00:00Z")
+        position = c.source_record("S0", "position", "position", {"account_weight_pct": 30}, "2026-11-02T03:00:00Z")
+        subject["position"]["account_weight_pct"] = 30
+        for dimension, source, field in (("business", filing, "metrics.0.value"),
+                                         ("research", answer, "judgmentImpact.reason"),
+                                         ("portfolio", position, "account_weight_pct")):
+            source_id = source["sourceId"]
+            subject["sources"][source_id] = source
+            subject["claims"][dimension] = {"text": "확인된 설명", "status": "supported", "reviewStatus": "approved",
+                                             "refs": [{"sourceId": source_id, "field": field}], "missing": []}
+        prior["subjects"][0]["claims"]["research"] = {**subject["claims"]["research"], "text": "이전 설명"}
+        result = review_new_report(current, prior)["holdings"][0]
+        self.assertEqual("changed-text", result["comparison"])
+        self.assertTrue(result["datedBusinessEvidence"])
+        self.assertFalse(result["datedValuationEvidence"])
+        self.assertTrue(result["reviewedResearchImpact"])
+        self.assertTrue(result["newReviewedAnswerCited"])
+        self.assertTrue(result["weightBacked"])
+        self.assertEqual("missing", result["nextCheck"])
+        filing["data"]["metrics"][0].pop("currency")
+        answer["symbol"] = "OTHER"
+        prior["accountId"] = "foreign"
+        result = review_new_report(current, prior)["holdings"][0]
+        self.assertFalse(result["datedBusinessEvidence"])
+        self.assertFalse(result["reviewedResearchImpact"])
+        self.assertEqual("no-prior-review", result["comparison"])
+
     def test_every_subject_and_dimension_survives_missing_graph_with_auditable_refs(self):
         report = completed_fixture()
         self.assertEqual(4, report["coverage"]["subjects"])

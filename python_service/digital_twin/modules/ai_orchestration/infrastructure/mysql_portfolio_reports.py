@@ -2,7 +2,8 @@
 import json
 
 from digital_twin.infrastructure.mysql_operational_connection import MySQLOperationalConnection, mysql_error_code
-from ..domain.portfolio_report import summary, verify_report
+from ..domain.portfolio_report import digest, summary, verify_report
+from ..domain.portfolio_report_quality import review_new_report
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS ai_portfolio_reports (
 report_id CHAR(64) PRIMARY KEY, account_id VARCHAR(191) NOT NULL, request_id VARCHAR(64) NOT NULL,
@@ -48,6 +49,26 @@ class MySQLPortfolioReportStore(MySQLOperationalConnection):
     def save_once(self, report):
         with self.transaction() as connection:
             return self.save_with_connection(connection, report)
+
+    def save_analysis_with_connection(self, connection, report):
+        account = report["accountId"]
+        existing = self.decode(connection.execute("SELECT payload_json,content_hash FROM ai_portfolio_reports "
+            "WHERE account_id=%s AND request_id=%s", (account, report["requestId"])).fetchone())
+        if existing:
+            return existing
+        if not verify_report(report):
+            raise ValueError("보고서 내용과 해시가 일치하지 않습니다.")
+        rows = connection.execute("SELECT report_id,summary_json FROM ai_portfolio_reports WHERE account_id=%s "
+            "AND created_at<%s ORDER BY created_at DESC,report_id DESC LIMIT 20",
+            (account, report["createdAt"])).fetchall()
+        prior_id = next((row["report_id"] for row in rows
+                         if json.loads(row["summary_json"]).get("version") == report["version"]), None)
+        previous = self.decode(connection.execute("SELECT payload_json,content_hash FROM ai_portfolio_reports "
+            "WHERE report_id=%s AND account_id=%s", (prior_id, account)).fetchone()) if prior_id else None
+        audited = {key: value for key, value in report.items() if key != "contentHash"}
+        audited["qualityReview"] = review_new_report(report, previous)
+        audited["contentHash"] = digest(audited)
+        return self.save_with_connection(connection, audited)
 
     @classmethod
     def save_with_connection(cls, connection, report):

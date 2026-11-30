@@ -133,7 +133,7 @@ class MySQLPortfolioAnalysisStore(MySQLOperationalConnection):
         if not run or run.get("completedStep") != job["step"]:
             raise ValueError("portfolio-report-transition-not-checkpointed")
         if run.get("report"):
-            report = self.reports.save_with_connection(connection, run.pop("report"))
+            report = self.reports.save_analysis_with_connection(connection, run.pop("report"))
             run["reportId"] = report["reportId"]
             result["reportId"] = report["reportId"]
         if children:

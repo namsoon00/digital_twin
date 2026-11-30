@@ -236,7 +236,6 @@ class NotificationQueueRunner:
         reasoning_orchestrator=None,
         news_digest_reconciler=None,
         company_change_report_reconciler=None,
-        alert_coverage_reconciler=None,
         fresh_data_recheck_requester=None,
         link_base_resolver: Callable = None,
         delivery_comparison_refresher: Callable = None,
@@ -272,7 +271,6 @@ class NotificationQueueRunner:
         self.reasoning_orchestrator = reasoning_orchestrator
         self.news_digest_reconciler = news_digest_reconciler
         self.company_change_report_reconciler = company_change_report_reconciler
-        self.alert_coverage_reconciler = alert_coverage_reconciler
         self.fresh_data_recheck_requester = fresh_data_recheck_requester
         self.rendering_service = NotificationRenderingService(
             template_renderer=template_renderer,
@@ -300,7 +298,6 @@ class NotificationQueueRunner:
         )
         self.last_news_digest_reconciliation: Dict[str, object] = {}
         self.last_company_change_report_reconciliation: Dict[str, object] = {}
-        self.last_alert_coverage_reconciliation: Dict[str, object] = {}
         self.last_run_details = []
         self.active_job = None
         self.active_job_stage = ""
@@ -346,16 +343,6 @@ class NotificationQueueRunner:
                     logging.getLogger(__name__).warning("AI diagnostic follow-up reconciliation failed: %s", type(error).__name__)
                 self.last_diagnostic_followup_reconciliation = failed
                 self.last_run_details.append("ai-diagnostic-followup:error:" + type(error).__name__)
-        if self.alert_coverage_reconciler:
-            try:
-                self.last_alert_coverage_reconciliation = dict(
-                    self.alert_coverage_reconciler() or {}
-                )
-            except Exception as error:  # Coverage telemetry must not block customer delivery.
-                self.last_alert_coverage_reconciliation = {
-                    "status": "error",
-                    "reason": str(error)[:220],
-                }
         if self.news_digest_reconciler:
             self.last_news_digest_reconciliation = dict(self.news_digest_reconciler.run_once() or {})
         if self.company_change_report_reconciler:

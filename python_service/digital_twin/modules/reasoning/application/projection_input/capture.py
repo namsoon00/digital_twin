@@ -118,6 +118,7 @@ def capture_graph_input(
         emit("runtime_context." + str(stage or "unknown"), **details)
 
     validation_packets = (reasoning_context or {}).get("validationRuntimeContexts")
+    context_assembly_started = time.perf_counter()
     if ((reasoning_context or {}).get("validationOnly") is True
             and (reasoning_context or {}).get("validationInputMode") == PAIRED_VALIDATION_INPUT_VERSION
             and validation_packets):
@@ -136,6 +137,10 @@ def capture_graph_input(
             target_symbols=computation_symbols or None,
             progress_callback=context_progress,
         )
+    stage_timings["runtimeContextAssemblyMs"] = round(
+        (time.perf_counter() - context_assembly_started) * 1000
+    )
+    enrichment_started = time.perf_counter()
     performance_projection = runtime_context.get("decisionPerformanceProjection") or {}
     if performance_projection.get("required") is False:
         stage_timings["runtimeContextUnusedPortfolioPerformanceExcluded"] = 1
@@ -174,6 +179,7 @@ def capture_graph_input(
             frozen_projection_runtime_context(runtime_context)
         )
         stage_timings["runtimeContextLineageFreezeMs"] = round((time.perf_counter() - lineage_started) * 1000)
+    stage_timings["runtimeContextEnrichmentMs"] = round((time.perf_counter() - enrichment_started) * 1000)
     packet_started = time.perf_counter()
     try:
         runtime_context_packet = pack_projection_runtime_contexts(
@@ -203,7 +209,16 @@ def capture_graph_input(
     stage_timings["runtimeContextCacheAgeMs"] = int(
         runtime_context_cache.get("ageMs") or 0
     )
-    emit("runtime_context.done", runtimeMs=stage_timings["runtimeContextMs"])
+    emit(
+        "runtime_context.done",
+        runtimeMs=stage_timings["runtimeContextMs"],
+        **{key: stage_timings[key] for key in (
+            "runtimeContextAssemblyMs", "runtimeContextDecisionEpisodesMs",
+            "runtimeContextTemporalWindowsMs", "runtimeContextCacheKeyMs",
+            "runtimeContextFreezeMs", "runtimeContextCacheWriteMs", "runtimeContextCopyMs",
+            "runtimeContextEnrichmentMs", "runtimeContextLineageFreezeMs", "runtimeContextPacketMs",
+        ) if key in stage_timings},
+    )
     decision_memory = (
         runtime_context.get("decisionEpisodeProjection")
         if isinstance(runtime_context, dict)

@@ -12,6 +12,7 @@ class MySQLRetiredReasoningDataStore(MySQLOperationalConnection):
     OWNED_TABLES = (
         ("investment_alert_coverage", "deployment_id"),
         ("investment_alert_coverage_health", "deployment_id"),
+        ("investment_alert_coverage_scan", "deployment_id"),
         ("portfolio_inference_overlays", "deployment_id"),
         ("shared_instrument_inference_heads", "deployment_id"),
         ("shared_instrument_inference_snapshots", "deployment_id"),

@@ -88,6 +88,7 @@ def attach_model_evidence(
         signal_started = time.perf_counter()
         statistical_signal_context = {}
         statistical_result = {}
+        pipeline_elapsed_ms = None
         try:
             statistical_rules = governed_statistical_rules_for_catalog(
                 rule_catalog, str(_inputs.settings.get("_reasoningFeatureSetVersion") or ""))
@@ -108,6 +109,7 @@ def attach_model_evidence(
                 graph=graph,
                 rules=statistical_rules,
             )
+            pipeline_elapsed_ms = round((time.perf_counter() - signal_started) * 1000)
             feature_snapshot = statistical_result.get("featureSnapshot")
             signal_snapshot = statistical_result.get("signalSnapshot")
             signal_bundle = statistical_result.get("signalBundle")
@@ -211,6 +213,7 @@ def attach_model_evidence(
                 active_tbox,
             ),
         )
+        packet_started = time.perf_counter()
         frozen_context = frozen_projection_runtime_context(runtime_context)
         _inputs.last_runtime_contexts[snapshot.account_id] = frozen_context
         try:
@@ -221,6 +224,14 @@ def attach_model_evidence(
             )
         except ValueError:
             runtime_context_packet = {}
+        timing_details = {
+            key: value for key, value in (statistical_result.get("timings") or {}).items()
+            if key in {"featureAssemblyMs", "featurePersistenceMs", "signalScoringMs", "signalPersistenceMs"}
+        }
+        timing_details["signalContextPacketMs"] = round((time.perf_counter() - packet_started) * 1000)
+        if pipeline_elapsed_ms is not None:
+            timing_details["signalPipelineElapsedMs"] = pipeline_elapsed_ms
+        stage_timings.update(timing_details)
         stage_timings["statisticalSignalPipelineMs"] = int(
             (time.perf_counter() - signal_started) * 1000
         )
@@ -239,6 +250,7 @@ def attach_model_evidence(
                 )
                 or 0
             ),
+            **timing_details,
         )
     elif _inputs.statistical_signal_service:
         runtime_context = {

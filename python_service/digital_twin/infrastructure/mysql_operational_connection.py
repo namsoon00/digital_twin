@@ -1284,6 +1284,12 @@ MYSQL_SCHEMA = [
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     """
+    CREATE TABLE IF NOT EXISTS investment_alert_coverage_scan (
+        deployment_id VARCHAR(191) PRIMARY KEY,
+        progress_json TEXT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    """
     CREATE TABLE IF NOT EXISTS monitor_snapshot_history (
         account_id VARCHAR(191) NOT NULL,
         generated_at VARCHAR(40) NOT NULL DEFAULT '',

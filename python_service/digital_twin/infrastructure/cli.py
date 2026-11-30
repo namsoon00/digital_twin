@@ -478,7 +478,12 @@ def notifications_command(args) -> int:
             or settings.get("notificationQueueIntervalSeconds")
             or 30
         )
-        NotificationQueueScheduler(runner, interval).run_forever(limit=limit)
+        from digital_twin.infrastructure.composition.notifications import build_investment_alert_coverage_turn
+
+        NotificationQueueScheduler(
+            runner, interval,
+            coverage_turn_factory=None if args.dry_run else lambda: build_investment_alert_coverage_turn(settings),
+        ).run_forever(limit=limit)
         return 0
     return 1
 

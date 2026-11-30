@@ -3,6 +3,7 @@
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -18,6 +19,7 @@ from stabilization_database import StabilizationDatabaseCase
 from digital_twin.modules.outcomes.infrastructure.performance_report_cache import ExactPerformanceReportCache
 from digital_twin.modules.notifications.infrastructure.notification.wakeup import NotificationWakeSignal
 from digital_twin.modules.notifications.infrastructure.mysql_notification_jobs import MySQLNotificationJobStore
+from digital_twin.modules.notifications.infrastructure import mysql_investment_alert_coverage as coverage_storage
 from digital_twin.infrastructure.schedulers import NotificationQueueScheduler
 from digital_twin.infrastructure.graph_writer_guard import LocalGraphWriterGuard
 from digital_twin.modules.reasoning.application.independent_reasoning_engine import IndependentReasoningJobRunner, V2ReasoningEngine
@@ -655,8 +657,140 @@ class RuleDeliveryLatencyTests(TestCase):
         self.assertEqual('before-claim', wake.wait.call_args.args[0])
         self.assertEqual(1, runner.run_once.call_count)
 
+    def test_coverage_can_block_without_delaying_delivery(self):
+        auditing, release_audit, audit_finished = (threading.Event() for _ in range(3))
+
+        def audit():
+            auditing.set()
+            try:
+                release_audit.wait(3)
+            finally:
+                audit_finished.set()
+            return {}
+
+        runner = SimpleNamespace(run_once=Mock())
+        scheduler = NotificationQueueScheduler(
+            runner, 30, error_reporter=Mock(), coverage_turn_factory=lambda: audit,
+            lifetime=SimpleNamespace(should_retire=lambda: True),
+        )
+
+        def deliver(**kwargs):
+            self.assertTrue(auditing.wait(2))
+            self.assertFalse(audit_finished.is_set())
+            return 0
+
+        runner.run_once.side_effect = deliver
+        try:
+            with patch("digital_twin.infrastructure.schedulers.install_stop_handlers"):
+                scheduler.run_forever()
+            self.assertTrue(scheduler.coverage_stop.is_set())
+            runner.run_once.assert_called_once()
+        finally:
+            release_audit.set()
+            self.assertTrue(audit_finished.wait(2))
+
 
 class RuleLatencyHistoryTests(StabilizationDatabaseCase):
+    def _coverage_source(self, event_id, job_id, stamp, *, result=None, deployment=None, status="completed",
+                         account="coverage-account", mode="direct"):
+        deployment = deployment or self.deployment
+        stamp = stamp.isoformat().replace("+00:00", "Z")
+        self.sql(
+            "INSERT IGNORE INTO domain_events (event_id,name,occurred_at,payload_json,event_json) "
+            "VALUES (%s,'coverage-fixture',%s,%s,'{}')",
+            (event_id, stamp, json.dumps({"sourceObservedAt": stamp})),
+        )
+        self.sql(
+            "INSERT INTO reasoning_engine_jobs (job_id,deployment_id,source_event_id,source_boundary_json,"
+            "scope_key,input_fingerprint,request_json,result_json,job_status,last_error,created_at,updated_at) "
+            "VALUES (%s,%s,%s,'{}','','','{}',%s,%s,'',%s,%s)",
+            (job_id, deployment, job_id, json.dumps(result or {}), status, stamp, stamp),
+        )
+        self.sql(
+            "INSERT INTO reasoning_engine_job_sources (deployment_id,survivor_job_id,source_event_id,"
+            "account_id,symbol,source_snapshot_at,representation_mode,created_at) "
+            "VALUES (%s,%s,%s,%s,'AAA',%s,%s,%s)",
+            (deployment, job_id, event_id, account, stamp, mode, stamp),
+        )
+
+    def test_coverage_pages_resume_and_older_lineage_cannot_replace_newer_outcome(self):
+        store = coverage_storage.MySQLInvestmentAlertCoverageStore(self.settings)
+        now = datetime(2026, 11, 30, 6, 0, tzinfo=timezone.utc)
+        prefix = self.deployment + ":"
+        event = prefix + "overlap"
+        for i in range(4):
+            self._coverage_source(prefix + "old-" + str(i), prefix + "old-job-" + str(i), now - timedelta(hours=1))
+        self._coverage_source(event, prefix + "old-survivor", now - timedelta(minutes=30), status="queued")
+        self._coverage_source(event, prefix + "new-survivor", now - timedelta(minutes=1), mode="coalesced")
+        self._coverage_source(prefix + "foreign", prefix + "foreign-job", now - timedelta(minutes=1),
+                              deployment=prefix + "other")
+        with patch.object(coverage_storage, "_PAGE_SIZE", 2):
+            with patch.object(coverage_storage, "derive_coverage_outcome", side_effect=RuntimeError("audit write failed")):
+                with self.assertRaisesRegex(RuntimeError, "audit write failed"):
+                    store.reconcile(self.deployment, now=now)
+            self.assertIsNone(self.sql(
+                "SELECT deployment_id FROM investment_alert_coverage_scan WHERE deployment_id = %s",
+                (self.deployment,),
+            ))
+            first = store.reconcile(self.deployment, now=now)
+            self.assertEqual("projection-in-progress", first["status"])
+            self.assertEqual(1, first["newSourceCount"])
+            replacement = coverage_storage.MySQLInvestmentAlertCoverageStore(self.settings)
+            second = replacement.reconcile(self.deployment, now=now + timedelta(seconds=5))
+            self.assertEqual(0, second["newSourceCount"])
+            last = replacement.reconcile(self.deployment, now=now + timedelta(seconds=10))
+            self.assertEqual("projection-in-progress", last["status"])
+            last = replacement.reconcile(self.deployment, now=now + timedelta(seconds=15))
+        self.assertEqual(5, last["recordCount"])
+        self.assertEqual(
+            prefix + "new-survivor",
+            self.sql("SELECT survivor_job_id FROM investment_alert_coverage "
+                     "WHERE deployment_id=%s AND source_event_id=%s", (self.deployment, event))["survivor_job_id"],
+        )
+
+    def test_coverage_revisits_pending_subject_and_uses_verified_receipt_once(self):
+        store = coverage_storage.MySQLInvestmentAlertCoverageStore(self.settings)
+        now = datetime(2026, 11, 30, 6, 0, tzinfo=timezone.utc)
+        source = now - timedelta(seconds=60)
+        prefix = self.deployment + ":"
+        batch, case, job = prefix + "batch", prefix + "case", prefix + "alert"
+        self._coverage_source(prefix + "source", prefix + "run", source, status="processing",
+                              result={"reasoning_case_id": batch, "candidate_events": [
+                                  {"symbol": "AAA", "accountId": "coverage-account"}
+                              ]})
+        stamp = source.isoformat().replace("+00:00", "Z")
+        queued = (source + timedelta(seconds=20)).isoformat().replace("+00:00", "Z")
+        claimed = (source + timedelta(seconds=25)).isoformat().replace("+00:00", "Z")
+        receipt = (source + timedelta(seconds=35)).isoformat().replace("+00:00", "Z")
+        self.sql(
+            "INSERT INTO investment_subject_decision_cases (subject_case_id,batch_case_id,request_id,"
+            "deployment_id,account_id,symbol,payload_json,created_at,updated_at) "
+            "VALUES (%s,%s,%s,%s,'coverage-account','AAA','{}',%s,%s)",
+            (case, batch, batch, self.deployment, stamp, stamp),
+        )
+        first = store.reconcile(self.deployment, now=now)
+        self.assertFalse(first["latest"][0]["terminal"])
+        self.sql(
+            "INSERT INTO notification_jobs (job_id,account_id,message_type,symbol,created_at,updated_at,"
+            "processing_started_at,status,last_error,text,payload_json) "
+            "VALUES (%s,'coverage-account','investmentInsight','AAA',%s,%s,%s,'done','','',%s)",
+            (job, queued, receipt, claimed, json.dumps({"context": {"investmentSubjectDecisionCaseId": case}})),
+        )
+        for index, (completed, verified) in enumerate(((claimed, "true"), (receipt, True), (receipt, True))):
+            self.sql(
+                "INSERT INTO notification_delivery_attempts (attempt_id,job_id,channel,audience,status,reason,"
+                "metadata_json,started_at,completed_at) VALUES "
+                "(%s,%s,'accountNotification','account','delivered','',%s,%s,%s)",
+                (job + str(index), job, json.dumps({"receiptVerified": verified}), claimed, completed),
+            )
+        second = store.reconcile(self.deployment, now=now + timedelta(seconds=20))
+        self.assertEqual(1, second["pendingSourceCount"])
+        self.assertEqual(job, second["latest"][0]["notificationJobId"])
+        self.assertTrue(second["latest"][0]["terminal"])
+        self.assertEqual(1, second["deliveryLatency"]["verifiedReceipts"])
+        self.assertEqual(35, second["deliveryLatency"]["sourceToReceipt"]["p95Seconds"])
+        self.assertEqual(5, second["deliveryLatency"]["notificationQueueWait"]["p95Seconds"])
+
     def test_shadow_history_limits_identities_before_payloads_without_changing_scope_or_ties(self):
         stamp = '2026-10-24T00:00:00Z'; future = '2026-10-25T00:00:00Z'
         for index, (account, symbol, observed, orphan) in enumerate([

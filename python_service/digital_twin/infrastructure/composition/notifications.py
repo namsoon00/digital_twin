@@ -20,8 +20,6 @@ def build_notification_queue_runner(dry_run: bool = False, lane: str = "all") ->
     from digital_twin.infrastructure.share_notification_links import ActiveShareNotificationLinkResolver
     from digital_twin.modules.decisions.public import (
         DecisionContinuityService,
-        InvestmentAlertCoverageNotificationEnqueuer,
-        InvestmentAlertCoverageService,
         NotificationAIDecisionContextEnricher,
         NotificationAIRequestEnqueuer,
         refresh_insight_delivery_comparison,
@@ -115,7 +113,6 @@ def build_notification_queue_runner(dry_run: bool = False, lane: str = "all") ->
     reasoning_orchestrator = None
     news_digest_reconciler = None
     company_change_report_reconciler = None
-    alert_coverage_reconciler = None
     delivery_comparison_refresher = None
     if not dry_run:
         insight_episode_store = stores.ai_inference_queue_store(settings)
@@ -174,34 +171,6 @@ def build_notification_queue_runner(dry_run: bool = False, lane: str = "all") ->
             queue=company_report_queue,
             settings=settings,
         )
-        coverage_queue = stores.notification_job_store(settings)
-        coverage_registry = stores.reasoning_engine_registry_store(settings)
-
-        def coverage_deployment_id():
-            control = coverage_registry.control()
-            return str(
-                control.delivery_deployment_id
-                or control.active_deployment_id
-                or ""
-            )
-
-        coverage_service = InvestmentAlertCoverageService(
-            stores.investment_alert_coverage_store(settings),
-            coverage_deployment_id,
-            settings,
-        )
-        coverage_enqueuer = InvestmentAlertCoverageNotificationEnqueuer(
-            coverage_queue
-        )
-
-        def reconcile_alert_coverage():
-            payload, event = coverage_service.run_once()
-            if event is not None:
-                coverage_enqueuer.handle(event)
-            return payload
-
-        alert_coverage_reconciler = reconcile_alert_coverage
-
     from digital_twin.infrastructure.composition.ai_orchestration import ai_control_subjects
     from digital_twin.infrastructure.transactions.ai_control_publication import AIControlPublication
     from digital_twin.modules.ai_orchestration.infrastructure.mysql_control import MySQLAIControlStore
@@ -237,7 +206,6 @@ def build_notification_queue_runner(dry_run: bool = False, lane: str = "all") ->
         reasoning_orchestrator=reasoning_orchestrator,
         news_digest_reconciler=news_digest_reconciler,
         company_change_report_reconciler=company_change_report_reconciler,
-        alert_coverage_reconciler=alert_coverage_reconciler,
         fresh_data_recheck_requester=request_fresh_data_recheck,
         link_base_resolver=ActiveShareNotificationLinkResolver(),
         delivery_comparison_refresher=delivery_comparison_refresher,
@@ -245,3 +213,31 @@ def build_notification_queue_runner(dry_run: bool = False, lane: str = "all") ->
         diagnostic_followup_reconciler=reconcile_ai_progress,
         source_recheck_reconciler=notification_queue.reconcile_rule_source_rechecks,
     )
+
+
+def build_investment_alert_coverage_turn(settings):
+    from digital_twin.infrastructure import operational_store as stores
+    from digital_twin.modules.decisions.public import (
+        InvestmentAlertCoverageNotificationEnqueuer,
+        InvestmentAlertCoverageService,
+    )
+
+    def delivery_deployment():
+        control = registry.control()
+        return control.delivery_deployment_id or control.active_deployment_id
+
+    registry = stores.reasoning_engine_registry_store(settings)
+    coverage = InvestmentAlertCoverageService(
+        stores.investment_alert_coverage_store(settings), delivery_deployment, settings
+    )
+    if not coverage.enabled():
+        return None
+    enqueuer = InvestmentAlertCoverageNotificationEnqueuer(stores.notification_job_store(settings))
+
+    def run_once():
+        payload, event = coverage.run_once()
+        if event is not None:
+            enqueuer.handle(event)
+        return payload
+
+    return run_once

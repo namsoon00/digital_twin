@@ -703,7 +703,8 @@ class HistoricalReplayScheduler:
 
 
 class NotificationQueueScheduler:
-    def __init__(self, runner, interval_seconds: int, error_reporter=None, lifetime=None, wakeup=None):
+    def __init__(self, runner, interval_seconds: int, error_reporter=None, lifetime=None, wakeup=None,
+                 coverage_turn_factory=None):
         from .worker_lifetime import managed_worker_lifetime
 
         self.runner = runner
@@ -711,6 +712,8 @@ class NotificationQueueScheduler:
         self.interval_seconds = max(5, int(interval_seconds or 30))
         self.error_reporter = error_reporter or operational_error_reporter()
         self.running = True
+        self.coverage_turn_factory = coverage_turn_factory
+        self.coverage_stop = threading.Event()
         queue_store = getattr(runner, "queue", None)
         wake_factory = getattr(type(queue_store), "delivery_wakeup", None)
         self.wakeup = wakeup if wakeup is not None else (
@@ -719,9 +722,50 @@ class NotificationQueueScheduler:
 
     def stop(self, *_args) -> None:
         self.running = False
+        self.coverage_stop.set()
 
     def run_forever(self, limit: int = 10) -> None:
         install_stop_handlers(self.stop)
+        if self.coverage_turn_factory is not None:
+            threading.Thread(
+                target=self._run_coverage,
+                name="investment-alert-coverage",
+                daemon=True,
+            ).start()
+        try:
+            self._run_delivery(limit)
+        finally:
+            self.stop()
+
+    def _run_coverage(self) -> None:
+        turn = None
+        previous_status = ""
+        while not self.coverage_stop.is_set():
+            delay = 5
+            try:
+                if turn is None:
+                    turn = self.coverage_turn_factory()
+                    if turn is None:
+                        return
+                started = time.monotonic()
+                result = turn()
+                status = result.get("status")
+                if result.get("checkedAt") or (status == "projection-in-progress" and status != previous_status):
+                    print("Investment alert coverage " + json.dumps(
+                        {"runtimeMs": round((time.monotonic() - started) * 1000), **{
+                            key: result[key] for key in (
+                            "status", "state", "recordCount", "checkedAt",
+                            "updatedCount", "newSourceCount", "historySourceCount", "pendingSourceCount",
+                            "deliveryLatency",
+                        ) if key in result}}, ensure_ascii=False,
+                    ), flush=True)
+                previous_status = status
+            except Exception as error:
+                print("Investment alert coverage error: " + type(error).__name__, flush=True)
+                delay = 30
+            self.coverage_stop.wait(delay)
+
+    def _run_delivery(self, limit: int) -> None:
         print("Python notification worker started. interval=" + str(self.interval_seconds) + "s")
         while self.running:
             wake_version = self.wakeup.version() if self.wakeup is not None else None

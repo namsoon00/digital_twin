@@ -130,6 +130,16 @@ class MySQLKeyPartitionDefinition:
 
 
 MYSQL_OPERATIONAL_INDEXES: Dict[str, Sequence[MySQLIndexDefinition]] = {
+    "reasoning_engine_job_sources": (
+        MySQLIndexDefinition("reasoning_engine_job_sources", "idx_reasoning_job_source_coverage",
+                             "`deployment_id`, `created_at`, `source_event_id`, `account_id`, `symbol`"),
+    ),
+    "investment_alert_coverage": (
+        MySQLIndexDefinition("investment_alert_coverage", "idx_alert_coverage_pending",
+                             "`deployment_id`, `terminal`, `updated_at`, `coverage_id`"),
+        MySQLIndexDefinition("investment_alert_coverage", "idx_alert_coverage_event_time",
+                             "`deployment_id`, `event_at`, `coverage_id`"),
+    ),
     "investment_decision_outcomes": (
         MySQLIndexDefinition("investment_decision_outcomes", "idx_outcome_recovery_candidate", "`recovery_candidate`, `outcome_id`"),
         MySQLIndexDefinition("investment_decision_outcomes", "idx_outcome_calibration_selection", "`account_id`, `symbol`, `observed_at`, `episode_id`"),
@@ -342,6 +352,8 @@ MYSQL_OPERATIONAL_INDEXES: Dict[str, Sequence[MySQLIndexDefinition]] = {
     ),
     "notification_jobs": (
         MySQLIndexDefinition("notification_jobs", "idx_notification_jobs_created", "`created_at`, `job_id`"),
+        MySQLIndexDefinition("notification_jobs", "idx_notification_jobs_coverage_subject",
+                             "`coverage_subject_case_id`, `message_type`, `created_at`, `job_id`"),
         MySQLIndexDefinition(
             "notification_jobs",
             "idx_notification_jobs_symbol_account_updated",
@@ -767,6 +779,10 @@ RECEIPT_SUBJECT_COLUMN = "VARCHAR(191) GENERATED ALWAYS AS (IF(JSON_VALID(metada
 
 
 MYSQL_OPERATIONAL_COLUMNS: Dict[str, Sequence[MySQLColumnDefinition]] = {
+    "investment_alert_coverage": (
+        MySQLColumnDefinition("investment_alert_coverage", "source_representation_key",
+                             "VARCHAR(232) NOT NULL DEFAULT ''"),
+    ),
     # Virtual projections index immutable receipt identity without depending on
     # retained job payloads. LEFT keeps unrelated oversized metadata writable;
     # readers also check the full original identity before accepting a receipt.
@@ -884,6 +900,14 @@ MYSQL_OPERATIONAL_COLUMNS: Dict[str, Sequence[MySQLColumnDefinition]] = {
         ),
     ),
     "notification_jobs": (
+        MySQLColumnDefinition(
+            "notification_jobs", "coverage_subject_case_id",
+            "VARCHAR(191) GENERATED ALWAYS AS (CASE WHEN JSON_VALID(payload_json) THEN "
+            "LEFT(TRIM(JSON_UNQUOTE(JSON_EXTRACT(payload_json, IF("
+            "JSON_TYPE(JSON_EXTRACT(payload_json, '$.context')) = 'OBJECT', "
+            "'$.context.investmentSubjectDecisionCaseId', '$.investmentSubjectDecisionCaseId')))), 191) "
+            "END) VIRTUAL",
+        ),
         MySQLColumnDefinition("notification_jobs", "list_presentation_json", "LONGTEXT DEFAULT NULL"),
         MySQLColumnDefinition("notification_jobs", "symbol", "VARCHAR(64) NOT NULL DEFAULT ''"),
         MySQLColumnDefinition("notification_jobs", "decision_episode_id", "VARCHAR(191) NOT NULL DEFAULT ''"),

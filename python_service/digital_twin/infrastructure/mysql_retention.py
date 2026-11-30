@@ -93,6 +93,7 @@ MYSQL_OPERATIONAL_COMPACTION_TABLES = frozenset({
     "investment_hypothesis_observation_targets",
     "investment_alert_coverage",
     "investment_alert_coverage_health",
+    "investment_alert_coverage_scan",
     "investment_hypothesis_proposal_requests",
     "mysql_retention_runs",
     "investment_hypothesis_lifecycle_states",

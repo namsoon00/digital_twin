@@ -8,6 +8,7 @@ from typing import Dict, Mapping
 from digital_twin.modules.reasoning.contracts import ALERT_COVERAGE_CONTRACT_VERSION, derive_coverage_outcome, derive_delivery_eligibility, evaluate_alert_coverage_health, evaluate_subject_decision_lifecycle_health, material_event_assessment
 from digital_twin.modules.notifications.domain.context_observation_notifications import is_typedb_context_observation_notification
 from digital_twin.modules.notifications.domain.message_types import INVESTMENT_INSIGHT
+from digital_twin.modules.notifications.domain.price_delivery_metrics import latency_summary, timestamp
 from digital_twin.infrastructure.mysql_operational_connection import MySQLOperationalConnection
 from digital_twin.infrastructure.mysql_operational_helpers import _json_loads
 from digital_twin.infrastructure.operational_common import json_dumps
@@ -46,8 +47,125 @@ def _event_context(payload: Mapping[str, object]) -> Dict[str, object]:
     return dict(context) if isinstance(context, Mapping) else values
 
 
+_SOURCE_KEY = ("created_at", "source_event_id", "account_id", "symbol", "survivor_job_id")
+_PAGE_SIZE = 64
+
+
 class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
     """Build a durable operational projection from existing source-of-truth rows."""
+
+    def _source_page(self, connection, deployment_id, start, end, cursor):
+        # The index ends with the remaining primary-key column, survivor_job_id.
+        after = tuple(cursor or (start, "", "", "", ""))
+        columns = ", ".join(_SOURCE_KEY)
+        return connection.execute(
+            f"""
+            SELECT * FROM reasoning_engine_job_sources
+            WHERE deployment_id = %s AND created_at >= %s AND created_at <= %s
+              AND ({columns}) > (%s, %s, %s, %s, %s)
+            ORDER BY {columns}
+            LIMIT %s
+            """,
+            (deployment_id, max(start, after[0]), end, *after, _PAGE_SIZE),
+        ).fetchall()
+
+
+    def _pending_sources(self, connection, deployment_id, cutoff, ready_before):
+        return connection.execute(
+            """
+            SELECT DISTINCT source.*
+            FROM (
+                SELECT survivor_job_id, source_event_id, account_id, symbol
+                FROM investment_alert_coverage
+                WHERE deployment_id = %s AND terminal = 0 AND updated_at <= %s
+                  AND event_at >= %s
+                ORDER BY updated_at, coverage_id LIMIT %s
+            ) AS pending
+            JOIN reasoning_engine_job_sources AS source
+              ON source.survivor_job_id = pending.survivor_job_id
+             AND source.source_event_id = pending.source_event_id
+             AND source.account_id IN (pending.account_id, '')
+             AND source.symbol = pending.symbol
+            WHERE source.deployment_id = %s AND source.created_at >= %s
+            """,
+            (deployment_id, ready_before, cutoff, _PAGE_SIZE, deployment_id, cutoff),
+        ).fetchall()
+
+
+    def _selected_sources(self, connection, deployment_id, cutoff, current):
+        stamp = _utc_iso(current)
+        connection.execute(
+            "INSERT IGNORE INTO investment_alert_coverage_scan (deployment_id, progress_json) VALUES (%s, '{}')",
+            (deployment_id,),
+        )
+        progress = _mapping(connection.execute(
+            "SELECT progress_json FROM investment_alert_coverage_scan WHERE deployment_id = %s FOR UPDATE",
+            (deployment_id,),
+        ).fetchone()["progress_json"])
+        fresh_start = max(cutoff, _utc_iso(current - timedelta(minutes=10)))
+        fresh = self._source_page(connection, deployment_id,
+                             cutoff if progress.get("freshCursor") else fresh_start,
+                             stamp, progress.get("freshCursor"))
+        if fresh:
+            progress["freshCursor"] = [fresh[-1][column] for column in _SOURCE_KEY]
+
+        # The rolling pass covers older and late-committed rows behind the live cursor.
+        history = []
+        if stamp >= str(progress.get("nextHistoryAt") or ""):
+            history = self._source_page(connection, deployment_id, cutoff, stamp, progress.get("historyCursor"))
+            if len(history) < _PAGE_SIZE:
+                progress["historyCursor"] = []
+                progress["historyComplete"] = True
+                progress["nextHistoryAt"] = _utc_iso(current + timedelta(minutes=5))
+            else:
+                progress["historyCursor"] = [history[-1][column] for column in _SOURCE_KEY]
+
+        pending = self._pending_sources(
+            connection, deployment_id, cutoff, _utc_iso(current - timedelta(seconds=15))
+        )
+        sources = {
+            tuple(row[column] for column in _SOURCE_KEY): row for row in [*fresh, *pending, *history]
+        }
+        return [sources[key] for key in sorted(sources)], progress, len(fresh), len(history), len(pending)
+
+
+    def _verified_delivery_latency(self, connection, jobs):
+        if not jobs:
+            return {"verifiedReceipts": 0, "sourceToReceipt": latency_summary([])}
+        placeholders = ", ".join(["%s"] * len(jobs))
+        rows = connection.execute(
+            """
+            SELECT receipt.job_id, MIN(receipt.completed_at) AS delivered_at
+            FROM notification_delivery_attempts AS receipt
+            JOIN notification_jobs AS job ON job.job_id = receipt.job_id
+            WHERE receipt.job_id IN (""" + placeholders + """)
+              AND receipt.audience = 'account' AND receipt.channel = 'accountNotification'
+              AND receipt.status = 'delivered' AND receipt.completed_at <> ''
+              AND JSON_TYPE(JSON_EXTRACT(receipt.metadata_json, '$.receiptVerified')) = 'BOOLEAN'
+              AND JSON_UNQUOTE(JSON_EXTRACT(receipt.metadata_json, '$.receiptVerified')) = 'true'
+              AND job.is_mock = 0 AND job.data_quality = 'actual'
+            GROUP BY receipt.job_id
+            """,
+            tuple(jobs),
+        ).fetchall()
+        intervals = {
+            "sourceToIngress": ("sourceAt", "ingressAt"),
+            "reasoningQueueWait": ("reasoningQueuedAt", "reasoningClaimedAt"),
+            "reasoningExecution": ("reasoningClaimedAt", "reasoningCompletedAt"),
+            "notificationQueueWait": ("notificationQueuedAt", "notificationClaimedAt"),
+            "notificationClaimToReceipt": ("notificationClaimedAt", "receiptAt"),
+            "sourceToReceipt": ("sourceAt", "receiptAt"),
+        }
+        samples = {key: [] for key in intervals}
+        for row in rows:
+            clocks = {**jobs[row["job_id"]], "receiptAt": row["delivered_at"]}
+            for key, (first, last) in intervals.items():
+                start, end = timestamp(clocks.get(first)), timestamp(clocks.get(last))
+                if start is not None and end is not None and start <= end:
+                    samples[key].append((end - start).total_seconds())
+        return {"verifiedReceipts": len(rows), **{
+            key: latency_summary(values) for key, values in samples.items()
+        }}
 
     def reconcile(
         self,
@@ -57,6 +175,7 @@ class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
         deadline_seconds: int = 300,
         starvation_min_candidates: int = 8,
         now: datetime = None,
+        include_summary: bool = True,
     ) -> Dict[str, object]:
         clean_deployment = _text(deployment_id)
         if not clean_deployment:
@@ -66,38 +185,47 @@ class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
             current = current.replace(tzinfo=timezone.utc)
         cutoff = _utc_iso(current - timedelta(hours=max(1, int(lookback_hours or 24))))
         stamp = _utc_iso(current)
-        with self.connect() as connection:
-            source_rows = connection.execute(
-                """
-                SELECT source.deployment_id, source.survivor_job_id,
-                       source.source_event_id, source.account_id, source.symbol,
-                       source.source_snapshot_id, source.source_snapshot_at,
-                       source.representation_mode, source.created_at,
-                       job.job_status, job.result_json, job.last_error,
-                       job.completed_at, job.updated_at AS job_updated_at,
-                       event.name AS event_name, event.occurred_at,
-                       event.payload_json AS event_payload_json
-                FROM reasoning_engine_job_sources AS source
-                JOIN reasoning_engine_jobs AS job
-                  ON job.job_id = source.survivor_job_id
-                 AND job.deployment_id = source.deployment_id
-                LEFT JOIN domain_events AS event
-                  ON event.event_id = source.source_event_id
-                WHERE source.deployment_id = %s AND source.created_at >= %s
-                ORDER BY source.created_at, source.source_event_id, source.symbol
-                """,
-                (clean_deployment, cutoff),
-            ).fetchall()
+        with self.transaction() as connection:
+            source_rows, progress, fresh_count, history_count, pending_count = self._selected_sources(
+                connection, clean_deployment, cutoff, current
+            )
+            job_ids = tuple(sorted({row["survivor_job_id"] for row in source_rows}))
+            event_ids = tuple(sorted({row["source_event_id"] for row in source_rows}))
+            jobs, events = {}, {}
+            if job_ids:
+                placeholders = ", ".join(["%s"] * len(job_ids))
+                rows = connection.execute(
+                    "SELECT job_id, job_status, result_json, last_error, completed_at, "
+                    "updated_at AS job_updated_at, created_at AS job_created_at, claimed_at "
+                    "FROM reasoning_engine_jobs WHERE deployment_id = %s "
+                    "AND job_id IN (" + placeholders + ")",
+                    (clean_deployment, *job_ids),
+                ).fetchall()
+                for row in rows:
+                    result = _mapping(row.pop("result_json"))
+                    case_id = _text(result.get("reasoning_case_id") or result.get("reasoningCaseId"))
+                    jobs[row["job_id"]] = (row, result, case_id)
+                placeholders = ", ".join(["%s"] * len(event_ids))
+                rows = connection.execute(
+                    "SELECT event_id, name AS event_name, occurred_at, payload_json "
+                    "FROM domain_events WHERE event_id IN (" + placeholders + ")",
+                    event_ids,
+                ).fetchall()
+                events = {
+                    row["event_id"]: (row, _mapping(row.pop("payload_json"))) for row in rows
+                }
 
             parsed_rows = []
             reasoning_case_ids = set()
-            for row in source_rows or []:
-                result = _mapping(row.get("result_json"))
-                event_payload = _mapping(row.get("event_payload_json"))
-                reasoning_case_id = _text(result.get("reasoning_case_id") or result.get("reasoningCaseId"))
+            for source in source_rows:
+                job = jobs.get(source["survivor_job_id"])
+                if job is None:
+                    continue
+                job_row, result, reasoning_case_id = job
+                event_row, event_payload = events.get(source["source_event_id"], ({}, {}))
                 if reasoning_case_id:
                     reasoning_case_ids.add(reasoning_case_id)
-                parsed_rows.append((dict(row), result, event_payload, reasoning_case_id))
+                parsed_rows.append(({**source, **job_row, **event_row}, result, event_payload, reasoning_case_id))
 
             subject_rows = []
             if reasoning_case_ids:
@@ -139,25 +267,39 @@ class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
                     for item in request_rows or []
                 }
 
-            notification_rows = connection.execute(
-                """
-                SELECT job_id, status, last_error, payload_json, updated_at, created_at
-                FROM notification_jobs
-                WHERE message_type = %s AND created_at >= %s
-                ORDER BY created_at
-                """,
-                (INVESTMENT_INSIGHT, cutoff),
-            ).fetchall()
             notifications_by_subject = {}
             notifications_by_id = {}
-            for row in notification_rows or []:
-                notification = dict(row)
-                context = _event_context(_mapping(row.get("payload_json")))
-                subject_case_id = _text(context.get("investmentSubjectDecisionCaseId"))
-                notification["context"] = context
-                notifications_by_id[_text(row.get("job_id"))] = notification
-                if subject_case_id:
-                    notifications_by_subject[subject_case_id] = notification
+            notification_ids = tuple(sorted({
+                _text(subject.get("notification_job_id"))
+                for subject in subjects.values()
+                if _text(subject.get("notification_job_id"))
+            }))
+            if notification_ids:
+                placeholders = ",".join(["%s"] * len(notification_ids))
+                notification_rows = connection.execute(
+                    "SELECT job_id, status, last_error, payload_json, updated_at, created_at, processing_started_at "
+                    "FROM notification_jobs WHERE message_type = %s AND created_at >= %s "
+                    "AND job_id IN (" + placeholders + ")",
+                    (INVESTMENT_INSIGHT, cutoff, *notification_ids),
+                ).fetchall()
+                for row in notification_rows:
+                    context = _event_context(_mapping(row.get("payload_json")))
+                    notifications_by_id[_text(row["job_id"])] = {**row, "context": context}
+            for subject in subjects.values():
+                subject_case_id = _text(subject.get("subject_case_id"))
+                if not subject_case_id or _text(subject.get("notification_job_id")) in notifications_by_id:
+                    continue
+                fallback = connection.execute(
+                    "SELECT job_id, status, last_error, payload_json, updated_at, created_at, processing_started_at "
+                    "FROM notification_jobs "
+                    "WHERE coverage_subject_case_id = %s AND message_type = %s AND created_at >= %s "
+                    "ORDER BY created_at DESC, job_id DESC LIMIT 1",
+                    (subject_case_id, INVESTMENT_INSIGHT, cutoff),
+                ).fetchone()
+                if fallback:
+                    context = _event_context(_mapping(fallback.get("payload_json")))
+                    if _text(context.get("investmentSubjectDecisionCaseId")) == subject_case_id:
+                        notifications_by_subject[subject_case_id] = {**fallback, "context": context}
 
             values = []
             for row, result, event_payload, reasoning_case_id in parsed_rows:
@@ -304,6 +446,15 @@ class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
                         "pushEligibilityReasonCode": _text(eligibility.get("reasonCode")),
                         "pushValueClass": _text(eligibility.get("pushValueClass")),
                         "representationMode": _text(row.get("representation_mode")),
+                        "latencyClocks": {
+                            "sourceAt": _text(event_payload.get("sourceObservedAt") or row.get("source_snapshot_at")),
+                            "ingressAt": _text(row.get("created_at")),
+                            "reasoningQueuedAt": _text(row.get("job_created_at")),
+                            "reasoningClaimedAt": _text(row.get("claimed_at")),
+                            "reasoningCompletedAt": _text(row.get("completed_at")),
+                            "notificationQueuedAt": _text(notification.get("created_at")),
+                            "notificationClaimedAt": _text(notification.get("processing_started_at")),
+                        },
                     }
                     values.append((
                         coverage_id,
@@ -336,6 +487,7 @@ class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
                         json_dumps(payload),
                         stamp,
                         stamp,
+                        _text(row.get("created_at")) + "|" + _text(row.get("survivor_job_id")),
                     ))
 
             if values:
@@ -350,45 +502,45 @@ class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
                         inference_generation_id, candidate_fingerprint,
                         candidate_present, notification_job_id,
                         notification_status, event_at, reasoning_completed_at,
-                        terminal_at, payload_json, created_at, updated_at
+                        terminal_at, payload_json, created_at, updated_at, source_representation_key
                     ) VALUES (
-                        %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                        %s, %s, %s, %s, %s, %s, %s, %s, %s
-                    )
+                    """ + ", ".join(["%s"] * len(values[0])) + """)
                     ON DUPLICATE KEY UPDATE
-                        root_source_event_id = VALUES(root_source_event_id),
-                        source_event_name = VALUES(source_event_name),
-                        material = VALUES(material),
-                        material_reason = VALUES(material_reason),
-                        coverage_state = VALUES(coverage_state),
-                        terminal = VALUES(terminal),
-                        reason_code = VALUES(reason_code),
-                        reason = VALUES(reason),
-                        survivor_job_id = VALUES(survivor_job_id),
-                        reasoning_case_id = VALUES(reasoning_case_id),
-                        subject_case_id = VALUES(subject_case_id),
-                        inference_generation_id = VALUES(inference_generation_id),
-                        candidate_fingerprint = VALUES(candidate_fingerprint),
-                        candidate_present = VALUES(candidate_present),
-                        notification_job_id = VALUES(notification_job_id),
-                        notification_status = VALUES(notification_status),
-                        event_at = VALUES(event_at),
-                        reasoning_completed_at = VALUES(reasoning_completed_at),
-                        terminal_at = VALUES(terminal_at),
-                        payload_json = VALUES(payload_json),
-                        updated_at = VALUES(updated_at)
-                    """,
+                    """ + ", ".join(
+                        f"{column} = IF(VALUES(source_representation_key) >= source_representation_key, "
+                        f"VALUES({column}), {column})"
+                        for column in (
+                            "root_source_event_id", "source_event_name", "material", "material_reason",
+                            "coverage_state", "terminal", "reason_code", "reason", "survivor_job_id",
+                            "reasoning_case_id", "subject_case_id", "inference_generation_id",
+                            "candidate_fingerprint", "candidate_present", "notification_job_id",
+                            "notification_status", "event_at", "reasoning_completed_at", "terminal_at",
+                            "payload_json", "updated_at", "source_representation_key",
+                        )
+                    ),
                     values,
                 )
-        summary = self.summary(
+            connection.execute(
+                "UPDATE investment_alert_coverage_scan SET progress_json = %s WHERE deployment_id = %s",
+                (json_dumps(progress), clean_deployment),
+            )
+        projection_ready = bool(progress.get("historyComplete")) and fresh_count < _PAGE_SIZE
+        result = {
+            "status": "ok" if projection_ready else "projection-in-progress",
+            "updatedCount": len(values),
+            "newSourceCount": fresh_count,
+            "historySourceCount": history_count,
+            "pendingSourceCount": pending_count,
+        }
+        if not include_summary or not projection_ready:
+            return result
+        return {**result, **self.summary(
             clean_deployment,
             lookback_hours=lookback_hours,
             deadline_seconds=deadline_seconds,
             starvation_min_candidates=starvation_min_candidates,
             now=current,
-        )
-        return {"status": "ok", "updatedCount": len(values), **summary}
+        )}
 
     def summary(
         self,
@@ -404,6 +556,7 @@ class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
             current = current.replace(tzinfo=timezone.utc)
         cutoff = _utc_iso(current - timedelta(hours=max(1, int(lookback_hours or 24))))
         clean_deployment = _text(deployment_id)
+        delivered_jobs = {}
         with self.connect() as connection:
             if not clean_deployment:
                 row = connection.execute(
@@ -438,6 +591,15 @@ class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
                     """,
                     (clean_deployment, cutoff),
                 ).fetchall()
+                for row in rows or []:
+                    job_id = _text(row.get("notification_job_id"))
+                    if job_id and row.get("notification_status") == "done" and job_id not in delivered_jobs:
+                        clocks = _mapping(_mapping(row.get("payload_json")).get("latencyClocks"))
+                        if clocks:
+                            delivered_jobs[job_id] = clocks
+                    if len(delivered_jobs) >= 100:
+                        break
+            delivery_latency = self._verified_delivery_latency(connection, delivered_jobs)
         records = [{
             "coverageId": _text(row.get("coverage_id")),
             "sourceEventId": _text(row.get("source_event_id")),
@@ -512,6 +674,7 @@ class MySQLInvestmentAlertCoverageStore(MySQLOperationalConnection):
             "decisionLifecycle": lifecycle,
             "stateCounts": state_counts,
             "recordCount": len(records),
+            "deliveryLatency": {"jobSampleLimit": 100, **delivery_latency},
             "latest": records[:40],
             "checkedAt": _utc_iso(current),
         }

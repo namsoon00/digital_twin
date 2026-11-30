@@ -97,13 +97,9 @@ class InvestmentAlertCoverageService:
             3600,
         )
         monotonic_now = self.monotonic_provider()
-        if (
-            not force
-            and self.last_run_monotonic
-            and monotonic_now - self.last_run_monotonic < interval
-        ):
-            return {**self.last_result, "status": "interval-skipped"}, None
-        self.last_run_monotonic = monotonic_now
+        summary_due = force or not self.last_run_monotonic or (
+            monotonic_now - self.last_run_monotonic >= interval
+        )
         deployment_id = self.deployment_id()
         if not deployment_id:
             self.last_result = {
@@ -127,7 +123,10 @@ class InvestmentAlertCoverageService:
                 self.settings, "investmentAlertCoverageStarvationMinCandidates", 8, 2, 1000
             ),
             now=current,
+            include_summary=summary_due,
         ) or {})
+        if result.get("status") == "projection-in-progress" or not summary_due:
+            return result, None
         health = dict(result.get("health") or {})
         lifecycle = dict(result.get("decisionLifecycle") or health.get("decisionLifecycle") or {})
         state = _text(health.get("state") or "unknown").lower()
@@ -194,12 +193,17 @@ class InvestmentAlertCoverageService:
             "stateCounts": dict(result.get("stateCounts") or {}),
             "recordCount": int(result.get("recordCount") or 0),
             "decisionLifecycle": lifecycle,
+            "deliveryLatency": dict(result.get("deliveryLatency") or {}),
+            **{key: int(result.get(key) or 0) for key in (
+                "updatedCount", "newSourceCount", "historySourceCount", "pendingSourceCount",
+            )},
         }
         if alert_required:
             payload["lastAlertAt"] = _utc_iso(current)
         elif previous.get("lastAlertAt"):
             payload["lastAlertAt"] = _text(previous.get("lastAlertAt"))
         self.store.save_health_state(deployment_id, payload)
+        self.last_run_monotonic = monotonic_now
         self.last_result = dict(payload)
         event = investment_alert_coverage_changed_event(payload) if alert_required else None
         return payload, event

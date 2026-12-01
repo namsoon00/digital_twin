@@ -21,6 +21,7 @@ VERSION = "rule-observation-digest-v2"
 STATES = {"support-added": "지지 근거 추가", "counter-added": "반대 근거 추가",
           "observed": "처음 확인", "reactivated": "다시 확인"}
 OBSERVATION_STATES = {"shadow", "observed", "limited-active", "active"}
+BUY_VALIDATION_PENDING_LEAD = "신규 매수 판단은 보류합니다. 근거를 더 확인할 단계입니다."
 
 
 def _observation_only(event):
@@ -43,7 +44,7 @@ def observation_judgment(plan, quantity, causes, opposing):
         if any(row.get("action") == "BUY" for row in restrictions):
             return "현재 신규 매수가 제한돼 있습니다."
         if any(row.get("action") == "BUY" for row in pending) and not any(row.get("action") == "BUY" for row in reviews):
-            return "신규 매수 판단은 보류합니다. 근거를 더 확인할 단계입니다."
+            return BUY_VALIDATION_PENDING_LEAD
         if opposing:
             return "신규 매수 판단은 보류합니다. 서로 반대되는 근거가 확인됐습니다."
         if any(row.get("action") == "BUY" for row in reviews):

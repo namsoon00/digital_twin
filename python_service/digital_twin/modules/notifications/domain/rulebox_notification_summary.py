@@ -18,7 +18,8 @@ from digital_twin.modules.notifications.domain.relation_notice_focus import (
     focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
 )
 from digital_twin.modules.notifications.domain.rule_observation_digest import (
-    compact_market_values, correction_digest, current_policy_lead, measurement_predicate, observation_digest, observation_judgment,
+    BUY_VALIDATION_PENDING_LEAD, compact_market_values, correction_digest, current_policy_lead,
+    measurement_predicate, observation_digest, observation_judgment,
 )
 
 
@@ -371,8 +372,17 @@ def _next(judgment, events, currency):
     return "이번 규칙의 구체적인 재확인 기준이 기록되지 않았습니다. 상세 근거에서 확인이 필요합니다."
 
 
-def _observation_with_decision_context(observation, current, brief, judgment, events, limits, currency):
+def _decision_validation(lead, explanation):
+    limits = explanation.get("limits") or {}
+    validation = explanation.get("buyValidation") or {}
+    if lead == BUY_VALIDATION_PENDING_LEAD and validation:
+        return validation["lead"], validation["rows"] + [line for action, line in limits.items() if action != "BUY"]
+    return lead, list(limits.values())
+
+
+def _observation_with_decision_context(observation, current, brief, judgment, events, explanation, currency):
     extra = related_decision_measurements(current, brief, judgment, events, currency)
+    lead, limits = _decision_validation(observation["lead"], explanation)
     sections = []
     for key, title, rows in observation["sections"]:
         if key == "decision-impact" and extra and len(rows) < 7:
@@ -380,7 +390,7 @@ def _observation_with_decision_context(observation, current, brief, judgment, ev
         elif key == "decision-basis":
             rows = rows + limits
         sections.append((key, title, rows))
-    return {**observation, "sections": sections}
+    return {**observation, "lead": lead, "sections": sections}
 
 
 def compact_rulebox_summary(packet):
@@ -415,8 +425,8 @@ def compact_rulebox_summary(packet):
         return focus_relation_notice(bind_policy_notice(strategy, packet), packet)
     observation = observation_digest(packet, judgment, currency, VERSION) or correction_digest(packet, judgment, currency, VERSION)
     if observation and not any(row.get("decisionEffect") == "defer" for row in brief.get("checks") or []):
-        limits = action_explanation(current, brief, judgment, [], currency).get("limits") or []
-        return _observation_with_decision_context(observation, current, brief, judgment, events, limits, currency)
+        explanation = action_explanation(current, brief, judgment, [], currency)
+        return _observation_with_decision_context(observation, current, brief, judgment, events, explanation, currency)
     released_lead = release_conclusion(packet)
     lead = released_lead or policy_lead or _conclusion(judgment, events)
     impact = ((packet.get('policyLifecycle') or {}).get('decisionImpact') or {}) if judgment else {}
@@ -431,10 +441,9 @@ def compact_rulebox_summary(packet):
     failed = _unique(released_names + missing)
     measurements, selections = _measurements(current, previous, judgment, events, currency, packet.get("transitions") or [])
     explanation = action_explanation(current, brief, judgment, selections, currency) if evidence_only and not context_only else {}
-    limits = explanation.get("limits") or []
     focused_wait = explanation.get("range") and len(selections) == 2 and len(events) == 1 and not failed and not action and not policy_lead
     if observation and not focused_wait:
-        return _observation_with_decision_context(observation, current, brief, judgment, events, limits, currency)
+        return _observation_with_decision_context(observation, current, brief, judgment, events, explanation, currency)
     if hypothesis_change:
         opposing = any(r.get("opposingDirections") for r in saved_composition(judgment).get("relationships") or [])
         rule_ids = {rid for event in events for rid in notice_rule_ids(event)}
@@ -529,6 +538,7 @@ def compact_rulebox_summary(packet):
         measurement_rows.extend(measurements.splitlines())
     if missing:
         measurement_rows.insert(0, "조건을 충족하지 않은 시점의 " + "·".join(missing) + " 수치는 확인할 수 없습니다.")
+    lead, limits = _decision_validation(lead, explanation)
     decision_rows = [together, *limits]
     show_wait = focused_wait and not opposing
     if show_wait:

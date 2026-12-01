@@ -5,7 +5,7 @@ from digital_twin.modules.reasoning.contracts import rule_notice_execution_prove
 from .composed_rule_presentation import AVERAGE_DAYS, number_comparison, selected_measurements
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
-from .rule_event_presentation import ACTION_LABELS
+from .rule_event_presentation import ACTION_LABELS, horizon_label, scoped_response_plan
 from .relation_notice_focus import RULE_WORDS, notice_rule_ids
 from .rule_observation_digest import band_rows, compact_market_values, measured_bands
 
@@ -14,7 +14,7 @@ SCOPE = ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxS
 PENDING = {"shadow", "observed", "limited-active"}
 
 
-def _results(entry, current):
+def _verified_qualifications(entry, current):
     pending = {row.get("id"): row for row in entry.get("hypotheses") or []
                if row.get("id") and row.get("executionEligible") is False and row.get("qualification") in PENDING}
     for hypothesis in current.get("hypotheses") or []:
@@ -22,15 +22,64 @@ def _results(entry, current):
         qualification = hypothesis.get("qualification") or {}
         count, rate = numeric(qualification.get("decisiveOutcomeCount")), numeric(qualification.get("directionalHitRate"))
         if (saved and qualification.get("status") == saved.get("qualification")
-                and count is not None and count >= 0 and count == numeric(saved.get("outcomeCount"))
+                and count is not None and count >= 0 and count.is_integer() and count == numeric(saved.get("outcomeCount"))
                 and rate is not None and 0 <= rate <= 1):
-            result = ("판정 가능한 " + decimal(count, 0) + "건의 적중률은 " + decimal(rate * 100) + "%였습니다."
-                      if count else "아직 판정 가능한 결과가 없습니다.")
-            floor = numeric((qualification.get("policy") or {}).get("activeFloor"))
-            if floor is not None and floor > count:
-                result += " 운영 검토에는 최소 " + decimal(floor, 0) + "건이 필요합니다."
-            return result
-    return ""
+            yield hypothesis["id"], qualification, int(count), rate
+
+
+def _results(entry, current):
+    measured = next(_verified_qualifications(entry, current), None)
+    if not measured:
+        return ""
+    _, qualification, count, rate = measured
+    result = ("판정 가능한 " + decimal(count, 0) + "건의 적중률은 " + decimal(rate * 100) + "%였습니다."
+              if count else "아직 판정 가능한 결과가 없습니다.")
+    floor = numeric((qualification.get("policy") or {}).get("activeFloor"))
+    if floor is not None and floor > count:
+        result += " 운영 검토에는 최소 " + decimal(floor, 0) + "건이 필요합니다."
+    return result
+
+
+def _buy_validation(current, brief, judgment, rules):
+    """Use one exact pending BUY hypothesis to explain the frozen decision."""
+    blocked = set(brief.get("blockedActions") or []) | set(judgment.get("blockedActions") or [])
+    if ("BUY" in blocked or judgment.get("comparisonRequired") is True
+            or scoped_response_plan(judgment).get("comparisonRequired") is True
+            or any(row.get("decisionEffect") == "defer" for row in brief.get("checks") or [])):
+        return {}
+    candidates = [row for row in brief.get("candidates") or [] if row.get("action") == "BUY"]
+    if not candidates or any(row.get("ruleId") not in rules or row.get("executionEligible") is not False
+                             for row in candidates):
+        return {}
+    hypotheses = [h for row in candidates for h in row.get("hypotheses") or []]
+    results = [item for row in candidates for item in _verified_qualifications(row, current)]
+    if len({h.get("id") for h in hypotheses}) != 1 or len(results) != len(hypotheses):
+        return {}
+    _, qualification, count, rate = results[0]
+    policy = qualification.get("policy") or {}
+    floor = numeric(policy.get("activeFloor"))
+    required = numeric(policy.get("activeMinHitRate"))
+    rate_short = count > 0 and required is not None and 0 < required <= 1 and rate < required
+    sample_short = floor is not None and floor.is_integer() and count < floor
+    if not (rate_short or sample_short):
+        return {}
+
+    horizon = numeric(qualification.get("primaryHorizonMinutes"))
+    prefix = ("과거 검증 · 신호 " + horizon_label(horizon) + " 뒤 결과 "
+              if horizon and horizon > 0 and horizon.is_integer() else "과거 검증 결과 ")
+    hits = round(count * rate)
+    hit_text = decimal(hits, 0) + "건 적중" if count and abs(rate - hits / count) <= 0.0000005 else ""
+    if rate_short:
+        lead = ("과거 적중률 " + decimal(rate * 100, 4) + "%가 기준 "
+                + decimal(required * 100, 4) + "%에 못 미쳤습니다.")
+        row = prefix + (decimal(count, 0) + "건 중 " + hit_text if hit_text else decimal(count, 0) + "건")
+        if sample_short:
+            row += " · 최소 " + decimal(floor, 0) + "건 필요"
+        details = [row]
+    else:
+        lead = "검증 결과가 " + decimal(count, 0) + "건으로 최소 " + decimal(floor, 0) + "건에 못 미쳤습니다."
+        details = [prefix + hit_text] if hit_text else []
+    return {"lead": "신규 매수 보류 · " + lead, "rows": details}
 
 
 def _decision_rules(current, brief, judgment):
@@ -100,16 +149,16 @@ def action_explanation(current, brief, judgment, selections, currency):
                and "blocked-action" not in (row.get("exclusionReasons") or [])
                and any(h.get("executionEligible") is False and h.get("qualification") in PENDING
                        for h in row.get("hypotheses") or [])]
-    limit_rows = []
-    seen = set()
+    limit_rows = {}
     for row in entries:
         action = row["action"]
-        if action in seen or any(c.get("action") == action and c.get("executionEligible") is True
+        if action in limit_rows or any(c.get("action") == action and c.get("executionEligible") is True
                                  for c in brief.get("candidates") or []):
             continue
-        seen.add(action)
-        limit_rows.append(ACTION_LABELS[action] + " 근거는 성과 검증 단계입니다. " + _results(row, current))
-    result = {"limits": [line.rstrip() for line in limit_rows[:2]]}
+        limit_rows[action] = (ACTION_LABELS[action] + " 근거는 성과 검증 단계입니다. " + _results(row, current)).rstrip()
+        if len(limit_rows) == 2:
+            break
+    result = {"limits": limit_rows, "buyValidation": _buy_validation(current, brief, judgment, rules)}
 
     # A price band only explains the decision when the saved brief identifies
     # that exact rule as a current deferral and no explicit buy block supersedes it.

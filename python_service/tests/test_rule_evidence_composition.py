@@ -536,6 +536,65 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         plan["worldId"] = "another-world"
         self.assertEqual("지금은 흐름을 더 지켜볼 단계입니다.", compact_rulebox_summary(packet)["lead"])
 
+    def test_pending_buy_alert_leads_with_the_verified_shortfall(self):
+        from digital_twin.modules.notifications.application.customer_investment_message import render_customer_investment_document
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+        from digital_twin.modules.read_models.contracts import (CustomerInvestmentDocument, CustomerInvestmentSection,
+            normalized_customer_investment_document, customer_investment_document_quality)
+
+        packet = observation_packet()
+        current = packet["current"]
+        next(row for row in current["facts"] if row["id"] == "quantity")["value"] = 0
+        next(rule for rule in current["rules"] if rule["id"] == RELATIVE)["matched"] = True
+        brief = current["decisionBrief"]
+        candidate = {"ruleId": RELATIVE, "action": "BUY", "executionEligible": False,
+                     "hypotheses": [{"id": "hypothesis:relative", "executionEligible": False,
+                                     "qualification": "observed", "outcomeCount": 8}]}
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", candidates=[candidate])
+        brief["judgment"]["responsePlan"] = {
+            **IDENTITY, "authority": "typedb-materialized-synthesis", "version": "native-response-plan-v2",
+            "pendingCandidates": [{"action": "BUY", "supportingRuleIds": [RELATIVE], "executionEligible": False}],
+        }
+        qualification = {"status": "observed", "primaryHorizonMinutes": 60,
+                         "decisiveOutcomeCount": 8, "directionalHitRate": 0.5,
+                         "policy": {"activeFloor": 12, "activeMinHitRate": 0.60}}
+        current["hypotheses"] = [{"id": "hypothesis:relative", "qualification": qualification}]
+        expected = "신규 매수 보류 · 과거 적중률 50%가 기준 60%에 못 미쳤습니다."
+        summary = compact_rulebox_summary(packet)
+        self.assertEqual(expected, summary["lead"])
+        document = normalized_customer_investment_document(CustomerInvestmentDocument(
+            role="typedb-observation", headline="🔗 관계 변화 · 테스트", lead=summary["lead"], layout="compact-rulebox-v1",
+            sections=tuple(CustomerInvestmentSection(key, title, tuple(rows)) for key, title, rows in summary["sections"]),
+        ))
+        text = render_customer_investment_document(document)
+        self.assertLess(text.index(expected), text.index("달라진 규칙"))
+        self.assertIn("과거 검증 · 신호 60분 뒤 결과 8건 중 4건 적중 · 최소 12건 필요", text)
+        self.assertEqual(1, text.count("적중률"))
+        self.assertEqual("passed", customer_investment_document_quality(document)["status"])
+
+        # Events rendered through the full summary use the same lead.
+        removal = deepcopy(packet)
+        removal["customerEvents"][0]["changeKind"] = "counter-removed"
+        self.assertEqual(expected, compact_rulebox_summary(removal)["lead"])
+
+        # A passing hit rate must never be quoted as the reason for waiting.
+        qualification["directionalHitRate"] = 0.75
+        sample_only = compact_rulebox_summary(packet)
+        self.assertEqual("신규 매수 보류 · 검증 결과가 8건으로 최소 12건에 못 미쳤습니다.", sample_only["lead"])
+        qualification["directionalHitRate"] = 0.5
+        qualification["policy"]["activeMinHitRate"] = 0.7
+        self.assertIn("기준 70%", compact_rulebox_summary(packet)["lead"])
+
+        # An unrelated or inconsistent snapshot cannot supply a numeric reason.
+        inconsistent = deepcopy(packet)
+        inconsistent["current"]["decisionBrief"]["candidates"][0]["hypotheses"][0]["outcomeCount"] = 7
+        wrong_scope = deepcopy(packet)
+        wrong_scope["current"]["decisionBrief"]["worldId"] = "other"
+        for example in (inconsistent, wrong_scope):
+            self.assertNotIn("적중률", compact_rulebox_summary(example)["lead"])
+        brief["judgment"]["responsePlan"]["activeRestrictions"] = [{"action": "BUY", "ruleId": RELATIVE}]
+        self.assertEqual("현재 신규 매수가 제한돼 있습니다.", compact_rulebox_summary(packet)["lead"])
+
     def test_rule_alert_separates_failed_conditions_from_current_confirmations(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
         packet = observation_packet()

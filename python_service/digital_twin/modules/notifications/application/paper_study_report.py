@@ -46,7 +46,7 @@ def paper_study_report_job(event):
     if trials > paired:
         lines.append(f"비교에서 빠진 세션 {trials - paired}건 · 미체결 또는 청산 자료 부족")
     lines.append(f"연구용 가상 체결 · 원장 {study_id[:10]}")
-    job_id = "paper-study-report-" + study_id
+    job_id = study_id + "-paper-report"
     return NotificationJob(
         job_id=job_id,
         account_id=data["accountId"],

@@ -180,6 +180,7 @@ class PriceRecoveryPaperQueueTests(StabilizationDatabaseCase):
         self.assertFalse(result["executionIsolation"]["operationalAboxWriteEnabled"])
         report_id = result["reportNotificationJobId"]
         report = self.notifications.get(report_id)
+        self.assertTrue(report_id.startswith(job["jobId"]))
         self.assertEqual(self.request["accountId"], report.account_id)
         self.assertEqual("paperStudyReport", report.message_type)
         self.assertIn("비교 가능 1건", report.text)

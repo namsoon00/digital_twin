@@ -3,7 +3,7 @@ from dataclasses import dataclass, field as dataclass_field
 from typing import Dict, List
 
 from digital_twin.modules.market_data.contracts import default_market_hours_enabled, default_market_hours_markets, default_off_hours_delivery_mode, normalize_off_hours_delivery_mode
-from digital_twin.modules.notifications.domain.message_types import INVESTMENT_CALENDAR_REMINDER, INVESTMENT_INSIGHT, MARKET_OBSERVATION, NEWS_DIGEST, SYSTEM_MESSAGE_TYPES, notification_message_types
+from digital_twin.modules.notifications.domain.message_types import INVESTMENT_CALENDAR_REMINDER, INVESTMENT_INSIGHT, MARKET_OBSERVATION, NEWS_DIGEST, PAPER_STUDY_REPORT, SYSTEM_MESSAGE_TYPES, notification_message_types
 from digital_twin.modules.notifications.domain.notification_templates import DEFAULT_NOTIFICATION_TEMPLATES
 
 
@@ -75,8 +75,11 @@ def default_similarity_enabled(message_type: str) -> bool:
     # Investment insights already use semantic state cooldown with material
     # change bypasses. A second text-similarity gate duplicates that policy
     # and can hide a genuinely changed graph decision.
-    # Research milestones are deduplicated by the owning case transaction.
-    return key not in SYSTEM_MESSAGE_TYPES and key not in {MARKET_OBSERVATION, INVESTMENT_INSIGHT, "informationUpdate", "aiObservation", "researchProgress", "aiReport"}
+    # Research milestones and paper reports use durable identities.
+    return key not in SYSTEM_MESSAGE_TYPES and key not in {
+        MARKET_OBSERVATION, INVESTMENT_INSIGHT, PAPER_STUDY_REPORT,
+        "informationUpdate", "aiObservation", "researchProgress", "aiReport",
+    }
 
 
 def default_similarity_window_minutes(message_type: str) -> int:

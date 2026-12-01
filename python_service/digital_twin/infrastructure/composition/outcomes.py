@@ -67,8 +67,9 @@ def build_historical_replay_job_service(
 
     configured_settings = settings or runtime_settings()
     brain = build_investment_brain_service(configured_settings) if execution_enabled else None
+    studies = stores.historical_replay_job_store(configured_settings)
     return HistoricalReplayJobService(
-        store=stores.historical_replay_job_store(configured_settings),
+        store=studies,
         decision_replay_service=(
             build_historical_decision_replay_service(configured_settings)
             if execution_enabled else None
@@ -81,4 +82,18 @@ def build_historical_replay_job_service(
             scenarios=MySQLStrategyScenarioStore(configured_settings) if execution_enabled else None,
             quotes=stores.raw_mysql_market_time_series_store(configured_settings) if execution_enabled else None,
         ),
+        complete_paper_study=(
+            build_paper_study_report_publication(configured_settings, studies).complete
+            if execution_enabled else None
+        ),
+    )
+
+
+def build_paper_study_report_publication(settings, studies=None):
+    from digital_twin.infrastructure import operational_store as stores
+    from digital_twin.infrastructure.transactions.paper_study_publication import PaperStudyPublication
+
+    return PaperStudyPublication(
+        studies if studies is not None else stores.historical_replay_job_store(settings),
+        stores.notification_job_store(settings),
     )

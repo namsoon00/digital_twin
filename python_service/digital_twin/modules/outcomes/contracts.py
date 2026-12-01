@@ -10,6 +10,8 @@ _EXPORTS = {'evaluate_hypothesis_outcome': ('digital_twin.modules.outcomes.domai
 
 
 _EXPORTS.update({
+    'PAPER_STUDY_COMPLETED': ('digital_twin.modules.outcomes.domain.price_recovery_paper', 'PAPER_STUDY_COMPLETED'),
+    'paper_study_completed_event': ('digital_twin.modules.outcomes.domain.paper_study_report', 'paper_study_completed_event'),
     'evaluate_research_expectation': ('digital_twin.modules.outcomes.domain.research_expectation', 'evaluate_research_expectation'),
     'RESEARCH_EXPECTATION_TERMINAL': ('digital_twin.modules.outcomes.domain.research_expectation', 'TERMINAL'),
     'notification_timing_contract': ('digital_twin.modules.outcomes.domain.notification_timing', 'timing_contract'),

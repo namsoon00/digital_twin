@@ -91,11 +91,27 @@ class MySQLHistoricalReplayJobStore(MySQLOperationalConnection):
         return jobs
 
     def mark_completed(self, job: HistoricalReplayJob, result: Dict[str, object]) -> None:
+        with self.transaction() as connection:
+            self.mark_completed_with_connection(connection, job, result)
+
+    def mark_completed_with_connection(self, connection, job, result) -> bool:
         job.status = "completed"
         job.result = dict(result or {})
         job.last_error = ""
         job.updated_at = utc_now()
-        self._update(job)
+        return self._update_with_connection(connection, job)
+
+    def completed_paper_for_update(self, connection, job_id):
+        row = connection.execute(
+            "SELECT payload_json FROM historical_replay_jobs "
+            "WHERE job_id = %s AND replay_kind = %s AND status = 'completed' FOR UPDATE",
+            (job_id, KIND),
+        ).fetchone()
+        return HistoricalReplayJob.from_dict(_json_loads(row["payload_json"], {})) if row else None
+
+    def attach_paper_report_with_connection(self, connection, job, report_id):
+        job.result = {**job.result, "reportNotificationJobId": report_id}
+        return self._update_with_connection(connection, job, previous_status="completed")
 
     def mark_failed(self, job: HistoricalReplayJob, error: str) -> None:
         job.status = "failed"
@@ -107,21 +123,24 @@ class MySQLHistoricalReplayJobStore(MySQLOperationalConnection):
         with self.transaction() as connection:
             self._update_with_connection(connection, job)
 
-    def _update_with_connection(self, connection, job: HistoricalReplayJob, claim=False) -> None:
-        fence = "" if claim else " AND status = 'processing' AND attempts = %s"
+    def _update_with_connection(
+        self, connection, job: HistoricalReplayJob, claim=False, previous_status="processing"
+    ) -> bool:
+        fence = "" if claim else " AND status = %s AND attempts = %s"
         args = (
             job.status, job.attempts, job.updated_at, json_dumps(job.result),
             job.last_error, json_dumps(job.to_dict()), job.job_id,
         )
-        connection.execute(
+        cursor = connection.execute(
             """
             UPDATE historical_replay_jobs
             SET status = %s, attempts = %s, updated_at = %s, result_json = %s,
                 last_error = %s, payload_json = %s
             WHERE job_id = %s
             """ + fence,
-            args if claim else (*args, job.attempts),
+            args if claim else (*args, previous_status, job.attempts),
         )
+        return cursor.rowcount == 1
 
     def summary(self) -> Dict[str, int]:
         with self.connect() as connection:

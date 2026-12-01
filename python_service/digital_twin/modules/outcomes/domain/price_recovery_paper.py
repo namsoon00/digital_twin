@@ -10,6 +10,7 @@ from .notification_timing import clock, number
 
 KIND = "price-recovery-paper"
 VERSION = "price-recovery-paper-v1"
+PAPER_STUDY_COMPLETED = "investment.paper_study_completed"
 MARKETS = {"KR": "Asia/Seoul", "US": "America/New_York"}
 HOLDING_WINDOW = timedelta(minutes=30)
 QUOTE_WINDOW = timedelta(minutes=5)

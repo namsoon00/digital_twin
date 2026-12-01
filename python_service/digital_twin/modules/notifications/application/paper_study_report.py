@@ -1,0 +1,60 @@
+"""Render the compact owner-facing comparison from its saved result event."""
+
+from digital_twin.modules.outcomes.contracts import PAPER_STUDY_COMPLETED
+
+from ..domain.message_types import PAPER_STUDY_REPORT
+from ..domain.notifications import NotificationJob
+
+
+GAPS = {
+    "no-verified-strategy-observations": "검증된 가격 회복 신호가 저장되지 않았습니다.",
+    "no-observed-setup-in-window": "비교를 시작할 첫 회복 신호가 없었습니다.",
+    "incomplete-quote-coverage": "진입·청산을 비교할 수 있는 정규장 시세가 부족했습니다.",
+}
+ARMS = {"first-setup": "첫 신호에 진입", "wait-for-entry": "추가 확인 후 진입", "cash": "현금 유지"}
+
+
+def paper_study_report_job(event):
+    if event.name != PAPER_STUDY_COMPLETED:
+        raise ValueError("Paper study completion event required")
+    data = event.payload
+    study_id = data["studyId"]
+    summary = data["summary"]
+    paired = int(summary.get("pairedCount") or 0)
+    trials = int(summary.get("trialCount") or 0)
+    mode = "사전 등록 비교" if data["mode"] == "forward" else "과거 비교"
+    lines = [
+        f"📊 모의투자 리포트 · {data['symbol']}",
+        f"{data['startDate']}~{data['endDate']} · {mode} · 편도 비용 {data['costBpsPerSide'] / 100:g}%",
+        "",
+        f"검증된 신호 {data['usableSignalCount']}건 · 비교 시작 {trials}건 · 비교 가능 {paired}건",
+    ]
+    if paired:
+        for key, label in ARMS.items():
+            arm = (summary.get("arms") or {}).get(key) or {}
+            mean = arm.get("pairedMeanNetReturnPct")
+            worst = arm.get("pairedWorstObservedReturnPct")
+            if type(mean) not in (int, float) or type(worst) not in (int, float):
+                continue
+            lines.append(f"• {label} · 비용 반영 평균 {mean:+.2f}% · 최저 관측 {worst:+.2f}%")
+        lines.append(
+            f"기다려서 피한 손실 {int(summary.get('avoidedUnprofitableFirstEntries') or 0)}건"
+            f" · 기다리다 놓친 수익 {int(summary.get('missedProfitableFirstEntries') or 0)}건"
+        )
+    else:
+        lines.append(GAPS.get(data["coverageGap"], "비교 가능한 진입·청산 결과가 없습니다."))
+    if trials > paired:
+        lines.append(f"비교에서 빠진 세션 {trials - paired}건 · 미체결 또는 청산 자료 부족")
+    lines.append(f"연구용 가상 체결 · 원장 {study_id[:10]}")
+    job_id = "paper-study-report-" + study_id
+    return NotificationJob(
+        job_id=job_id,
+        account_id=data["accountId"],
+        account_label="",
+        message_type=PAPER_STUDY_REPORT,
+        text="\n".join(lines),
+        source_event_id=event.event_id,
+        source_event_name=event.name,
+        dedupe_key=job_id,
+        context={"messageType": PAPER_STUDY_REPORT, "symbol": data["symbol"], "paperStudyId": study_id},
+    )

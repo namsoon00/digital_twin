@@ -22,15 +22,19 @@
 
 운영에서는 기존 과거 재현 워커가 완료된 거래일을 처리한다. `--mode forward`는 첫
 거래일이 시작되기 전에 등록하며 마지막 날짜가 끝나면 자동으로 계산한다.
+비교가 완료되면 같은 계좌의 알림 채널에 `paperStudyReport`가 한 번 등록된다.
+비교할 수 있는 거래가 0건이면 관찰 신호 또는 시세가 부족했던 이유를 알린다.
 
 ```bash
 python3 python_service/service.py historical-replay paper \
   --account-id <account-id> --symbol 376900 --market KR \
   --start-date 2026-11-16 --end-date 2026-11-20 --cost-bps-per-side 25
 python3 python_service/service.py historical-replay paper-results <job-id>
+python3 python_service/service.py historical-replay paper-report <completed-job-id>
 ```
 
 기본 배포는 알림 담당 RuleBox다. 과거 배포를 지정하려면 `--deployment-id`를 사용한다.
+`paper-report`는 기존 완료 결과의 리포트를 등록한다. 이전에 등록한 리포트는 기존 알림 번호를 돌려준다.
 웹 서버에서도 소유자가 `POST /api/investment-brain/price-recovery-paper`에
 `accountId`, `symbol`, `market`, `startDate`, `endDate`, `costBpsPerSide`를
 전송해 등록할 수 있다. 선택 필드는 `mode`, `deploymentId`, `worldId`이며,

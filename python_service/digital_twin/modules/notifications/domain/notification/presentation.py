@@ -30,12 +30,14 @@ NOTIFICATION_KINDS = {
         NotificationKind("research-progress", "연구 진행", "🔬"),
         NotificationKind("company-change-report", "기업 보고서", "📑"),
         NotificationKind("ai-report", "AI 보고서", "📑"),
+        NotificationKind("paper-study-report", "모의투자 리포트", "📊"),
         NotificationKind("notice", "알림", "🔔"),
     )
 }
 
 LEGACY_KINDS = {
     "aiReport": "ai-report",
+    "paperStudyReport": "paper-study-report",
     "researchProgress": "research-progress",
     "aiObservation": "ai-interpretation",
     "aiObservationDiagnostic": "report",
@@ -61,6 +63,7 @@ LEGACY_KINDS = {
 
 DEFAULT_POLICY_TYPES = {
     "ai-report": "aiReport",
+    "paper-study-report": "paperStudyReport",
     "research-progress": "researchProgress",
     "price-change": "marketObservation", "relation-change": "investmentInsight", "data-status": "investmentInsight",
     "ai-interpretation": "investmentInsight", "investment-decision": "investmentInsight",

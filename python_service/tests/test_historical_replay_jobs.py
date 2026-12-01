@@ -144,6 +144,10 @@ class PriceRecoveryPaperQueueTests(StabilizationDatabaseCase):
                                      provider="test-source", replace=False)
 
     def test_paper_worker_persists_paired_cost_and_loss_with_exact_signal_and_quote_scope(self):
+        from digital_twin.infrastructure.transactions.paper_study_publication import PaperStudyPublication
+
+        publication = PaperStudyPublication(self.jobs, self.notifications)
+        self.replays.complete_paper_study = publication.complete
         setup = self.signal("setup", "01:00:00", recorded="01:01:00")
         entry = self.signal("entry", "01:08:00", recorded="01:09:00")
         ending = self.signal("exit", "01:21:00")
@@ -174,6 +178,18 @@ class PriceRecoveryPaperQueueTests(StabilizationDatabaseCase):
         self.assertAlmostEqual((97 * 0.9975 / (100 * 1.0025) - 1) * 100, first["worstObservedReturnPct"], places=5)
         self.assertFalse(result["executionIsolation"]["notificationDeliveryEnabled"])
         self.assertFalse(result["executionIsolation"]["operationalAboxWriteEnabled"])
+        report_id = result["reportNotificationJobId"]
+        report = self.notifications.get(report_id)
+        self.assertEqual(self.request["accountId"], report.account_id)
+        self.assertEqual("paperStudyReport", report.message_type)
+        self.assertIn("비교 가능 1건", report.text)
+        self.assertIn("첫 신호에 진입", report.text)
+        self.assertIn("비용 반영 평균", report.text)
+        self.assertEqual({"status": "already-recorded", "jobId": report_id}, publication.publish_completed(job["jobId"]))
+        self.assertEqual(report.source_event_id, self.sql(
+            "SELECT event_id FROM domain_events WHERE event_id = %s",
+            (report.source_event_id,),
+        )["event_id"])
 
     def test_paper_worker_keeps_missing_quotes_out_of_returns(self):
         self.signal("setup", "01:00:00")
@@ -190,6 +206,26 @@ class PriceRecoveryPaperQueueTests(StabilizationDatabaseCase):
         self.assertEqual("unfilled", arms["wait-for-entry"]["state"])
         self.assertEqual("cash", arms["cash"]["state"])
         self.assertIsNone(result["summary"]["waitMinusFirstPairedMeanPctPoint"])
+
+    def test_paper_report_can_publish_an_existing_gap_and_rolls_back_on_queue_failure(self):
+        from digital_twin.infrastructure.transactions.paper_study_publication import PaperStudyPublication
+
+        job = self.replays.enqueue(KIND, self.request)
+        publication = PaperStudyPublication(self.jobs, self.notifications)
+        with self.assertRaises(ValueError):
+            publication.publish_completed(job["jobId"])
+        self.assertEqual(1, self.replays.run_once())
+        with patch.object(self.notifications, "enqueue_with_connection", side_effect=RuntimeError("queue error")):
+            with self.assertRaisesRegex(RuntimeError, "queue error"):
+                publication.publish_completed(job["jobId"])
+        self.assertNotIn("reportNotificationJobId", self.jobs.get(job["jobId"]).result)
+        self.assertIsNone(self.sql("SELECT event_id FROM domain_events WHERE event_id = %s",
+                                   ("paper-study-completed:" + job["jobId"],)))
+        report = publication.publish_completed(job["jobId"])
+        self.assertEqual("queued", report["status"])
+        saved = self.notifications.get(report["jobId"])
+        self.assertIn("검증된 가격 회복 신호가 저장되지 않았습니다", saved.text)
+        self.assertNotIn("비용 반영 평균", saved.text)
 
     def test_forward_paper_registration_waits_for_cutoff_and_fences_interrupted_claim(self):
         self.now = "2026-10-22T04:00:00Z"

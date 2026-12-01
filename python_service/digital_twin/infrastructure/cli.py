@@ -417,6 +417,17 @@ def model_review_command(args) -> int:
 
 def historical_replay_command(args) -> int:
     action = args.historical_replay_action
+    if action == "paper-report":
+        from digital_twin.infrastructure.composition.outcomes import build_paper_study_report_publication
+
+        publication = build_paper_study_report_publication(runtime_settings(fast_operational_read=True))
+        try:
+            result = publication.publish_completed(args.job_id)
+        except ValueError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
     service = build_historical_replay_job_service(execution_enabled=action in {"once", "watch"})
     if action == "paper":
         try:
@@ -2726,6 +2737,8 @@ def build_parser() -> argparse.ArgumentParser:
     paper_study.add_argument("--world-id", default="")
     paper_results = historical_replay_actions.add_parser("paper-results", help="Inspect saved price-recovery paper comparisons")
     paper_results.add_argument("job_id", nargs="?", default="")
+    paper_report = historical_replay_actions.add_parser("paper-report", help="Queue the account report from one completed paper study")
+    paper_report.add_argument("job_id")
     historical_replay.set_defaults(func=historical_replay_command)
 
     notifications = subparsers.add_parser("notifications", help="Run queued notification delivery")

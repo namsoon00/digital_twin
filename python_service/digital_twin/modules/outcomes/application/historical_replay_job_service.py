@@ -8,11 +8,13 @@ from digital_twin.modules.outcomes.domain.price_recovery_paper import KIND, stud
 
 
 class HistoricalReplayJobService:
-    def __init__(self, store, decision_replay_service, hypothesis_replay_service, paper_service=None):
+    def __init__(self, store, decision_replay_service, hypothesis_replay_service, paper_service=None,
+                 complete_paper_study=None):
         self.store = store
         self.decision_replay_service = decision_replay_service
         self.hypothesis_replay_service = hypothesis_replay_service
         self.paper_service = paper_service
+        self.complete_paper_study = complete_paper_study
 
     def enqueue(self, replay_kind: str, request: Dict[str, object]) -> Dict[str, object]:
         if replay_kind == KIND:
@@ -48,7 +50,10 @@ class HistoricalReplayJobService:
                     "operationalAboxWriteEnabled": False,
                     "readOnly": True,
                 }
-                self.store.mark_completed(job, result)
+                if job.replay_kind == KIND and self.complete_paper_study is not None:
+                    self.complete_paper_study(job, result)
+                else:
+                    self.store.mark_completed(job, result)
             except Exception as error:  # noqa: BLE001 - one replay must not poison the queue.
                 self.store.mark_failed(job, str(error)[:1000])
             processed += 1

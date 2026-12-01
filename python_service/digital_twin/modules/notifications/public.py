@@ -3,7 +3,9 @@
 from digital_twin.modules._exports import resolve_export
 
 
-_EXPORTS = {'AIInsightNotificationProjectionService': ('digital_twin.modules.notifications.application.ai_insight_notification_projection',
+_EXPORTS = {'paper_study_report_job': ('digital_twin.modules.notifications.application.paper_study_report',
+                                     'paper_study_report_job'),
+ 'AIInsightNotificationProjectionService': ('digital_twin.modules.notifications.application.ai_insight_notification_projection',
                                             'AIInsightNotificationProjectionService'),
  'CompositeNotificationContextEnricher': ('digital_twin.modules.notifications.application.notification.workflow',
                                           'CompositeNotificationContextEnricher'),

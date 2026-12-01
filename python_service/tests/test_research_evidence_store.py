@@ -853,6 +853,42 @@ class ResearchEvidenceStoreTests(unittest.TestCase):
             self.assertTrue(store.last_evidence_deltas[0]["changesInferenceEligibleSet"])
             self.assertEqual(["005930"], sorted(store.last_eligible_evidence_revisions))
 
+    def test_eligible_revision_reads_past_inactive_pages_and_keeps_timestamp_ties(self):
+        from unittest.mock import patch
+        from digital_twin.modules.news_intelligence.domain.evidence_delta import (
+            eligible_evidence_set_revision, evidence_inference_signature, inference_eligible,
+        )
+
+        store = TestResearchEvidenceStore(self.seed)
+        clock = "2026-07-08T01:00:00Z"
+        items = []
+        for i in range(5):
+            items.append(ResearchEvidence(
+                f"signature-page-{i}", "005930", "news", "Reuters",
+                f"실적 전망 근거 {i}", "본문이 확인된 실적 전망 기사",
+                f"https://example.test/news/signature-page-{i}", clock, "support",
+                published_at=clock,
+                raw_payload={
+                    "relationScope": "direct",
+                    "articleReadStatus": "body",
+                    "articleFacts": {"bodyAvailable": True, "bodyQualityPassed": True},
+                    "evidenceGovernance": {"investmentJudgmentEligible": True, "dataState": "sufficient"},
+                },
+            ))
+        store.upsert_many(items)
+        mysql_execute(self.seed, "UPDATE research_evidence SET last_seen_at=%s", (clock,))
+        mysql_execute(self.seed, "UPDATE research_evidence SET lifecycle_state='expired' WHERE evidence_id IN (%s,%s)",
+                      (items[0].evidence_id, items[1].evidence_id))
+        active = [store.get(item.evidence_id) for item in items[2:]]
+        self.assertTrue(all(inference_eligible(item, "active", store.runtime_settings) for item in active))
+        expected = eligible_evidence_set_revision("005930", [evidence_inference_signature(item) for item in active])
+        with patch(
+            "digital_twin.modules.news_intelligence.infrastructure.mysql_research_evidence.EVIDENCE_SIGNATURE_PAGE_SIZE", 2,
+        ), store.transaction() as connection:
+            revisions = store._eligible_set_revisions_by_symbol(connection, ["005930", "missing"])
+        self.assertEqual(expected, revisions["005930"])
+        self.assertEqual(eligible_evidence_set_revision("MISSING", []), revisions["MISSING"])
+
     def test_external_signal_provider_records_evidence_from_fresh_cache(self):
         fetched_at = utc_now_iso()
         signals = {

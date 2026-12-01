@@ -20,6 +20,9 @@ from digital_twin.infrastructure.mysql_operational_connection import MySQLOperat
 from digital_twin.infrastructure.mysql_operational_events import insert_domain_event_with_connection
 
 
+EVIDENCE_SIGNATURE_PAGE_SIZE = 32
+
+
 DERIVED_EVIDENCE_PAYLOAD_KEYS = {
     "companyRelationships",
     "documentIssuerIdentity",
@@ -1055,19 +1058,42 @@ class MySQLResearchEvidenceStore(MySQLOperationalConnection):
 
     def _active_eligible_signatures_by_symbol(self, connection, symbols: Iterable[str]) -> Dict[str, List[str]]:
         normalized = sorted({clean_symbol(symbol) for symbol in symbols or [] if clean_symbol(symbol)})
-        if not normalized:
-            return {}
-        placeholders = ", ".join(["%s"] * len(normalized))
-        rows = connection.execute(
-            "SELECT * FROM research_evidence WHERE lifecycle_state = 'active' AND symbol IN (" + placeholders + ")",
-            normalized,
-        ).fetchall()
         result: Dict[str, List[str]] = {symbol: [] for symbol in normalized}
-        for row in rows:
-            item = research_evidence_from_row(row)
-            lifecycle_state = self._row_lifecycle_state(row)
-            if inference_eligible(item, lifecycle_state, self.runtime_settings):
-                result.setdefault(clean_symbol(item.symbol), []).append(evidence_inference_signature(item))
+        for symbol in normalized:
+            cursor = None
+            while True:
+                # Page on the covering symbol index. Read large payloads only
+                # by primary key and retain the entire eligible set, including
+                # older rows and distinct IDs with the same last-seen clock.
+                continuation = ""
+                params = [symbol]
+                if cursor is not None:
+                    seen_at, evidence_id = cursor
+                    continuation = " AND (last_seen_at > %s OR (last_seen_at = %s AND evidence_id > %s))"
+                    params.extend([seen_at, seen_at, evidence_id])
+                keys = connection.execute(
+                    "SELECT evidence_id, last_seen_at FROM research_evidence "
+                    "FORCE INDEX (idx_research_evidence_symbol_last_seen) WHERE symbol = %s"
+                    + continuation
+                    + " ORDER BY last_seen_at, evidence_id LIMIT %s",
+                    [*params, EVIDENCE_SIGNATURE_PAGE_SIZE],
+                ).fetchall()
+                if not keys:
+                    break
+                evidence_ids = [row["evidence_id"] for row in keys]
+                placeholders = ", ".join(["%s"] * len(evidence_ids))
+                rows = connection.execute(
+                    "SELECT * FROM research_evidence FORCE INDEX (PRIMARY) "
+                    "WHERE evidence_id IN (" + placeholders + ") AND lifecycle_state = 'active'",
+                    evidence_ids,
+                ).fetchall()
+                for row in rows:
+                    item = research_evidence_from_row(row)
+                    if inference_eligible(item, self._row_lifecycle_state(row), self.runtime_settings):
+                        result.setdefault(clean_symbol(item.symbol), []).append(evidence_inference_signature(item))
+                if len(keys) < EVIDENCE_SIGNATURE_PAGE_SIZE:
+                    break
+                cursor = (keys[-1]["last_seen_at"], keys[-1]["evidence_id"])
         return result
 
     def _eligible_set_revisions_by_symbol(self, connection, symbols: Iterable[str]) -> Dict[str, str]:

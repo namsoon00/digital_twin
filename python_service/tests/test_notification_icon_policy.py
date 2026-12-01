@@ -18,6 +18,7 @@ from digital_twin.modules.portfolio.domain.portfolio import AlertEvent  # noqa: 
 
 EXPECTED_BASE_ICONS = {
     "aiReport": "📑",
+    "paperStudyReport": "📊",
     "researchProgress": "🔬",
     "default": "🔔",
     "aiObservation": "🧠",

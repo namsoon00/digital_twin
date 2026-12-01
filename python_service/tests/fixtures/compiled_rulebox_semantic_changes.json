@@ -146,9 +146,9 @@
       "reason": "Owner-reported 2026-11-21 false model-premise removal: preserve missing evidence as a source hold and bind compiled observations to the exact fresh comparator. Verified by test_hypothesis_lifecycle, test_rule_evidence_composition and test_compiled_rulebox_projection."
     },
     "modules/reasoning/domain/portfolio_ontology_statistical_concepts.py::add_position_statistical_signal_concepts": {
-      "hash": "e31238a9ac6e695b1eabc6600e97851c95963f97ec5a77832107b2383723126e",
+      "hash": "d6b46951365d5ca2b6b25051d7db65c07a44a18f76cfbe3f93924acee6fe98e2",
       "previousHash": "681ff34d9096b8b7b696380e9cef996e217d4afabed6d17c13a5f25346c279d5",
-      "reason": "Owner-reported 2026-11-21 false model-premise removal: preserve missing evidence as a source hold and bind compiled observations to the exact fresh comparator. Verified by test_hypothesis_lifecycle, test_rule_evidence_composition and test_compiled_rulebox_projection."
+      "reason": "Owner-reported 2026-11-21 false model-premise removal: preserve missing evidence as a source hold and bind compiled observations to the exact fresh comparator. Verified by test_hypothesis_lifecycle, test_rule_evidence_composition and test_compiled_rulebox_projection. Preserve exact numeric RuleBox predicates on verified non-matches for removal notices; keep unavailable sources untested and preserve independent flow clocks. test_current_flow_rules."
     }
   },
   "ports": {

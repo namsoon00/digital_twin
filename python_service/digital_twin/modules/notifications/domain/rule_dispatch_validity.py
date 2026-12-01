@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import math
 
 from digital_twin.modules.market_data.contracts import max_age_minutes_for_message_type
+from digital_twin.modules.model_registry.contracts import verified_measurement_packet
 
 
 VERSION = "rule-notice-dispatch-validity-v3"
@@ -16,6 +17,22 @@ def relative_removal_rows(event):
         if comparison.get("comparison") == "verified":
             for row in comparison.get("relativeRemovalWitnesses") or []:
                 yield comparison.get("ruleId"), row
+
+
+def _removal_deadlines(events, symbol):
+    for event in events:
+        for comparison in event.get("ruleComparisons") or []:
+            current, rid = comparison.get("current") or {}, comparison.get("ruleId")
+            if (comparison.get("comparison") != "verified" or current.get("status") != "not-supported"
+                    or current.get("unknownConditionIds")):
+                continue
+            packet = verified_measurement_packet(current.get("unmatchedMeasurements"),
+                rule_id=rid, symbol=symbol, release_id=current.get("releaseId"),
+                feature_snapshot_id=current.get("sourceFeatureSnapshotId"), cutoff=current.get("observedAt"))
+            for row in packet.get("measurements") or []:
+                deadline = (row.get("provenance") or {}).get("assessmentValidUntil")
+                if deadline:
+                    yield rid, deadline
 
 
 def rule_event_proof(event, current):
@@ -124,6 +141,13 @@ def rule_dispatch_validity(packet, settings=None, now=None):
     rule_ids = sorted({rid for event in events for rid in event.get("sourceRuleIds", [])})
     rules = {r["id"]: r for r in current.get("rules", [])}
     checks = [check for event in events for check in rule_event_proof(event, current)["checks"]]
+    for rid, stamp in sorted(set(_removal_deadlines(events, current.get("symbol")))):
+        deadline = timestamp(stamp)
+        if deadline is None or clock > deadline:
+            checks.append({"ruleId": rid, "source": "조건 해제에 사용한 원천", "validUntil": stamp,
+                "status": "expired" if deadline else "unusable",
+                "failureKind": "validity-ended" if deadline else "invalid-validity-contract",
+                "reasonCode": "rule_evidence_expired_at_dispatch" if deadline else "rule_evidence_unavailable_at_dispatch"})
     relative_sources = {(rid, source, row.get(field)) for event in events for rid, row in relative_removal_rows(event)
                         for source, field in (("종목 시세", "sourceAsOf"), (row.get("proxySymbol") or "비교 자산", "proxySourceAsOf"))}
     if relative_sources:

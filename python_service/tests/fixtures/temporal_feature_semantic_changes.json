@@ -57,8 +57,8 @@
     },
     "modules/model_registry/domain/statistical_signals/graph_scoring.py::_relation_matches": {
       "previousHash": "008aad69f2541aefc54fd0dfc6631e288ff8eba3d158ae370b284690fd8dc22d",
-      "hash": "2f71edc5e9f4e83e9e377eefcd50cb9d8bac1275d035abc4c0d000dccbc5379d",
-      "reason": "Reviewed temporal-features-v3-valid-price-path migration: filter unusable prices before arithmetic, preserve legacy release semantics and all unrelated authored rules; require exact source/native evidence and retain raw failed comparisons. Paired validation freezes the complete secret-filtered source context with account, symbol and clock verification, without delivery. Regressions: test_temporal_feature_migration, test_ontology_rulebox, test_paired_portfolio_input, test_reasoning_logical_inputs; docs/reasoning-input-latency.md and docs/relationship-change-notifications.md."
+      "hash": "015926646e770e0fb927b76772cd7fb749d62bc9563415fdfeba5a1b711f69e3",
+      "reason": "Reviewed temporal-features-v3-valid-price-path migration: filter unusable prices before arithmetic, preserve legacy release semantics and all unrelated authored rules; require exact source/native evidence and retain raw failed comparisons. Paired validation freezes the complete secret-filtered source context with account, symbol and clock verification, without delivery. Regressions: test_temporal_feature_migration, test_ontology_rulebox, test_paired_portfolio_input, test_reasoning_logical_inputs; docs/reasoning-input-latency.md and docs/relationship-change-notifications.md. Preserve exact numeric RuleBox predicates on verified non-matches for removal notices; keep unavailable sources untested and preserve independent flow clocks. test_current_flow_rules."
     },
     "modules/model_registry/domain/statistical_signals/scoring.py::_window_metrics": {
       "previousHash": "3994b2108bef07b8f0379e57eb6ab7e7792a18e05bd7506f7550dbe3bea7cd94",

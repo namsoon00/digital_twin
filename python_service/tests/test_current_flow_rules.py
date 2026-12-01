@@ -54,6 +54,93 @@ def graph_and_score(pos=None, now=NOW):
 
 
 class CurrentFlowRuleTests(TestCase):
+    def test_counter_release_preserves_failed_price_and_independent_flow_values(self):
+        from datetime import datetime
+        from digital_twin.modules.model_registry.domain.hypothesis_change_basis import compare_change_basis
+        from digital_twin.modules.notifications.domain.rule_dispatch_validity import rule_dispatch_validity
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+        from digital_twin.modules.reasoning.domain.hypothesis_change_observations import attach_model_observations
+        from digital_twin.modules.reasoning.domain.portfolio_ontology_statistical_concepts import add_position_statistical_signal_concepts
+
+        symbol = "005930"
+        rid = "graph.flow.price_up_smart_money_outflow.divergence.v1" + SUFFIX
+        identity = {"accountId": "test", "symbol": symbol, "worldId": "flow-test"}
+        p = position()
+        p.change_rate, p.foreign_net_volume, p.institution_net_volume = 4.35, -56000, 6000
+        old_graph, earlier = graph_and_score(p)
+        add_position_statistical_signal_concepts(old_graph, "stock:" + symbol, symbol,
+                                                 {"statisticalSignalSnapshot": earlier.to_dict()})
+        old = next(e.properties for e in old_graph.entities
+                   if e.kind == "statistical-model-hypothesis-evidence" and e.properties["hypothesisContractId"] == rid)
+        previous = {**identity, "rules": [{"id": rid, "matched": True,
+                    "conditions": [{"sourceMeasurements": old["sourceMeasurements"]}]}]}
+
+        newer = "2026-10-23T01:02:00Z"
+        p.change_rate, p.foreign_net_volume, p.institution_net_volume = -.58, -34000, 16000
+        p.source_as_of = p.source_fetched_at = newer
+        p.market_signal_coverage["investor"].update(sourceAsOf=newer, fetchedAt=newer)
+        current = {**identity, "rules": [{"id": "existing-support", "nativeProof": True,
+                    "conditions": [{"conditionId": "existing", "freshnessRequired": False}]}],
+                   "facts": [{"id": "priceChangeRate", "value": 88}]}
+
+        def evaluate():
+            graph, scored = graph_and_score(p, newer)
+            add_position_statistical_signal_concepts(graph, "stock:" + symbol, symbol,
+                                                     {"statisticalSignalSnapshot": scored.to_dict()})
+            result = {"inferenceBox": {"status": "ok", "nativeTypeDbReasoningUsed": True,
+                       "generationAligned": True, "sourceAboxSnapshotId": "abox:test"}}
+            attach_model_observations(result, graph, [symbol])
+            return result["inferenceBox"]["modelEvidenceObservations"][symbol]
+
+        assessments = evaluate()
+        self.assertEqual(["positive-price-change"], assessments[rid]["failedConditionIds"])
+        self.assertIn("unmatchedMeasurements", assessments[rid])
+        basis = compare_change_basis({"models": {}}, {"models": assessments},
+                                     {rid}, removed=True, removed_models={rid})
+        self.assertEqual("market-change", basis["category"])
+        event = {"changeKind": "counter-removed", "purpose": "hypothesis-evidence", "eligible": True,
+                 "sourceRuleIds": ["existing-support"],
+                 "ruleComparisons": basis["ruleComparisons"], "evidenceChanges": [
+                     {"kind": "counter-removed", "evidence": [
+                         {"evidence": {"ruleId": rid, "relationType": "HAS_MODEL_SIGNAL"}}]}]}
+        packet = {"current": current, "previous": previous, "customerEvents": [event]}
+        sections = {key: rows for key, _, rows in compact_rulebox_summary(packet)["sections"]}
+        self.assertEqual(["전일 대비 주가 0.58% 하락 · 기준 1% 넘게 상승 · 미충족 (이전 알림 4.35% 상승)",
+                          "함께 확인 · 외국인·기관 합산 순매도 18,000주 (이전 알림 순매도 50,000주)"],
+                         sections["decision-impact"])
+        self.assertIn("전일 대비 주가 1% 넘게 상승", sections["next-check-contract"][0])
+        self.assertIn("외국인·기관 합산 순매도", sections["next-check-contract"][0])
+        with_previous_assessment = deepcopy(packet)
+        with_previous_assessment["customerEvents"][0]["ruleComparisons"][0]["previous"] = old
+        rows = {key: rows for key, _, rows in compact_rulebox_summary(with_previous_assessment)["sections"]}
+        self.assertEqual(sections["decision-impact"], rows["decision-impact"])
+        self.assertTrue(rule_dispatch_validity(packet, now=datetime.fromisoformat(newer.replace("Z", "+00:00")))["allowed"])
+        expired = rule_dispatch_validity(packet, now=datetime.fromisoformat("2026-10-23T01:13:00+00:00"))
+        self.assertFalse(expired["allowed"])
+        self.assertEqual("rule_evidence_expired_at_dispatch", expired["reasonCode"])
+        wrong_scope = deepcopy(packet)
+        wrong_scope["previous"]["accountId"] = "other"
+        wrong_rows = {key: rows for key, _, rows in compact_rulebox_summary(wrong_scope)["sections"]}
+        self.assertNotIn("4.35", " ".join(wrong_rows["decision-impact"]))
+
+        for update in ({"sourceAsOf": "2026-10-23T00:00:00Z"}, {"observedFields": ["foreignNetVolume"]}):
+            original = p.market_signal_coverage["investor"].copy()
+            p.market_signal_coverage["investor"].update(update)
+            untested = evaluate()[rid]
+            self.assertEqual("untested", untested["status"])
+            self.assertNotIn("unmatchedMeasurements", untested)
+            self.assertEqual("data-unavailable", compare_change_basis(
+                {"models": {}}, {"models": {rid: untested}}, {rid}, removed=True, removed_models={rid})["category"])
+            p.market_signal_coverage["investor"] = original
+
+        p.change_rate, p.foreign_net_volume = 4.35, -12000
+        outflow_ended = evaluate()[rid]
+        self.assertEqual(["investor-flow-risk"], outflow_ended["failedConditionIds"])
+        flow = next(row for row in outflow_ended["unmatchedMeasurements"]["measurements"]
+                    if row["conditionId"] == "investor-flow-risk" and row["field"] == "value")
+        self.assertEqual(("smartMoneyNetVolume", 4000, 0), (
+            flow["context"]["field"], flow["observedValue"], flow["expectedValue"]))
+
     def test_current_proof_does_not_require_or_read_mixed_flow_history(self):
         graph, scored = graph_and_score()
         supported = {a.hypothesis_contract_id for a in scored.assessments if a.status == "supported"}

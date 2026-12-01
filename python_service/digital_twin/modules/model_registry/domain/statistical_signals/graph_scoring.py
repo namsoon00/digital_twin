@@ -142,6 +142,24 @@ def _filters_match(properties: Mapping[str, object], filters: Mapping[str, objec
     return None if unknown else True
 
 
+_MEASURED_OPERATORS = {">", ">=", "<", "<="}
+_COVERAGE_PREDICATES = {"coverageRatio", "validObservationRatio", "staleObservationCount"}
+
+
+def _numeric_failure(properties, filters):
+    """Keep a failed numeric row only when its scope and quality predicates pass."""
+    failed = False
+    for key, expected in filters.items():
+        field, operator, expected = _filter_parts(key, expected)
+        outcome = _value_matches(properties.get(field), operator, expected)
+        if outcome is True:
+            continue
+        if outcome is None or operator not in _MEASURED_OPERATORS or field in _COVERAGE_PREDICATES:
+            return False
+        failed = True
+    return failed
+
+
 def _relation_matches(
     subject: OntologyEntity,
     condition: GraphRuleCondition,
@@ -153,6 +171,7 @@ def _relation_matches(
         return None, []
     direction = str(condition.direction or "out").lower()
     unknown = False
+    failed_candidates = []
     for relation in sorted(relation_index.get((subject.entity_id, direction, relation_type), ()),
                            key=lambda row: (row.source, row.relation_type, row.target)):
         if direction == "in":
@@ -188,14 +207,17 @@ def _relation_matches(
             relation_properties,
             condition.relation_property_filters or {},
         )
+        evidence_id = "|".join((relation.source, relation.relation_type, relation.target))
         if target_verdict is False or relation_verdict is False:
+            if (target_verdict is False and relation_verdict is True
+                    and _numeric_failure(target.properties or {}, filters)):
+                failed_candidates.append(evidence_id)
             continue
         if target_verdict is None or relation_verdict is None:
             unknown = True
             continue
-        evidence_id = "|".join((relation.source, relation.relation_type, relation.target))
         return True, [evidence_id]
-    return (None if unknown else False), []
+    return (None if unknown else False), failed_candidates if not unknown and len(failed_candidates) == 1 else []
 
 
 def _graph_match_index(graph: PortfolioOntology) -> Dict[str, object]:
@@ -244,6 +266,7 @@ def evaluate_market_hypothesis_contract(
     required_failures: List[str] = []
     any_matches: Dict[str, Tuple[str, List[str]]] = {}
     measurements_by_condition = {}
+    failed_measurements = {}
 
     def verdict(condition: GraphRuleCondition):
         if condition.kind == "subject_property":
@@ -288,6 +311,9 @@ def evaluate_market_hypothesis_contract(
             unknown_ids.append(condition_id)
         else:
             required_failures.append(condition_id)
+            if evidence and (condition.kind == "relation" or condition.operator in _MEASURED_OPERATORS):
+                failed_measurements[condition_id] = condition_measurements(
+                    subject, condition, evidence, index, _filter_parts)
 
     minimum = max(1, int(rule.any_condition_min_count or 1))
     any_conditions = [
@@ -307,6 +333,8 @@ def evaluate_market_hypothesis_contract(
         else "unmatched" if required_failures
         else "matched"
     )
+    measurements = [row for cid in sorted(set(matched_ids))
+                    for row in measurements_by_condition.get(cid, [])]
     return {
         "status": status,
         "ruleId": rule.rule_id,
@@ -315,8 +343,10 @@ def evaluate_market_hypothesis_contract(
         "unknownConditionIds": sorted(set(unknown_ids)),
         "failedConditionIds": sorted(set(required_failures)),
         "evidenceIds": sorted(set(evidence_ids))[:64],
-        "sourceMeasurements": [row for cid in sorted(set(matched_ids))
-                               for row in measurements_by_condition.get(cid, [])],
+        "sourceMeasurements": measurements,
+        "unmatchedMeasurements": (measurements + [row for cid in sorted(failed_measurements)
+                                                 for row in failed_measurements[cid]]
+                                  if status == "unmatched" and failed_measurements else []),
         "coverageRatio": round(coverage, 8),
         "scorerVersion": MODEL_HYPOTHESIS_SCORER_VERSION,
     }
@@ -442,6 +472,10 @@ def score_graph_hypothesis_contracts(
                 "unmatched": "not-supported",
                 "incomplete": "untested",
             }.get(result_status, "untested")
+            unmatched_rows = result.get("unmatchedMeasurements") or []
+            if source_clock and source_clock.get("validUntil"):
+                for row in unmatched_rows:
+                    row["provenance"]["assessmentValidUntil"] = source_clock["validUntil"]
             family_features_available = bool(
                 release_id not in {
                     DEFAULT_PRICE_SIGNAL_RELEASE_ID,
@@ -476,6 +510,10 @@ def score_graph_hypothesis_contracts(
                     evidence_ids=result.get("evidenceIds") or [],
                     decision_eligibility=decision_eligibility,
                     scorer_version=result.get("scorerVersion"),
+                    unmatched_measurements=measurement_packet(
+                        rule.rule_id, symbol, release_id, feature_snapshot.snapshot_id,
+                        feature_snapshot.as_of, unmatched_rows,
+                    ) if assessment_status == "not-supported" and unmatched_rows else None,
                 )
             )
             if result.get("status") == "matched":

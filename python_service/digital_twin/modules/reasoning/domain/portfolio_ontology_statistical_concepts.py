@@ -424,7 +424,8 @@ def add_position_statistical_signal_concepts(
                     item["hypothesisContractId"]: {
                         "releaseId": item.get("modelReleaseId"),
                         **{key: item[key] for key in ("hypothesisContractId", "signalType", "status",
-                            "failedConditionIds", "unknownConditionIds", "sourceFeatureSnapshotId") if key in item},
+                            "failedConditionIds", "unknownConditionIds", "sourceFeatureSnapshotId",
+                            "unmatchedMeasurements") if key in item},
                         "sourceObservation": {
                             "verified": features.get("sourceClockVerified") is True,
                             "observedAt": features.get("latestObservedAt") or "",

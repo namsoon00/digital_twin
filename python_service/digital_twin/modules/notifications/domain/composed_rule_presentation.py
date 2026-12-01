@@ -100,7 +100,7 @@ def number_boundary(field, target, operator, currency):
 
 
 def number_comparison(field, value, currency, *, target=None, operator=None, prior=None,
-                      criterion="기준", show_result=True, display=None):
+                      criterion="기준", show_result=True, display=None, prior_label="이전 알림"):
     """Read one stored value and its threshold. A result applies only to that number."""
     def actual(number):
         if field in FLOW_PARTIES:
@@ -125,7 +125,7 @@ def number_comparison(field, value, currency, *, target=None, operator=None, pri
         if show_result:
             text += " · 충족" if NUMBER_OPERATORS[operator](value, target) else " · 미충족"
     if prior is not None and prior != value:
-        text += " (이전 알림 " + actual(prior) + ")"
+        text += " (" + prior_label + " " + actual(prior) + ")"
     return text
 
 
@@ -148,11 +148,144 @@ def _display_field(row):
     return field
 
 
-def failed_measurement_names(events, symbol):
+_REMOVALS = {"support-removed", "counter-removed", "invalidated", "mixed-evidence"}
+_MEASUREMENT_CONTEXT = ("windowKey", "comparisonWindow", "proxySymbol", "cryptoSymbol",
+                        "rateSeriesId", "unit", "currency", "comparisonBasis")
+
+
+def _measurement_key(row):
+    context = row.get("context") or {}
+    return (row.get("conditionId"), row.get("targetKind"), _display_field(row),
+            row.get("operator"), numeric(row.get("expectedValue")),
+            tuple(context.get(key) for key in _MEASUREMENT_CONTEXT))
+
+
+def _removal_comparisons(events):
+    for event in events:
+        if event.get("changeKind") not in _REMOVALS:
+            continue
+        removed = {(item.get("evidence") or {}).get("ruleId")
+                   for change in event.get("evidenceChanges") or []
+                   if change.get("kind") in {"support-removed", "counter-removed"}
+                   for item in change.get("evidence") or []}
+        causes = removed or set(notice_rule_ids(event))
+        for row in event.get("ruleComparisons") or []:
+            after = row.get("current") or {}
+            if (row.get("ruleId") in causes and row.get("comparison") == "verified"
+                    and after.get("status") == "not-supported" and not after.get("unknownConditionIds")):
+                yield row
+
+
+def _earlier_measurements(previous, comparison, symbol):
+    rule_id = comparison["ruleId"]
+    old, new = comparison.get("previous") or {}, comparison["current"]
+    # A lifecycle evaluation between delivered notices is not a prior alert.
+    packets = {}
+    for rule in previous.get("rules") or []:
+        if rule.get("id") != rule_id or rule.get("matched") is not True:
+            continue
+        for condition in rule.get("conditions") or []:
+            packet = condition.get("sourceMeasurements") or {}
+            verified = verified_measurement_packet(packet, rule_id=rule_id, symbol=symbol,
+                release_id=new.get("releaseId"), feature_snapshot_id=packet.get("sourceFeatureSnapshotId"),
+                cutoff=packet.get("knowledgeCutoffAt"))
+            if verified:
+                packets[(packet["sourceFingerprint"], packet["measurementFingerprint"])] = verified
+    if len(packets) == 1:
+        return next(iter(packets.values())), "이전 알림"
+    old_packet = old.get("sourceMeasurements") or {}
+    return verified_measurement_packet(old_packet, rule_id=rule_id, symbol=symbol,
+        release_id=new.get("releaseId"), feature_snapshot_id=old.get("sourceFeatureSnapshotId"),
+        cutoff=old.get("observedAt") or old_packet.get("knowledgeCutoffAt")), "직전 판정"
+
+
+def _usable_clock(row):
+    provenance = row.get("provenance") or {}
+    if (provenance.get("judgementEvidenceUsable") is False
+            or provenance.get("freshnessStatus") in {"stale", "expired", "missing", "unknown"}):
+        return None
+    return source_time(provenance.get("sourceAsOf") or provenance.get("observedAt"))
+
+
+def removal_measurements(current, previous, events):
+    """Read failed thresholds and optional companion values with exact provenance."""
+    scope = ("accountId", "symbol", "worldId")
+    if any(not current.get(key) or previous.get(key) != current[key] for key in scope):
+        previous = {}
+    selected, companions, seen = [], [], set()
+    for change in _removal_comparisons(events):
+        new, rule_id = change["current"], change["ruleId"]
+        packet = verified_measurement_packet(new.get("unmatchedMeasurements"), rule_id=rule_id,
+            symbol=current.get("symbol"), release_id=new.get("releaseId"),
+            feature_snapshot_id=new.get("sourceFeatureSnapshotId"), cutoff=new.get("observedAt"))
+        if not packet:
+            continue
+        earlier, prior_label = _earlier_measurements(previous, change, current.get("symbol"))
+        prior_rows, prior_cutoff = {}, source_time(earlier.get("knowledgeCutoffAt"))
+        if prior_cutoff and prior_cutoff < source_time(packet["knowledgeCutoffAt"]):
+            for row in earlier["measurements"]:
+                prior_rows.setdefault(_measurement_key(row), []).append(row)
+        failed, matched = [], []
+        for row in packet["measurements"]:
+            key = _measurement_key(row)
+            condition, _, field, operator, target, _ = key
+            value, at = numeric(row.get("observedValue")), _usable_clock(row)
+            if field not in MEASURES or operator not in {">", ">=", "<", "<="} or None in (target, value, at):
+                continue
+            holds = NUMBER_OPERATORS[operator](value, target)
+            is_failed = condition in (new.get("failedConditionIds") or []) and not holds
+            if not is_failed and (not holds or condition in (new.get("failedConditionIds") or [])):
+                continue
+            old_rows = prior_rows.get(key) or []
+            older = old_rows[0] if len(old_rows) == 1 else {}
+            before, before_at = numeric(older.get("observedValue")), _usable_clock(older)
+            if before_at and (before_at > at or (before_at == at and before != value)):
+                continue
+            if before is not None and not NUMBER_OPERATORS[operator](before, target):
+                before = None
+            group = failed if is_failed else matched
+            if (rule_id, key, at) not in seen:
+                group.append({"ruleId": rule_id, "field": field, "measurement": row,
+                              "value": value, "prior": before if before_at else None,
+                              "priorLabel": prior_label, "target": target, "operator": operator, "failed": is_failed})
+        if failed:
+            selected.extend(failed)
+            companions.extend(matched)
+            seen.update((rule_id, _measurement_key(r["measurement"]), _usable_clock(r["measurement"])) for r in failed + matched)
+    selected = selected[:2]
+    failed_fields = {row["field"] for row in selected}
+    selected_rules = {row["ruleId"] for row in selected}
+    companions = [row for row in companions if row["ruleId"] in selected_rules
+                  and row["field"] not in failed_fields and row["prior"] is not None]
+    return selected + companions[:1]
+
+
+def removal_measurement_text(selected, currency):
+    field, row = selected["field"], selected["measurement"]
+    text = number_comparison(field, selected["value"], currency, prior=selected["prior"],
+                             target=selected["target"] if selected["failed"] else None, operator=selected["operator"],
+                             prior_label=selected["priorLabel"])
+    context = _context(row)
+    return ("" if selected["failed"] else "함께 확인 · ") + (context + " · " if context else "") + text
+
+
+def removal_next_check(selections, currency):
+    predicates = []
+    for row in selections:
+        context = _context(row["measurement"])
+        label = number_name(row["field"])
+        boundary = number_boundary(row["field"], row["target"], row["operator"], currency)
+        predicates.append((context + " · " if context else "") + label + " " + boundary)
+    return "새 자료에서 규칙 조건을 다시 확인합니다. " + " · ".join(dict.fromkeys(predicates)) + "."
+
+
+def failed_measurement_names(events, symbol, measured=()):
     """Name a failed condition from its prior witness, without quoting it as current."""
+    checked = {(row["ruleId"], row["measurement"].get("conditionId"), row["field"])
+               for row in measured if row["failed"]}
     names = []
     for event in events:
-        if event.get("changeKind") not in {"support-removed", "counter-removed", "invalidated", "mixed-evidence"}:
+        if event.get("changeKind") not in _REMOVALS:
             continue
         causes = set(notice_rule_ids(event))
         for comparison in event.get("ruleComparisons") or []:
@@ -169,7 +302,9 @@ def failed_measurement_names(events, symbol):
                 cutoff=packet.get("knowledgeCutoffAt"))
             for row in verified.get("measurements") or []:
                 field = _display_field(row)
-                if row.get("conditionId") in failed and field in MEASURES and numeric(row.get("observedValue")) is not None:
+                condition = row.get("conditionId")
+                if (condition in failed and field in MEASURES and (rule, condition, field) not in checked
+                        and numeric(row.get("observedValue")) is not None):
                     names.append(MEASURES[field][0])
     return list(dict.fromkeys(names))[:2]
 

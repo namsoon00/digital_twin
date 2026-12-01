@@ -24,6 +24,7 @@ from digital_twin.modules.notifications.domain.rule_observation_digest import (
 
 from digital_twin.modules.notifications.domain.composed_rule_presentation import (
     number_comparison, selected_measurements, composition_explanation, composition_next, failed_measurement_names, saved_composition,
+    removal_measurements, removal_measurement_text, removal_next_check, number_name,
 )
 
 
@@ -424,7 +425,10 @@ def compact_rulebox_summary(packet):
         or any(e.get("managementResponseChanged") for e in events))
     action = _new_action_line(events)
     context_only = hypothesis_change and all(e.get("contextState") for e in events)
-    failed = failed_measurement_names(events, current.get("symbol")) if evidence_only else []
+    released_conditions = removal_measurements(current, previous, events)
+    released_names = _unique(number_name(row["field"]) for row in released_conditions if row["failed"])
+    missing = failed_measurement_names(events, current.get("symbol"), released_conditions) if evidence_only else []
+    failed = _unique(released_names + missing)
     measurements, selections = _measurements(current, previous, judgment, events, currency, packet.get("transitions") or [])
     explanation = action_explanation(current, brief, judgment, selections, currency) if evidence_only and not context_only else {}
     limits = explanation.get("limits") or []
@@ -504,6 +508,8 @@ def compact_rulebox_summary(packet):
         windows = _context_windows(events)
         next_text = ("새 자료에서 " + "·".join(windows) + " 가격 변동률이 기준에 계속 해당하는지 확인합니다."
                      if windows else "새 자료에서 같은 시장 조건이 유지되는지 확인합니다.")
+    elif released_conditions:
+        next_text = removal_next_check(released_conditions, currency)
     elif failed:
         next_text = "다음 시세에서 " + "·".join(failed) + " 조건이 다시 성립하는지 확인합니다."
     elif selections and hypothesis_change:
@@ -514,9 +520,15 @@ def compact_rulebox_summary(packet):
             next_text = "새 자료에서도 아래 기준을 충족하는지 확인합니다. " + " · ".join(predicates[:2]) + "."
     # Separate rows survive the shared customer-language normalizer, which
     # deliberately folds whitespace inside a single prose row.
-    measurement_rows = ([target_text] if target_text else []) + measurements.splitlines()
-    if failed:
-        measurement_rows.insert(0, "조건을 충족하지 않은 시점의 " + "·".join(failed) + " 수치는 확인할 수 없습니다.")
+    measurement_rows = [target_text] if target_text else []
+    if released_conditions:
+        measurement_rows.extend(removal_measurement_text(row, currency) for row in released_conditions)
+        if selections:
+            measurement_rows.extend(measurements.splitlines()[:max(0, 4 - len(measurement_rows))])
+    else:
+        measurement_rows.extend(measurements.splitlines())
+    if missing:
+        measurement_rows.insert(0, "조건을 충족하지 않은 시점의 " + "·".join(missing) + " 수치는 확인할 수 없습니다.")
     decision_rows = [together, *limits]
     show_wait = focused_wait and not opposing
     if show_wait:

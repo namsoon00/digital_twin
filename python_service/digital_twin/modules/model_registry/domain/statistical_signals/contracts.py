@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -340,6 +341,7 @@ class ModelHypothesisAssessment:
     scorer_version: str = ""
     material_hash: str = ""
     contract_version: str = MODEL_HYPOTHESIS_ASSESSMENT_CONTRACT_VERSION
+    unmatched_measurements: Dict[str, object] = field(default_factory=dict, repr=False)
 
     @classmethod
     def create(
@@ -360,6 +362,7 @@ class ModelHypothesisAssessment:
         evidence_ids: Iterable[object] = (),
         decision_eligibility: object = "reference-only",
         scorer_version: object = "",
+        unmatched_measurements: Optional[Dict[str, object]] = None,
     ) -> "ModelHypothesisAssessment":
         normalized_status = _text(status).lower() or "untested"
         if normalized_status not in {"supported", "not-supported", "untested"}:
@@ -388,6 +391,9 @@ class ModelHypothesisAssessment:
             "decisionEligibility": normalized_eligibility,
             "scorerVersion": _text(scorer_version),
         }
+        packet = deepcopy(unmatched_measurements) if normalized_status == "not-supported" else None
+        if packet:
+            material["unmatchedMeasurements"] = packet
         digest = payload_hash(material)
         return cls(
             assessment_id="model-hypothesis-assessment:" + digest[:32],
@@ -408,6 +414,7 @@ class ModelHypothesisAssessment:
             decision_eligibility=str(material["decisionEligibility"]),
             scorer_version=str(material["scorerVersion"]),
             material_hash=digest,
+            unmatched_measurements=packet or {},
         )
 
     def to_dict(self) -> Dict[str, object]:
@@ -431,6 +438,7 @@ class ModelHypothesisAssessment:
             "decisionEligibility": self.decision_eligibility,
             "scorerVersion": self.scorer_version,
             "materialHash": self.material_hash,
+            **({"unmatchedMeasurements": deepcopy(self.unmatched_measurements)} if self.unmatched_measurements else {}),
         }
 
 

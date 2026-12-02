@@ -783,16 +783,17 @@ def customer_investment_document_quality(
     compact = document.layout == "compact-rulebox-v1"
     if compact:
         rule_checks = [s for s in document.sections if re.fullmatch(r"rule-check-\d+", s.key)]
-        required = ("current-snapshot",) if rule_checks else (
+        required = ("notification-purpose", "next-check-contract") if rule_checks else (
             "notification-purpose", "decision-impact", "decision-basis", "current-snapshot", "next-check-contract")
         for key in required:
             if key not in section_keys:
                 issues.append("missing-observation-" + key)
-        if rule_checks and (len(rule_checks) > 3 or any(len(s.rows) < 2 for s in rule_checks)):
+        if rule_checks and (len(rule_checks) > 3 or any(not s.rows for s in rule_checks)):
             issues.append("invalid-rule-check-sections")
         # Rule transitions and continuing restrictions have distinct roles;
         # neither is another current-market-data section.
-        if len([s for s in document.sections if s.key not in {"changed-rules", "remaining-policy"}]) > 5:
+        extra = {"changed-rules", "remaining-policy", "rule-check-more"}
+        if len([s for s in document.sections if s.key not in extra]) > (6 if rule_checks else 5):
             issues.append("compact-observation-too-many-sections")
     if "next-update" not in section_keys and not compact:
         issues.append("missing-next-update")

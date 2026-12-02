@@ -30,7 +30,7 @@ from digital_twin.modules.notifications.domain.composed_rule_presentation import
 )
 
 
-VERSION = "compact-rulebox-v18"
+VERSION = "compact-rulebox-v19"
 
 MARKET_CHANGES = {
     "observed": "주가 흐름을 살펴볼 조건이 처음 확인됐습니다.",
@@ -388,11 +388,12 @@ def _decision_validation(lead, explanation):
 
 def _current_use_lead(lead, explanation):
     price_wait = explanation.get("buyPriceWait")
-    if price_wait and (lead == BUY_VALIDATION_PENDING_LEAD
-                       or (explanation.get("range") and lead.startswith("지금은 흐름을 더 지켜볼 단계입니다."))):
-        return "신규 매수 보류 · " + price_wait
     if lead == BUY_VALIDATION_PENDING_LEAD:
-        return "신규 매수 보류 · 진입 근거의 성과를 검증 중입니다."
+        return "신규 매수 보류 · " + " ".join(filter(None, [
+            "현재가는 매수 대기 범위 안입니다." if price_wait else "", "진입 근거의 성과는 검증 중입니다.",
+        ]))
+    if price_wait and explanation.get("range") and lead.startswith("지금은 흐름을 더 지켜볼 단계입니다."):
+        return "신규 매수 보류 · " + price_wait
     return lead
 
 

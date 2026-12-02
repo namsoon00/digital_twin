@@ -645,6 +645,9 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
 
         packet = observation_packet()
         current, event = packet["current"], packet["customerEvents"][0]
+        event.update(changeKind="reactivated", previousState="invalidated", currentState="observed",
+                     decisionImpact={"status": "unchanged"})
+        event["hypothesis"]["expectedOutcome"] = "과도한 가격 이탈이 기준 경로로 수렴"
         brief = current["decisionBrief"]
         brief.update(IDENTITY, authority="typedb-materialized-decision-effects",
                      checks=[{"ruleId": RATE, "decisionEffect": "defer"}])
@@ -674,6 +677,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
 
         summary = compact_rulebox_summary(packet)
         self.assertNotIn("적중률", summary["lead"])
+        self.assertIn("진입 근거의 성과는 검증 중", summary["lead"])
         change, context = summary["ruleChecks"]
         self.assertEqual((RELATIVE, True), (change["ruleId"], change["trigger"]))
         self.assertEqual((RATE, False), (context["ruleId"], context["trigger"]))
@@ -688,10 +692,46 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         ))
         self.assertEqual("passed", customer_investment_document_quality(document)["status"])
         self.assertNotIn("적중률", str(summary["sections"]))
+        sections = {key: rows for key, _, rows in summary["sections"]}
+        self.assertIn("앞서 해제됐던 ‘가격 회복 가능성’", sections["notification-purpose"][0])
+        self.assertIn("대응 후보와 제한은 이전 알림과 같습니다", sections["notification-purpose"][0])
+        self.assertIn("next-check-contract", sections)
+        self.assertFalse(any("다음 확인" in row for key in ("rule-check-1", "rule-check-2") for row in sections[key]))
+        incomplete = normalized_customer_investment_document(CustomerInvestmentDocument(
+            role="typedb-observation", headline=document.headline, lead=document.lead, layout=document.layout,
+            sections=tuple(s for s in document.sections if s.key != "notification-purpose"),
+        ))
+        self.assertIn("missing-observation-notification-purpose", customer_investment_document_quality(incomplete)["issues"])
         current["hypotheses"][0]["claimContract"]["ruleFingerprint"] = "old"
         self.assertIn("개별 성과 기록이 없습니다", compact_rulebox_summary(packet)["ruleChecks"][0]["performance"])
         event["worldId"] = "other"
         self.assertNotIn("ruleChecks", compact_rulebox_summary(packet))
+
+        # A price deferral and an unqualified recovery candidate are two parts of one answer.
+        from digital_twin.modules.notifications.domain.rule_notice_checks import BUY_WAIT_RULE, RECOVERY_RULE
+
+        ids = {RATE: BUY_WAIT_RULE, RELATIVE: RECOVERY_RULE}
+        event.pop("worldId")
+        event.update(sourceRuleIds=[RECOVERY_RULE, BUY_WAIT_RULE], ruleComparisons=[])
+        brief["checks"][0]["ruleId"] = BUY_WAIT_RULE
+        brief["candidates"] = [{"ruleId": RECOVERY_RULE, "action": "BUY", "decisionEffect": "support",
+                                "executionEligible": False}]
+        brief["judgment"]["responsePlan"]["pendingCandidates"][0]["supportingRuleIds"] = [RECOVERY_RULE]
+        for rule in current["rules"]:
+            rid = ids[rule["id"]]
+            rule.update(id=rid, claimContract={**rule["claimContract"], "ruleId": rid})
+        for group in brief["judgment"]["evidenceComposition"]["evidenceGroups"]:
+            rid = ids[group["ruleId"]]
+            group["ruleId"] = rid
+            group["sourceMeasurements"] = measurement_packet(
+                rid, "NVDA", "model", "feature", AT, group["sourceMeasurements"]["measurements"])
+        summary = compact_rulebox_summary(packet)
+        self.assertIn("저점 이후 회복 조건은 충족", summary["lead"])
+        self.assertIn("매수 대기 범위 안", summary["lead"])
+        self.assertIn("성과는 검증 중", summary["lead"])
+        check, = summary["ruleDecisionStory"]["nextChecks"]
+        self.assertIn("범위를 벗어나는지", check)
+        self.assertIn("회복세가 이어지는지", check)
 
     def test_rule_alert_separates_failed_conditions_from_current_confirmations(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary

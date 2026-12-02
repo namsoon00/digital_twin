@@ -1013,6 +1013,7 @@ def typedb_observation_telegram_message(
                 summary_packet = {**relation_packet, "current": {**current, "decisionBrief": brief}}
         compact = compact_rulebox_summary(summary_packet)
         if compact.get("ruleChecks"):
+            story = compact["ruleDecisionStory"]
             rows = tuple(CustomerInvestmentSection(
                 "rule-detail-" + str(i), rule["title"],
                 tuple(filter(None, (rule["state"], rule["role"], rule["meaning"])))
@@ -1021,8 +1022,10 @@ def typedb_observation_telegram_message(
                 + ("과거 성과 · " + rule["performance"],),
             ) for i, rule in enumerate(compact["ruleChecks"], 1))
             # Rule-specific outcomes are already explained with their own witness.
-            normalized = normalized_customer_investment_document(replace(normalized, sections=(
-                *rows, *(section for section in normalized.sections if section.key != "decision-qualification"),
+            normalized = normalized_customer_investment_document(replace(normalized, lead=compact["lead"], sections=(
+                CustomerInvestmentSection("rule-story-reason", "이번 알림이 온 이유", (story["reason"],)),
+                *rows, CustomerInvestmentSection("rule-story-next", "종합 판단을 다시 볼 조건", tuple(story["nextChecks"])),
+                *(section for section in normalized.sections if section.key != "decision-qualification"),
             )))
         context["customerInvestmentDetailDocument"] = normalized.to_dict()
         context["customerInvestmentDetailText"] = render_customer_investment_document(normalized)

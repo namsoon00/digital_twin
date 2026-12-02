@@ -2,21 +2,37 @@
 
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 
+from .alert_formatting import price_money
 from .composed_rule_presentation import (
     AVERAGE_DAYS, removal_measurements, removal_measurement_text, removal_next_check, selected_measurements,
 )
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
 from .relation_notice_focus import SCOPE, changed_rule_rows, rule_display_name
+from .relation_observation_language import hypothesis_words
 from .rule_event_presentation import ACTION_LABELS, horizon_label
-from .rule_observation_digest import compact_market_values, measured_bands, measurement_next_rows
+from .rule_observation_digest import average_band_prices, compact_market_values, measured_bands, measurement_next_rows
 
 
 BUY_WAIT_RULE = "graph.watchlist.pullback.entry.v1"
+RECLAIM_RULE = "graph.price.reclaim.thesis_support.v1"
+RECOVERY_RULE = "graph.watchlist.temporal.recovery_entry.v1"
 RULE_MEANINGS = {
-    "graph.price.reclaim.thesis_support.v1": "주가가 이동평균 위에 있는지 봅니다.",
+    RECLAIM_RULE: "주가가 이동평균 위에 있는지 봅니다.",
     BUY_WAIT_RULE: "주가가 평균선 주변의 대기 범위에 있는지 봅니다.",
-    "graph.watchlist.temporal.recovery_entry.v1": "저점에서 반등한 뒤 상승이 이어지는지 봅니다.",
+    RECOVERY_RULE: "저점에서 반등한 뒤 상승이 이어지는지 봅니다.",
+}
+CONFIRMATIONS = {"처음 확인", "조건 충족", "지지 근거 추가"}
+EVENT_REASONS = {
+    "observed": "조건이 처음 확인됐습니다.",
+    "reactivated": "조건이 다시 확인됐습니다.",
+    "support-added": "을 뒷받침하는 근거가 추가됐습니다.",
+    "support-removed": "을 뒷받침하던 근거가 줄었습니다.",
+    "counter-added": "에 반대되는 근거가 추가됐습니다.",
+    "counter-removed": "에 반대되던 근거가 줄었습니다.",
+    "mixed-evidence": "의 지지·반대 근거가 함께 바뀌었습니다.",
+    "invalidated": "을 뒷받침하던 조건이 더 이상 충족되지 않습니다.",
+    "expired": "에 쓰인 근거의 확인 기한이 지났습니다.",
 }
 
 
@@ -50,18 +66,45 @@ def _performance(rule, current):
     return row
 
 
-def _role(rule_id, brief, changes):
-    if not changes or all(row["state"] in {"처음 확인", "조건 충족", "지지 근거 추가"} for row in changes):
+def _role(rule_id, brief, changes, quantity):
+    if not changes or all(row["state"] in CONFIRMATIONS for row in changes):
         if any(row.get("ruleId") == rule_id and row.get("decisionEffect") == "defer" for row in brief.get("checks") or []):
             return "매수 대기 조건" if rule_id == BUY_WAIT_RULE else "추가 확인 조건"
-        names = [ACTION_LABELS[row["action"]] for key in ("candidates", "unavailableCandidates")
+        actions = [row["action"] for key in ("candidates", "unavailableCandidates")
                  for row in brief.get(key) or [] if row.get("ruleId") == rule_id
                  and row.get("decisionEffect") == "support"
                  and row.get("action") in ACTION_LABELS
                  and row.get("exclusionReasons") in (None, [], ["outside-allowed-actions"])]
-        if names:
-            return "·".join(dict.fromkeys(names)) + " 검토 근거"
-    return next((row["role"] for row in changes if row["role"]), "")
+        if quantity == 0 and rule_id == RECLAIM_RULE and actions == ["HOLD"]:
+            return "회복 흐름을 보는 근거"
+        actions = [a for a in actions if a != "HOLD" or quantity != 0]
+        if actions:
+            return "·".join(ACTION_LABELS[a] for a in dict.fromkeys(actions)) + " 검토 근거"
+    return next((row["role"] for row in changes if row["role"]
+                 and (quantity != 0 or ACTION_LABELS["HOLD"] not in row["role"])), "")
+
+
+def _alert_reason(events):
+    topics = {hypothesis_words(event.get("hypothesis") or {})[0] for event in events}
+    kinds = {event.get("changeKind") for event in events}
+    if len(topics) == len(kinds) == 1 and (kind := next(iter(kinds))) in EVENT_REASONS:
+        topic = "‘" + next(iter(topics)) + "’"
+        if kind == "reactivated" and all(e.get("previousState") == "invalidated" for e in events):
+            reason = "앞서 해제됐던 " + topic + "의 조건이 다시 확인됐습니다."
+        else:
+            reason = topic + ("의 " if kind in {"observed", "reactivated"} else "") + EVENT_REASONS[kind]
+    else:
+        reason = "규칙의 근거가 바뀌어 관련 가설을 다시 살펴봅니다."
+    if all((event.get("decisionImpact") or {}).get("status") == "unchanged" for event in events):
+        reason += " 대응 후보와 제한은 이전 알림과 같습니다."
+    return reason
+
+
+def _story_next(groups, recovery_with_wait):
+    if recovery_with_wait:
+        return ["새 시세로 대기 범위를 다시 계산하고, 범위를 벗어나는지와 저점 이후 회복세가 이어지는지를 함께 봅니다."]
+    checks = list(dict.fromkeys(g["checks"][0] for g in groups if g["checks"]))
+    return checks[:2] or ["새 자료에서 이번 판단에 쓰인 조건을 다시 확인합니다."]
 
 
 def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
@@ -115,40 +158,56 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
             values = [removal_measurement_text(row, currency) for row in removed]
         checks = [removal_next_check(removed, currency)] if removed else measurement_next_rows(selections, currency, facts)
         state = " · ".join(dict.fromkeys(row["state"] for row in change)) if change else "현재도 적용 중"
-        compact_check = checks[0] if checks else "새 자료에서 이 규칙의 조건을 다시 확인합니다."
         bands = measured_bands(selections)
-        if (len(bands) == 1 and len(selections) == 2 and bands[0]["field"] in AVERAGE_DAYS
-                and bands[0]["low"] <= bands[0]["actual"] <= bands[0]["high"]):
-            compact_check = "새 평균으로 범위를 계산해 주가가 범위 밖으로 움직이는지 봅니다."
+        role = _role(rid, brief, change, numeric(facts.get("quantity"))) if usable else ""
+        band = bands[0] if len(bands) == 1 and len(selections) == 2 else {}
+        buy_wait = (role == "매수 대기 조건" and band and band["field"] in AVERAGE_DAYS
+                    and band["low"] <= band["actual"] <= band["high"])
         groups.append({"ruleId": rid, "title": rule_display_name(rule, change[0]["label"] if change else "추가 확인 조건"),
-                       "state": state, "trigger": bool(change), "role": _role(rid, brief, change) if usable else "",
+                       "state": state, "trigger": bool(change), "role": role,
                        "meaning": RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),
-                       "values": values, "checks": checks or [compact_check], "compactCheck": compact_check,
+                       "values": values, "checks": checks, "buyWaitBand": bool(buy_wait),
+                       "containsQuote": bool(buy_wait and average_band_prices(band, currency, facts)),
                        "performance": _performance(rule, current)})
 
     original = {key: (title, rows) for key, title, rows in summary["sections"]}
-    sections = []
-    # Leave room for the reference price, detail link and any continuing restriction.
-    room = 760 - len(lead) - sum(len(row) for key in ("current-snapshot", "remaining-policy")
-                                 for row in original.get(key, ("", []))[1])
-    shown = 0
-    for group in groups:
+    reason = _alert_reason(events)
+    recovery_with_wait = any(g["buyWaitBand"] for g in groups) and any(
+        g["ruleId"] == RECOVERY_RULE and g["values"] and g["state"] in CONFIRMATIONS
+        and g["role"] == "신규 매수 검토 근거" for g in groups)
+    if recovery_with_wait and lead.startswith("신규 매수 보류 · "):
+        lead = lead.replace("신규 매수 보류 · ", "신규 매수 보류 · 저점 이후 회복 조건은 충족했습니다. ", 1)
+    next_rows = _story_next(groups, recovery_with_wait)
+    ordered = sorted(groups, key=lambda g: g["ruleId"] != RECOVERY_RULE) if recovery_with_wait else groups
+    sections = [("notification-purpose", "이번 알림이 온 이유", [reason])]
+    # Keep space for the conclusion, one shared recheck and any continuing restriction.
+    room = 740 - len(lead) - len(reason) - sum(map(len, next_rows)) - sum(
+        len(row) for key in ("current-snapshot", "remaining-policy") for row in original.get(key, ("", []))[1])
+    shown = []
+    for group in ordered:
         values = group["values"][:2] or ["이번 판정의 비교 수치가 확인되지 않았습니다."]
-        state = group["state"] + (" · " + group["role"] if group["role"] else "")
-        if group["meaning"] and (not group["role"] or group["ruleId"] in RULE_MEANINGS):
-            state += " — " + group["meaning"]
-        rows = [state, *values, "다음 확인 · " + group["compactCheck"]]
-        size = len(group["title"]) + sum(len(row) + 1 for row in rows)
-        if shown == 3 or size > room:
+        label = group["role"] if group["role"] and group["state"] in CONFIRMATIONS | {"현재도 적용 중"} else group["state"]
+        title = group["title"] if group["buyWaitBand"] else group["title"] + " · " + label
+        rows = values if group["values"] or not group["meaning"] else [group["meaning"], *values]
+        size = len(title) + sum(len(row) + 1 for row in rows)
+        if len(shown) == 3 or size > room:
             break
-        sections.append(("rule-check-" + str(shown + 1), group["title"], rows))
-        shown += 1
+        shown.append(group)
+        sections.append(("rule-check-" + str(len(shown)), title, rows))
         room -= size
     if not shown:
         return summary
-    if shown < len(groups):
-        sections.append(("rule-check-more", "상세에서 이어 보기", ["추가 규칙 " + str(len(groups) - shown) + "개"]))
-    for key in ("remaining-policy", "current-snapshot"):
-        if key in original:
-            sections.append((key, *original[key]))
-    return {**summary, "lead": lead, "sections": sections, "ruleChecks": groups}
+    if len(shown) < len(groups):
+        sections.append(("rule-check-more", "상세에서 이어 보기", ["추가 규칙 " + str(len(groups) - len(shown)) + "개"]))
+    if "remaining-policy" in original:
+        sections.append(("remaining-policy", *original["remaining-policy"]))
+    snapshot = original.get("current-snapshot")
+    if snapshot:
+        price = numeric(facts.get("currentPrice"))
+        quote = price_money(price, currency) if price is not None else ""
+        quote_repeated = any(g["containsQuote"] for g in shown) and snapshot[1] in ([quote], ["가격 " + quote])
+        if not quote_repeated:
+            sections.append(("current-snapshot", *snapshot))
+    sections.append(("next-check-contract", "다음 확인", next_rows))
+    return {**summary, "lead": lead, "sections": sections, "ruleChecks": groups,
+            "ruleDecisionStory": {"reason": reason, "nextChecks": next_rows}}

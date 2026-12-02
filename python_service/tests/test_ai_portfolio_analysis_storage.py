@@ -4,10 +4,11 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_ai_portfolio_analysis import source, response
 from digital_twin.modules.ai_orchestration.application.portfolio_analysis import PortfolioAnalysisWorker
+from digital_twin.modules.ai_orchestration.application.portfolio_reports import PortfolioReportService
 from digital_twin.modules.ai_orchestration.infrastructure.mysql_control import MySQLAIControlStore
 from digital_twin.modules.ai_orchestration.infrastructure.mysql_portfolio_analysis import MySQLPortfolioAnalysisStore
 from digital_twin.modules.ai_orchestration.domain.portfolio_analysis import task
@@ -87,6 +88,37 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
         self.assertIsNone(self.runs.get("other", runs[0]["analysisId"]))
         with self.control.connect() as db:
             self.assertEqual(1, db.execute("SELECT COUNT(*) n FROM ai_control_tasks WHERE capability='portfolio-report'").fetchone()["n"])
+
+    def test_daily_report_uses_korea_clock_and_requests_delivery_once(self):
+        clock = ["2026-11-10T00:04:59Z"]
+        sources = Mock()
+        sources.accounts.return_value = [{"accountId": "analysis-test"}]
+        sources.capture.return_value = source()
+        publisher = Mock()
+        service = PortfolioReportService(self.runs.reports, sources, publisher,
+                                         now=lambda: clock[0], analyses=self.runs)
+        self.assertIsNone(service.schedule_daily("analysis-test"))
+        sources.capture.assert_not_called()
+        clock[0] = "2026-11-10T00:05:00Z"
+        self.assertEqual({"status": "account-unavailable"}, service.schedule_daily("foreign"))
+        self.assertEqual({"status": "pending", "reportDayKst": "2026-11-10"},
+                         service.schedule_daily("analysis-test"))
+        self.assertIsNone(service.schedule_daily("analysis-test"))
+        sources.capture.assert_called_once_with("analysis-test", clock[0], full=True)
+        clock[0] = "2026-11-11T00:05:00Z"
+        self.assertEqual({"status": "waiting-for-active-analysis"}, service.schedule_daily("analysis-test"))
+
+        worker = self.worker(response)
+        worker.publisher = publisher
+        while job := self.control.claim():
+            result, children = worker(job)
+            self.assertTrue(self.control.complete(job, result, children))
+        report = self.runs.reports.by_request("analysis-test", "portfolio-daily-2026-11-10")
+        self.assertIn("qualityReview", report)
+        publisher.assert_called_once_with(report)
+        self.assertEqual({"status": "pending", "reportDayKst": "2026-11-11"},
+                         service.schedule_daily("analysis-test"))
+        self.assertIsNone(service.schedule_daily("analysis-test"))
 
     def test_expired_worker_cannot_checkpoint_and_terminal_failure_releases_request(self):
         run = self.create(); job = self.control.claim()

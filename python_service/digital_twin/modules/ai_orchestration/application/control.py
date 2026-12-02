@@ -22,13 +22,14 @@ from digital_twin.modules.ai_orchestration.domain.validation_diagnostic import t
 
 
 class AIControlService:
-    def __init__(self, store, subjects, evidence, planner, researcher, research_memory, settings=None, delivery_memory=None, reviewer=None, development_memory=None, brain_memory=None, brain_waker=None, read_planner=None, evidence_waker=None, read_round_budget=None, company_memory=None, research_plan_memory=None, research_gate=None, knowledge_context=None, knowledge_refresh=None, rulebox_feedback=None, market_brain_memory=None, source_refresher=None, delivery_context=None, portfolio_reports=None, failure_diagnostic=None):
+    def __init__(self, store, subjects, evidence, planner, researcher, research_memory, settings=None, delivery_memory=None, reviewer=None, development_memory=None, brain_memory=None, brain_waker=None, read_planner=None, evidence_waker=None, read_round_budget=None, company_memory=None, research_plan_memory=None, research_gate=None, knowledge_context=None, knowledge_refresh=None, rulebox_feedback=None, market_brain_memory=None, source_refresher=None, delivery_context=None, portfolio_reports=None, failure_diagnostic=None, daily_portfolio_report=None):
         self.store, self.subjects, self.evidence = store, subjects, evidence
         self.planner, self.researcher, self.research_memory = planner, researcher, research_memory
         self.settings = dict(settings or {})
         self.delivery_memory = delivery_memory or (lambda account, symbol: {})
         self.delivery_context = delivery_context
         self.portfolio_reports = portfolio_reports
+        self.daily_portfolio_report = daily_portfolio_report
         self.reviewer = reviewer
         self.development_memory = development_memory or (lambda account, symbol: [])
         self.brain_memory = brain_memory or (lambda account, symbol, world: [])
@@ -57,6 +58,14 @@ class AIControlService:
             preparation.append({"stage": "runtime-heartbeat", **diagnostic})
         if not enabled(self.settings):
             return {"status": "paused", **({"preparationFailures": preparation} if preparation else {})}
+        daily_report = None
+        if self.daily_portfolio_report:
+            try:
+                daily_report = self.daily_portfolio_report()
+            except Exception as error:
+                diagnostic = self.failure_diagnostic(error)
+                preparation.append({"stage": "daily-portfolio-report", "errorKind": type(error).__name__,
+                                    **diagnostic})
         subjects = list(self.subjects())
         for subject in subjects:
             self.store.seed(subject)
@@ -71,6 +80,8 @@ class AIControlService:
                 # work still has to pass all mandatory evidence/memory reads.
                 preparation.append({"stage": stage, **diagnostic})
         result = self.run_scheduled(subjects)
+        if daily_report:
+            result["dailyPortfolioReport"] = daily_report
         if preparation:
             result["preparationFailures"] = preparation
         return result

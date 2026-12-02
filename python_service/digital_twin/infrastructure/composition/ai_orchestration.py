@@ -244,10 +244,12 @@ def build_ai_control_service(settings=None, *, store=None):
     report_runs = MySQLPortfolioAnalysisStore(configured, initialize=True)
     store.portfolio_report_writer, store.portfolio_report_failure = report_runs.complete, report_runs.failed
     report_worker = PortfolioAnalysisWorker(report_runs, store, evidence, subjects, planner, reports.publisher, reports.accounts)
+    report_account = str(configured.get("aiPortfolioDailyReportAccountId") or "").strip()
     from digital_twin.infrastructure.mysql_operational_connection import mysql_failure_diagnostic
     return AIControlService(store, subjects, evidence, planner, researcher, research_memory, configured,
                             failure_diagnostic=mysql_failure_diagnostic,
                             portfolio_reports=report_worker,
+                            daily_portfolio_report=(lambda: reports.schedule_daily(report_account)) if report_account else None,
                             delivery_memory=publication.memory,
                             delivery_context=DeliveredInsightContextReader(publication.notifications).read,
                             reviewer=planner, development_memory=development.memory,

@@ -43,6 +43,19 @@ class MySQLPortfolioAnalysisStore(MySQLOperationalConnection):
             return unpack(connection.execute("SELECT state_gzip FROM ai_portfolio_analyses WHERE analysis_id=%s AND account_id=%s",
                                              (analysis_id, account)).fetchone())
 
+    def has_request(self, account, request_id):
+        with self.connect() as connection:
+            return bool(connection.execute(
+                "SELECT 1 FROM ai_portfolio_analyses WHERE account_id=%s AND request_id=%s",
+                (account, request_id),
+            ).fetchone())
+
+    def has_active(self, account):
+        with self.connect() as connection:
+            return bool(connection.execute(
+                "SELECT 1 FROM ai_portfolio_analyses WHERE active_account=%s", (account,),
+            ).fetchone())
+
     def existing(self, account, request_id=""):
         try:
             with self.connect() as connection:

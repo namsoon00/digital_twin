@@ -1812,6 +1812,7 @@ def runtime_settings(fast_operational_read: bool = False, *, require_store_read:
         "notificationAiComparisonRepairTimeoutSeconds": value("notificationAiComparisonRepairTimeoutSeconds", "NOTIFICATION_AI_COMPARISON_REPAIR_TIMEOUT_SECONDS", DEFAULT_STRATEGY_SETTINGS["notificationAiComparisonRepairTimeoutSeconds"]),
         "investmentNotificationRoute": "ai-control",
         "aiControlEnabled": value("aiControlEnabled", "AI_CONTROL_ENABLED", "true"),
+        "aiPortfolioDailyReportAccountId": value("aiPortfolioDailyReportAccountId", "AI_PORTFOLIO_DAILY_REPORT_ACCOUNT_ID"),
         "aiResearchKnowledgeEnabled": value("aiResearchKnowledgeEnabled", "AI_RESEARCH_KNOWLEDGE_ENABLED", "false"),
         "aiCompanyResearchEnabled": value("aiCompanyResearchEnabled", "AI_COMPANY_RESEARCH_ENABLED", "true"),
         "aiObservationPromptMaxBytes": value("aiObservationPromptMaxBytes", "AI_OBSERVATION_PROMPT_MAX_BYTES", "262144"),

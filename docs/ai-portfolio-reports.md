@@ -39,6 +39,14 @@ reviewed follow-up is present. Follow-up text still needs to be read to verify
 its specific threshold and timing. The owner report page shows the checks.
 There is no periodic audit, additional model call or audit notification.
 
+Set `AI_PORTFOLIO_DAILY_REPORT_ACCOUNT_ID` in `.env.local` to opt one account
+into scheduled full AI analysis. The central AI worker requests the current
+Korea-local day's report once it is 09:05 KST or later and sends the summary and
+full document through that account's customer route when ready. The account
+and local date identify the request across restarts and retries. An ongoing
+analysis defers the daily request, and missed earlier dates are skipped.
+Provider, evidence and budget waits can delay completion and delivery.
+
 The separate **고객 채널로 요약 받기** button requests customer delivery once per report.
 The report row lock and notification outbox insertion commit together. The
 `aiReport` type uses the selected account's notification bot and recipient, as

@@ -1,7 +1,11 @@
 """Explicit request/report lifecycle; browsing never creates work or delivery."""
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 
-from ..domain.portfolio_report import build_report, request_identity
+from ..domain.portfolio_report import build_report, instant, request_identity
+
+
+DAILY_TIME_KST = time(9, 5)
+SEOUL_TIME = timezone(timedelta(hours=9))
 
 
 class PortfolioReportService:
@@ -18,6 +22,27 @@ class PortfolioReportService:
             return self.analyses.status(old)
         source = self.sources.capture(account_id, self.now(), full=True)
         return self.analyses.status(self.analyses.create(account_id, request_id, source, send_when_ready))
+
+    def schedule_daily(self, account_id):
+        captured_at = self.now()
+        local = instant(captured_at).astimezone(SEOUL_TIME)
+        if local.time() < DAILY_TIME_KST:
+            return None
+        request_id = "portfolio-daily-" + local.date().isoformat()
+        if self.analyses.has_request(account_id, request_id):
+            return None
+        if self.analyses.has_active(account_id):
+            return {"status": "waiting-for-active-analysis"}
+        if account_id not in {account["accountId"] for account in self.accounts()}:
+            return {"status": "account-unavailable"}
+        try:
+            source = self.sources.capture(account_id, captured_at, full=True)
+        except ValueError:
+            return {"status": "source-not-ready"}
+        run = self.analyses.create(account_id, request_id, source, send_when_ready=True)
+        if run["requestId"] != request_id:
+            return {"status": "waiting-for-active-analysis"}
+        return {"status": run["status"], "reportDayKst": local.date().isoformat()}
 
     def analysis(self, account_id, analysis_id=""):
         self._account(account_id)

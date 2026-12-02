@@ -101,6 +101,22 @@ remain `authored-heuristic` and `replay-required` until a reproducible replay
 or prospective outcome sample supports promotion. A research citation never
 validates a project-specific threshold by itself.
 
+### Entry wait and research
+
+The price-band rule `graph.watchlist.pullback.entry.v1` records a frozen
+`ruleUse` contract. Its statistical model still checks the authored source
+observations. During live synthesis, a verified match stays a check for
+reconsidering entry. It does not add a directional hypothesis, a competing
+source of confirmation, an independent forecast notification, or an order.
+Other qualifying rules can still provide a price-recovery forecast. Their
+notification can display the live wait condition from the same snapshot.
+
+Waiting is evaluated as a research comparison between immediate entry after
+the same recovery signal and reconsidering entry after the wait range. The
+comparison requires point-in-time evidence, a common exit and execution
+costs. A directional hit rate of the recovery hypothesis cannot qualify the
+wait rule. Saved releases without the contract keep their original meaning.
+
 ## Hypothesis and Guardrail Flow
 
 1. A data event updates the affected immutable market ABox.

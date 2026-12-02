@@ -7,7 +7,7 @@ from digital_twin.modules.model_registry.domain.hypothesis_scoping import condit
 from digital_twin.modules.reasoning.contracts import rule_dependency_profile
 from digital_twin.modules.model_registry.domain.ontology_rulebox_contracts import WATCHLIST_ACTION_POLICY, WATCHLIST_ALLOWED_ACTIONS, WATCHLIST_BLOCKED_ACTIONS, WATCHLIST_TARGET_ROLE, GraphInferenceRule, GraphRuleCondition, GraphRuleDerivation, HypothesisLifecyclePolicy
 from digital_twin.modules.model_registry.domain.ontology_rule_knowledge import resolved_rule_knowledge_basis
-from digital_twin.modules.model_registry.domain.rule_claim_contract import resolved_rule_claim_contract
+from digital_twin.modules.model_registry.domain.rule_claim_contract import ENTRY_WAIT_RULE_ID, ENTRY_WAIT_USE, resolved_rule_claim_contract
 from digital_twin.modules.model_registry.domain.ontology_rulebox_release_manifest import RULEBOX_DECISION_EFFECT_CONTRACT_RULE_VERSIONS
 
 
@@ -7903,6 +7903,8 @@ def _production_graph_inference_rules() -> tuple[GraphInferenceRule, ...]:
 
     from digital_twin.modules.model_registry.domain.rule_evidence_composition import composition_rules
     rules = production_model_signal_rulebox(governed_graph_inference_rules())
+    rules = [replace(rule, claim_contract=replace(rule.resolved_claim_contract, rule_use=ENTRY_WAIT_USE))
+             if rule.rule_id == ENTRY_WAIT_RULE_ID else rule for rule in rules]
     from digital_twin.modules.model_registry.domain.operational_strategies import operational_strategy_rules
     base = [*rules, *composition_rules(rules)]
     return tuple([*base, *operational_strategy_rules(base)])

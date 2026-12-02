@@ -140,6 +140,7 @@ _EXPORTS.update({
     'relation_rule_definitions_from_settings': ('digital_twin.modules.model_registry.domain.ontology_relation_settings', 'relation_rule_definitions_from_settings'),
     'relation_thresholds_from_settings': ('digital_twin.modules.model_registry.domain.ontology_relation_settings', 'relation_thresholds_from_settings'),
     'resolved_rule_claim_contract': ('digital_twin.modules.model_registry.domain.rule_claim_contract', 'resolved_rule_claim_contract'),
+    'is_entry_review_deferral_claim': ('digital_twin.modules.model_registry.domain.rule_claim_contract', 'is_entry_review_deferral_claim'),
     'resolved_rule_knowledge_basis': ('digital_twin.modules.model_registry.domain.ontology_rule_knowledge', 'resolved_rule_knowledge_basis'),
     'rule_assessment_scope': ('digital_twin.modules.model_registry.domain.ontology_rule_manifest', 'rule_assessment_scope'),
     'rule_claim_coverage': ('digital_twin.modules.model_registry.domain.rule_claim_contract', 'rule_claim_coverage'),

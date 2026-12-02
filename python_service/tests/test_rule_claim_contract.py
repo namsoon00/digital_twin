@@ -96,6 +96,35 @@ class RuleClaimContractTests(unittest.TestCase):
         self.assertFalse(claim.outcome_contract.criteria)
         self.assertEqual("active-guardrail", qualification["status"])
 
+    def test_entry_wait_remains_a_live_check_and_uses_its_own_research_comparison(self):
+        from digital_twin.modules.decisions.domain.investment_brain import InvestmentQuestion, build_competing_hypotheses
+        from digital_twin.modules.model_registry.domain.rule_notification_intent import rule_notification_intent
+
+        rule = next(row for row in default_graph_inference_rules()
+                    if row.rule_id == "graph.watchlist.pullback.entry.v1")
+        claim = GraphInferenceRule.from_dict(rule.to_dict()).resolved_claim_contract
+        self.assertTrue(claim.is_entry_review_deferral)
+        self.assertEqual("paired-entry-comparison", claim.rule_use["researchMethod"])
+        self.assertTrue(claim.rule_use["executionCostsRequired"])
+        self.assertEqual("entry-review-deferral", hypothesis_qualification(claim, {
+            "decisiveOutcomeCount": 40, "directionalHitRate": 1,
+        })["decisionAuthority"])
+        self.assertEqual({}, rule_notification_intent(claim.to_dict()))
+        self.assertTrue(rule_claim_contract_violations(
+            replace(claim, rule_use={**claim.rule_use, "executionCostsRequired": False})))
+        invalid_rule = replace(rule, derivations=[replace(rule.derivations[0], decision_effect="support")])
+        self.assertFalse(rule_claim_coverage([invalid_rule])["complete"])
+
+        question = InvestmentQuestion(question_id="test-question", text="진입 조건이 확인됐나요?", subject_symbol="NVDA")
+        row = {"ruleId": rule.rule_id, "claimContract": claim.to_dict(), "matched": True,
+               "nextChecks": ["진입 조건 다시 확인"], "knowledgeBasis": rule.resolved_knowledge_basis.to_dict()}
+        result, _ = build_competing_hypotheses({"symbol": "NVDA"}, {}, [], [], [row], {}, [], "generation-1", question)
+        self.assertFalse(result.hypotheses)
+        guardrail, = result.decision_guardrails
+        self.assertEqual("entry-review-deferral", guardrail.guardrail_type)
+        self.assertEqual(["진입 조건 다시 확인"], guardrail.required_checks)
+        self.assertFalse(guardrail.blocked_actions)
+
     def test_predictive_qualification_is_reproducible_from_outcomes(self):
         claim = next(
             rule.resolved_claim_contract for rule in default_graph_inference_rules()

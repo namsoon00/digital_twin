@@ -9,6 +9,7 @@ from collections import Counter
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from digital_twin.modules.model_registry.contracts import rule_domain_manifest
+from digital_twin.modules.model_registry.contracts import is_entry_review_deferral_claim
 from digital_twin.modules.reasoning.contracts import ontology_tbox
 from digital_twin.modules.model_registry.contracts import knowledge_basis_summary, resolved_rule_knowledge_basis, rule_knowledge_basis_from_rows
 from digital_twin.modules.model_registry.contracts import model_registry_payload
@@ -281,6 +282,10 @@ class OntologyCatalogQueryService:
             "researchScope": ("가설의 배경 연구 · 현재 임계값과 보유 기간은 별도 검증"
                               if research else "연결된 연구 문헌 없음" if predictive else ""),
         }
+        if is_entry_review_deferral_claim(raw.get("claim_contract") or raw.get("claimContract")):
+            if raw.get("enabled", True):
+                review["conditionUse"] = "신규 진입 대기 · 가격 조건 확인"
+            review["outcomeReview"] = "같은 회복 신호에서 즉시 진입과 대기 후 재검토를 비용 포함 비교"
         return {
             "id": rule_id,
             "type": "rule",

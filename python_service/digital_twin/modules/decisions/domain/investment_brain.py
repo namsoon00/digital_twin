@@ -13,7 +13,7 @@ from digital_twin.modules.model_registry.contracts import hypothesis_family_defi
 from digital_twin.modules.outcomes.contracts import HYPOTHESIS_OUTCOME_CONTRACT_VERSION, default_directional_criteria, merge_outcome_contracts, outcome_contract_fingerprint
 from digital_twin.modules.reasoning.contracts import DATA_STATES, REVIEW_LEVELS, VALIDATION_STATES
 from digital_twin.modules.model_registry.contracts import rule_knowledge_basis_from_rows
-from digital_twin.modules.model_registry.contracts import RuleClaimContract, hypothesis_qualification, resolved_rule_claim_contract, rule_claim_coverage
+from digital_twin.modules.model_registry.contracts import RuleClaimContract, hypothesis_qualification, is_entry_review_deferral_claim, resolved_rule_claim_contract, rule_claim_coverage
 from digital_twin.modules.reasoning.contracts import tbox_fingerprint
 from digital_twin.modules.reasoning.contracts import market_world
 from digital_twin.modules.read_models.contracts import reasoning_detail_snapshot
@@ -1757,6 +1757,11 @@ def trace_condition_ids(traces: Iterable[Dict[str, object]]) -> List[str]:
     return unique_texts(values, 16)
 
 
+def rule_claim_from_inference(rows):
+    return next((claim for row in rows
+                 if isinstance(claim := row.get("claimContract") or row.get("claim_contract"), dict)), {})
+
+
 def hypothesis_from_inference_rule(
     hypothesis_seed: str,
     symbol: str,
@@ -1774,7 +1779,8 @@ def hypothesis_from_inference_rule(
     if not rule_id or not (rows or traces or matches):
         return None
     knowledge_basis = rule_knowledge_basis_from_rows(rule_id, rows, traces, matches)
-    if not knowledge_basis.requires_hypothesis:
+    frozen_claim = rule_claim_from_inference([*rows, *traces, *matches])
+    if not knowledge_basis.requires_hypothesis or is_entry_review_deferral_claim(frozen_claim):
         return None
     stance = hypothesis_stance(rows, matches)
     evidence_rows = primary_inference_rows(rows)
@@ -1802,6 +1808,10 @@ def hypothesis_from_inference_rule(
             relations_for_rule(candidate_opposite_rows, candidate_rule_id),
             traces_for_rule(all_traces or [], candidate_rule_id),
         ).requires_hypothesis
+        and not is_entry_review_deferral_claim(rule_claim_from_inference([
+            *relations_for_rule(candidate_opposite_rows, candidate_rule_id),
+            *traces_for_rule(all_traces or [], candidate_rule_id),
+        ]))
     ]
     opposite_rule_id_set = set(opposite_rule_ids)
     opposite_rows = [
@@ -1820,16 +1830,11 @@ def hypothesis_from_inference_rule(
     template_id = "hypothesis-template:" + rule_id
     evidence_state = hypothesis_evidence_state(rows, traces, matches)
     family_definition = hypothesis_family_definition(knowledge_basis.thesis_family)
-    raw_claim = next((
-        item.get("claimContract") or item.get("claim_contract")
-        for item in [*rows, *traces, *matches]
-        if isinstance(item.get("claimContract") or item.get("claim_contract"), dict)
-    ), {})
     claim_contract = resolved_rule_claim_contract({
         "ruleId": rule_id,
         "label": label,
         "knowledgeBasis": knowledge_basis.to_dict(),
-        "claimContract": raw_claim,
+        "claimContract": frozen_claim,
     }, knowledge_basis)
     causal_signature, family_source = causal_signature_for_rule(
         rule_id,
@@ -2632,9 +2637,10 @@ def rule_guardrails_for_matches(
         rule_traces = traces_for_rule(trace_rows, rule_id)
         rule_matches = matches_for_rule(match_rows, rule_id)
         basis = rule_knowledge_basis_from_rows(rule_id, rule_relations, rule_traces, rule_matches)
-        if basis.requires_hypothesis:
-            continue
         rows = rule_relations + rule_traces + rule_matches
+        entry_deferral = is_entry_review_deferral_claim(rule_claim_from_inference(rows))
+        if basis.requires_hypothesis and not entry_deferral:
+            continue
         label = causal_label("", rule_relations, rule_traces, rule_matches)
         blocked_actions = unique_texts([
             action
@@ -2648,11 +2654,12 @@ def rule_guardrails_for_matches(
         ], 12)
         result.append(DecisionGuardrail(
             guardrail_id=stable_id("decision-guardrail", question.question_id, rule_id),
-            guardrail_type=basis.rule_kind,
+            guardrail_type="entry-review-deferral" if entry_deferral else basis.rule_kind,
             label=label or basis.thesis_family or rule_id,
-            reason=basis.plain_language_basis,
+            reason=("현재 가격이 진입 대기 조건에 해당합니다. 새 자료에서 진입 조건을 다시 봅니다."
+                    if entry_deferral else basis.plain_language_basis),
             required_checks=next_checks,
-            blocked_actions=blocked_actions,
+            blocked_actions=[] if entry_deferral else blocked_actions,
             source="typedb-rulebox-guardrail",
             source_rule_ids=[rule_id],
             knowledge_basis=basis.to_dict(),
@@ -2911,6 +2918,8 @@ def hypothesis_templates_from_rulebox_snapshot(
         ], 12)
         family_definition = hypothesis_family_definition(knowledge_basis.thesis_family)
         claim_contract = resolved_rule_claim_contract(rule, knowledge_basis)
+        if claim_contract.is_entry_review_deferral:
+            continue
         fingerprint = claim_validation_fingerprint(claim_contract.to_dict())
         horizons = claim_contract.outcome_contract.to_dict().get("outcomeHorizonMinutes") or []
         primary_horizon = min((int(value) for value in horizons if int(value) > 0), default=0)

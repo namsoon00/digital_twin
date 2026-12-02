@@ -63,7 +63,9 @@ def rule_notification_intent(claim):
         "ruleId", "claimContractId", "statement", "validationMode", "decisionAuthority",
     )):
         return {}
-    from .rule_claim_contract import CLAIM_VALIDATION_MODES, CLAIM_DECISION_AUTHORITIES
+    from .rule_claim_contract import CLAIM_VALIDATION_MODES, CLAIM_DECISION_AUTHORITIES, is_entry_review_deferral_claim
+    if is_entry_review_deferral_claim(claim):
+        return {}
     if (claim["validationMode"] != CLAIM_VALIDATION_MODES.get(claim["claimType"])
             or claim["decisionAuthority"] != CLAIM_DECISION_AUTHORITIES.get(claim["claimType"])):
         return {}

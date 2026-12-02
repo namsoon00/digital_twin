@@ -21,6 +21,22 @@ from digital_twin.modules.model_registry.domain.ontology_rule_knowledge import R
 
 RULE_CLAIM_CONTRACT_VERSION = "rule-claim-contract-v3"
 HYPOTHESIS_QUALIFICATION_POLICY_VERSION = "hypothesis-auto-qualification-v1"
+ENTRY_WAIT_RULE_ID = "graph.watchlist.pullback.entry.v1"
+ENTRY_WAIT_USE = {
+    "version": "rule-use-validation-v1",
+    "liveUse": "entry-review-deferral",
+    "researchMethod": "paired-entry-comparison",
+    "baseline": "immediate-entry-at-recovery-signal",
+    "comparison": "recheck-entry-after-wait-range",
+    "commonExitRequired": True,
+    "pointInTimeSourcesRequired": True,
+    "executionCostsRequired": True,
+}
+
+
+def is_entry_review_deferral_claim(claim):
+    return (isinstance(claim, Mapping) and claim.get("ruleId") == ENTRY_WAIT_RULE_ID
+            and claim.get("claimType") == "market-hypothesis" and claim.get("ruleUse") == ENTRY_WAIT_USE)
 
 CLAIM_TYPES = frozenset({
     "market-hypothesis",
@@ -172,10 +188,15 @@ class RuleClaimContract:
     notification_intent: Dict[str, object] | None = None
     strategy_contract: Dict[str, object] | None = None
     strategy_phase: str = ""
+    rule_use: Dict[str, object] | None = None
 
     @property
     def is_predictive(self) -> bool:
         return self.claim_type == "market-hypothesis"
+
+    @property
+    def is_entry_review_deferral(self) -> bool:
+        return self.is_predictive and self.rule_id == ENTRY_WAIT_RULE_ID and self.rule_use == ENTRY_WAIT_USE
 
     def to_dict(self) -> Dict[str, object]:
         return {
@@ -204,11 +225,15 @@ class RuleClaimContract:
             **({"notificationIntent": dict(self.notification_intent)} if self.notification_intent is not None else {}),
             **({"strategyContract": self.strategy_contract, "strategyPhase": self.strategy_phase}
                if self.strategy_contract is not None else {}),
+            **({"ruleUse": dict(self.rule_use)} if self.rule_use is not None else {}),
         }
 
     @staticmethod
     def from_dict(payload: Mapping[str, object] = None):
         item = dict(payload or {}) if isinstance(payload, Mapping) else {}
+        rule_use = item.get("ruleUse", item.get("rule_use"))
+        if rule_use is not None and not isinstance(rule_use, dict):
+            raise ValueError("ruleUse must be an object")
         from .rule_notification_intent import parse_notification_intent
         from .rule_strategy_contract import parse_strategy_contract
         return RuleClaimContract(
@@ -237,6 +262,7 @@ class RuleClaimContract:
             notification_intent=parse_notification_intent(item),
             strategy_contract=parse_strategy_contract(item.get("strategyContract", item.get("strategy_contract"))),
             strategy_phase=_text(item.get("strategyPhase") or item.get("strategy_phase")),
+            rule_use=dict(rule_use) if rule_use is not None else None,
         )
 
 
@@ -474,6 +500,8 @@ def _rule_semantic_fingerprint(rule: object) -> str:
 def rule_claim_contract_violations(contract: RuleClaimContract, rule_id: str = "") -> List[str]:
     prefix = (_text(rule_id) or contract.rule_id or "<unknown-rule>") + ": "
     issues: List[str] = []
+    if contract.rule_use is not None and not contract.is_entry_review_deferral:
+        issues.append(prefix + "invalid rule use and research comparison contract")
     if contract.strategy_phase and contract.strategy_contract is None:
         issues.append(prefix + "strategy phase requires a frozen strategy contract")
     if contract.strategy_contract is not None:
@@ -517,6 +545,12 @@ def rule_claim_coverage(rules: Iterable[object]) -> Dict[str, object]:
         claim_ids.append(contract.claim_contract_id)
         counts[contract.claim_type] = int(counts.get(contract.claim_type, 0)) + 1
         issues.extend(rule_claim_contract_violations(contract, rule_id))
+        if contract.is_entry_review_deferral:
+            derivations = rule.get("derivations") if isinstance(rule, Mapping) else getattr(rule, "derivations", ())
+            effects = {str(item.get("decision_effect") or item.get("decisionEffect") or "")
+                       if isinstance(item, Mapping) else item.decision_effect for item in derivations or ()}
+            if effects != {"defer"}:
+                issues.append(rule_id + ": entry review deferral cannot publish a positive or restrictive action")
         if contract.is_predictive and authored_outcome_contract_complete(contract.outcome_contract):
             predictive_with_outcomes += 1
     duplicates = sorted({claim_id for claim_id in claim_ids if claim_ids.count(claim_id) > 1})
@@ -543,6 +577,12 @@ def hypothesis_qualification(
 ) -> Dict[str, object]:
     """Derive qualification from durable outcomes without mutating RuleBox."""
 
+    if contract.is_entry_review_deferral:
+        return {
+            "status": "active-guardrail",
+            "decisionAuthority": "entry-review-deferral",
+            "reason": "진입 대기 조건은 현재 자료로 확인하고, 성과는 즉시 진입과 대기 후 재검토를 비교합니다.",
+        }
     if not contract.is_predictive:
         return {
             "status": "active-guardrail" if contract.decision_authority == "guardrail-only" else "active-reference",

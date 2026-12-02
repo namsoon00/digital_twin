@@ -1,5 +1,6 @@
 """Present frozen rule checks separately from that exact rule's past outcomes."""
 
+from digital_twin.modules.model_registry.contracts import is_entry_review_deferral_claim
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 
 from .alert_formatting import price_money
@@ -46,6 +47,8 @@ def exact_rule_qualification(rule, hypothesis):
 
 
 def _performance(rule, current):
+    if is_entry_review_deferral_claim(rule.get("claimContract")):
+        return "같은 회복 신호에서 즉시 진입과 대기 후 재검토를 비교합니다."
     results = [result for h in current.get("hypotheses") or []
                if (result := exact_rule_qualification(rule, h))]
     if not results or any(result != results[0] for result in results[1:]):

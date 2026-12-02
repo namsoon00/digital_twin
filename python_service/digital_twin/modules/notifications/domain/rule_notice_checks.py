@@ -120,7 +120,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         if (len(bands) == 1 and len(selections) == 2 and bands[0]["field"] in AVERAGE_DAYS
                 and bands[0]["low"] <= bands[0]["actual"] <= bands[0]["high"]):
             compact_check = "새 평균으로 범위를 계산해 주가가 범위 밖으로 움직이는지 봅니다."
-        groups.append({"ruleId": rid, "title": rule_display_name(rule, change[0]["label"] if change else "매수 대기 기준"),
+        groups.append({"ruleId": rid, "title": rule_display_name(rule, change[0]["label"] if change else "추가 확인 조건"),
                        "state": state, "trigger": bool(change), "role": _role(rid, brief, change) if usable else "",
                        "meaning": RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),
                        "values": values, "checks": checks or [compact_check], "compactCheck": compact_check,

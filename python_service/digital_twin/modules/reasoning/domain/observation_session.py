@@ -64,11 +64,12 @@ class ObservationEvidenceSession:
                 records.append(material_fact(fact))
         return sorted(content_hash(row) for row in records)
 
-    def business_baseline(self, question_documents=(), document_views=False, period_priority=False):
+    def business_baseline(self, question_documents=(), document_views=False, period_priority=False, *, prefer_latest_report=False):
         """Reserve report history and documentary context before discretionary reads."""
         if period_priority:
             from .observation_business_baseline import baseline
-            return baseline(self, list(self._facts.values()), question_documents, self._packet["capturedAt"])
+            return baseline(self, list(self._facts.values()), question_documents, self._packet["capturedAt"],
+                            prefer_latest_report=prefer_latest_report)
         rows = sorted(self._facts.values(), key=lambda row: (-source_clock(row), row["id"]))
         groups = [[self._facts[row["factId"]] for row in question_documents]] + [
             [row for row in rows if row.get("historicalReport") and row.get("frequency") == frequency]

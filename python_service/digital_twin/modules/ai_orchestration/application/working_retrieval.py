@@ -122,7 +122,8 @@ def retrieve_working_evidence(session, packet, history, research, decide, save_i
     sources = investment_meaning.document_sources(packet, research)
     documents = session.question_document_index(sources, document_views=True) if question_work or contract in {lane_retrieval, bounded_retrieval, purpose_retrieval, compact_retrieval, quality_retrieval, completion_retrieval, business_retrieval, company_retrieval, efficient_retrieval, question_gap_retrieval, external_influence_retrieval, price_investigation_retrieval, market_explanation_retrieval, opinion_retrieval, reliable_retrieval} else session.question_document_index(sources)
     if business_insight.enabled(packet):
-        baseline = session.business_baseline(documents, document_views=True, period_priority=True)
+        baseline = session.business_baseline(documents, document_views=True, period_priority=True,
+                                             prefer_latest_report=execution_lanes.market(packet))
     else:
         baseline = session.business_baseline(documents, document_views=True) if question_work or contract in {lane_retrieval, bounded_retrieval, purpose_retrieval, compact_retrieval, quality_retrieval, completion_retrieval, business_retrieval, company_retrieval, efficient_retrieval, question_gap_retrieval, external_influence_retrieval, price_investigation_retrieval, market_explanation_retrieval, opinion_retrieval, reliable_retrieval} else session.business_baseline(documents)
     packet = {**packet, "businessEvidence": baseline}

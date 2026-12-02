@@ -27,7 +27,7 @@ def ordered_reports(facts):
     return rows
 
 
-def baseline(session, facts, question_documents, captured_at):
+def baseline(session, facts, question_documents, captured_at, *, prefer_latest_report=False):
     cutoff = str(captured_at)[:10]
     reports = [row for row in ordered_reports(facts) if period(row) and period(row) <= cutoff
                and row.get("judgementEvidenceUsable") is not False
@@ -55,13 +55,18 @@ def baseline(session, facts, question_documents, captured_at):
     questions = [by_id[row["factId"]] for row in question_documents]
     others = sorted(facts, key=lambda row: (-source_clock(row), row["id"]))
     others = [row for row in others if row.get("documentVerified") or row.get("kind") == "company-relationship"][:4]
+    market_report = None
+    if prefer_latest_report:
+        # The most recent eligible period supplies the first market lookup.
+        market_report = next((row for row in pairs if set(METRICS).intersection(report_metrics(row))), None)
     selected, omitted, views, report_views, used = [], [], [], {}, 0
     seen = set()
-    for row in [*questions, *pairs, *others]:
+    for row in [*([market_report] if market_report else []), *questions, *pairs, *others]:
         if row["id"] in seen:
             continue
         seen.add(row["id"])
-        metrics = [key for key in METRICS if key in report_metrics(row)][:12]
+        available = set(report_metrics(row))
+        metrics = [key for key in METRICS if key in available][:12]
         if row.get("kind") == "company-financial-state" and metrics:
             view = report_view(row, metrics)
         elif row.get("historicalDocumentReference") or row.get("questionSourceReference"):

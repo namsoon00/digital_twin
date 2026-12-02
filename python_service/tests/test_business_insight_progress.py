@@ -115,6 +115,24 @@ def check_storage(test, save, company_cycle=False):
 
 
 class BusinessInsightProgressTests(unittest.TestCase):
+    def test_market_baseline_reserves_latest_report_when_history_fills_budget(self):
+        value = source_packet()
+        facts = deepcopy(value["facts"])
+        old = next(row for row in facts if row["id"] == "report-2025-12-31")
+        old["unprojectedAudit"] = "x" * 30_000
+        session = ObservationEvidenceSession(value, facts)
+        documents = [{"factId": old["id"]}]
+        original = session.business_baseline(documents, document_views=True, period_priority=True)
+        market = session.business_baseline(documents, document_views=True, period_priority=True,
+                                           prefer_latest_report=True)
+        newest = "report-2026-06-30"
+        self.assertIn(newest, original["omittedByBudget"])
+        self.assertEqual(newest, market["factIds"][0])
+        self.assertIn(old["id"], market["omittedByBudget"])
+        self.assertLessEqual(market["bytes"], 32_000)
+        metric_ids = market["reportViews"][newest]
+        self.assertTrue({"revenue", "operatingIncome", "operatingCashFlow", "changeInWorkingCapital"} <= set(metric_ids))
+
     def test_same_collection_clock_reserves_latest_and_comparison_quarters(self):
         value = source_packet(); session = ObservationEvidenceSession(value, value['facts'])
         old = session.business_baseline(document_views=True)

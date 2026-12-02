@@ -161,7 +161,7 @@ class NotificationMessageRoleTests(unittest.TestCase):
         packet["current"]["rules"] = [rules[0]]
         packet["customerEvents"][0]["changeKind"] = "support-removed"
         summary = compact_rulebox_summary(packet)
-        self.assertIn("체결 확대 조건 · 지지 근거 해제", str(summary["focusContract"]["changedRules"]))
+        self.assertIn("체결 확대 조건 · 지지 근거 제외", str(summary["focusContract"]["changedRules"]))
 
 
 if __name__ == "__main__":

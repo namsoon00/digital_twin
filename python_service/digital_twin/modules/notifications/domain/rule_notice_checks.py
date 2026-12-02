@@ -9,7 +9,7 @@ from .composed_rule_presentation import (
 )
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
-from .relation_notice_focus import SCOPE, changed_rule_rows, rule_display_name
+from .relation_notice_focus import SCOPE, changed_rule_rows, evidence_removal_reason, rule_display_name
 from .relation_observation_language import hypothesis_words
 from .rule_event_presentation import ACTION_LABELS, horizon_label
 from .rule_observation_digest import average_band_prices, compact_market_values, measured_bands, measurement_next_rows
@@ -24,6 +24,7 @@ RULE_MEANINGS = {
     RECOVERY_RULE: "저점에서 반등한 뒤 상승이 이어지는지 봅니다.",
 }
 CONFIRMATIONS = {"처음 확인", "조건 충족", "지지 근거 추가"}
+CONFIRMING_KINDS = {"observed", "reactivated", "support-added"}
 EVENT_REASONS = {
     "observed": "조건이 처음 확인됐습니다.",
     "reactivated": "조건이 다시 확인됐습니다.",
@@ -87,19 +88,23 @@ def _role(rule_id, brief, changes, quantity):
                  and (quantity != 0 or ACTION_LABELS["HOLD"] not in row["role"])), "")
 
 
-def _alert_reason(events):
+def _alert_reason(events, current, groups):
     topics = {hypothesis_words(event.get("hypothesis") or {})[0] for event in events}
     kinds = {event.get("changeKind") for event in events}
-    if len(topics) == len(kinds) == 1 and (kind := next(iter(kinds))) in EVENT_REASONS:
+    if removal := evidence_removal_reason(events, current):
+        reason = removal
+    elif len(groups) == 1 and groups[0]["trigger"] and groups[0]["buyWaitBand"] and kinds <= CONFIRMING_KINDS:
+        reason = "이번 시세가 정해 둔 관찰 가격 범위 안에 있습니다."
+    elif len(topics) == len(kinds) == 1 and (kind := next(iter(kinds))) in EVENT_REASONS:
         topic = "‘" + next(iter(topics)) + "’"
         if kind == "reactivated" and all(e.get("previousState") == "invalidated" for e in events):
-            reason = "앞서 해제됐던 " + topic + "의 조건이 다시 확인됐습니다."
+            reason = "이전에 확인되지 않았던 " + topic + " 조건이 이번 자료에서 다시 확인됐습니다."
         else:
             reason = topic + ("의 " if kind in {"observed", "reactivated"} else "") + EVENT_REASONS[kind]
     else:
         reason = "규칙의 근거가 바뀌어 관련 가설을 다시 살펴봅니다."
     if all((event.get("decisionImpact") or {}).get("status") == "unchanged" for event in events):
-        reason += " 대응 후보와 제한은 이전 알림과 같습니다."
+        reason += " 새로 정한 매매 대응은 없습니다."
     return reason
 
 
@@ -174,7 +179,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                        "performance": _performance(rule, current)})
 
     original = {key: (title, rows) for key, title, rows in summary["sections"]}
-    reason = _alert_reason(events)
+    reason = _alert_reason(events, current, groups)
     recovery_with_wait = any(g["buyWaitBand"] for g in groups) and any(
         g["ruleId"] == RECOVERY_RULE and g["values"] and g["state"] in CONFIRMATIONS
         and g["role"] == "신규 매수 검토 근거" for g in groups)

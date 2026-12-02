@@ -27,6 +27,41 @@ def event(kind='support-added'):
 
 
 class RuleNoticeDeliveryValueTests(TestCase):
+    def test_internal_reactivation_of_the_same_delivered_claim_stays_in_history(self):
+        packet = rule_delivery_comparison(readable_fixture(), {})['relationChangeEvidence']
+        current = packet['current']
+        saved = {**packet['customerEvents'][0], 'changeKind': 'support-added', 'active': True}
+        repeat = {**saved, 'changeKind': 'reactivated', 'previousState': 'invalidated',
+                  'evidenceChanges': [], 'decisionImpact': {'status': 'unchanged'}}
+        for rule in current['rules']:
+            if rule['id'] in saved['sourceRuleIds']:
+                rule.update(matched=True, evidenceUsableForJudgement=True,
+                            claimContract={'ruleFingerprint': 'frozen:' + rule['id']})
+        prior = deepcopy(current)
+        prior.update(receiptJobId='original', deliveredAt='2026-11-22T04:00:00Z', customerEvents=[saved])
+        result = delivery_value(repeat, current, prior)
+        self.assertFalse(result['allowed'])
+        self.assertEqual('same-reported-rule-after-reactivation', result['reasonCode'])
+
+        # A user who was told the signal stopped needs to receive its return.
+        for before in ({}, {**prior, 'worldId': 'other'}, {**prior, 'deliveredAt': ''},
+                       {**prior, 'customerEvents': [{**saved, 'changeKind': 'invalidated', 'active': False}]}):
+            self.assertTrue(delivery_value(repeat, current, before)['allowed'])
+        self.assertTrue(delivery_value({**repeat, 'decisionImpact': {'status': 'changed'}}, current, prior)['allowed'])
+        self.assertTrue(delivery_value({**repeat, 'evidenceChanges': [{'kind': 'support-added'}]}, current, prior)['allowed'])
+        next(r for r in prior['rules'] if r['id'] in saved['sourceRuleIds'])['claimContract']['ruleFingerprint'] = 'different-release'
+        self.assertTrue(delivery_value(repeat, current, prior)['allowed'])
+
+    def test_removed_signal_is_not_described_as_a_market_reversal(self):
+        from digital_twin.modules.notifications.domain.relation_notice_focus import evidence_removal_reason
+        event = {'changeKind': 'counter-removed', 'evidenceChanges': [{'kind': 'counter-removed', 'evidence': [
+            {'change': 'removed', 'evidence': {'ruleId': 'graph.flow.price_up_smart_money_outflow.divergence.v1.current-flow.v3'}}]}]}
+        reason = evidence_removal_reason([event], {'proofIdentityVerified': True})
+        self.assertIn('외국인·기관 순매도 추정 신호가 이번 판단의 반대 근거에서 빠졌습니다', reason)
+        self.assertIn('순매수 전환이나 수급 개선을 확인한 것은 아닙니다', reason)
+        self.assertFalse(evidence_removal_reason([{**event, 'symbol': 'OTHER'}],
+                         {'proofIdentityVerified': True, 'symbol': 'TEST'}))
+
     def test_internal_expiry_of_a_still_reported_rule_does_not_create_a_new_alert(self):
         context = readable_fixture()
         relation = context["ontologyRelationContext"]
@@ -206,7 +241,8 @@ class RuleNoticeDeliveryValueTests(TestCase):
         result = compact_rulebox_summary(packet)
         sections = {key: ' '.join(rows) for key, _, rows in result['sections']}
         self.assertIn('판단을 보류', result['lead'])
-        self.assertIn('반대하던 근거가 줄었습니다', sections['notification-purpose'])
+        self.assertIn('반대 근거 일부가 이번 비교에서 빠졌습니다', sections['notification-purpose'])
+        self.assertIn('시장 상황이 개선됐다는 뜻은 아닙니다', sections['notification-purpose'])
         self.assertIn('새로 정해진 매매 대응은 없습니다', sections['decision-basis'])
         for repeated in ('검증 중인 관찰', '추가매수를 중단', '추가매수 제한은 유지', '회복·상승 조건과 약화·하락'):
             self.assertNotIn(repeated, ' '.join(sections.values()))

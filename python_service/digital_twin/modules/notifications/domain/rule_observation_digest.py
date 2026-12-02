@@ -86,7 +86,7 @@ def current_policy_lead(current, plan):
             responses.append(response)
     lead = []
     if any(r.get("code") == "PAUSE_AVERAGING_DOWN" for r in responses):
-        lead.append("추가매수는 제한돼 있습니다.")
+        lead.append("계좌에 설정한 관리 기준상 추가매수는 검토하지 않습니다.")
     for response in responses:
         objective = response.get("objective") or {}
         actual, target = numeric(response.get("observedValue")), numeric(response.get("targetValue"))
@@ -94,7 +94,7 @@ def current_policy_lead(current, plan):
                 and objective.get("field") == "positionAccountWeight" and objective.get("operator") == "<="
                 and actual is not None and target is not None and actual > target):
             if not lead and any(row.get("action") == "ADD" for row in plan.get("activeRestrictions") or []):
-                lead.append("추가매수는 제한돼 있습니다.")
+                lead.append("계좌에 설정한 비중 기준상 추가매수는 검토하지 않습니다.")
             lead.append("이 종목의 계좌 비중은 " + decimal(actual) + "%입니다. 설정한 관리 목표는 "
                         + decimal(target) + "% 이하입니다.")
             break
@@ -129,6 +129,8 @@ def _value_row(selected, currency):
 
 
 def _measurement_name(row, field):
+    if field == "recentPriceChangePct" and _context(row):
+        return _context(row) + " 후반 주가"
     return " ".join(filter(None, (_context(row).removesuffix(" 구간"), number_name(field))))
 
 
@@ -378,7 +380,14 @@ def observation_digest(packet, judgment, currency, summary_version):
     bands = measured_bands(selections)
     band = bands[0] if len(bands) == 1 and len(selections) == 2 else None
     if band and band["low"] <= band["actual"] <= band["high"]:
-        change = "관찰 기준으로 정한 가격 범위에 들어왔습니다." if band["field"] in AVERAGE_DAYS else "관찰 기준으로 정한 범위에 들어왔습니다."
+        change = ("이번 시세가 관찰 기준으로 정한 가격 범위 안에 있습니다." if band["field"] in AVERAGE_DAYS
+                  else "이번 관측값이 정해 둔 범위 안에 있습니다.")
+    elif all(event.get("changeKind") == "reactivated" for event in events):
+        change = "관찰 조건이 다시 확인됐습니다: " + " · ".join(names[:2]) + "."
+    elif all(event.get("changeKind") in {"observed", "support-added"} for event in events):
+        change = "살펴볼 근거가 새로 확인됐습니다: " + " · ".join(names[:2]) + "."
+    if all((event.get("decisionImpact") or {}).get("status") == "unchanged" for event in events):
+        change += " 새로 정한 매매 대응은 없습니다."
     hypotheses = []
     for event in events:
         topic = hypothesis_words(event.get("hypothesis") or {})[0]
@@ -409,9 +418,8 @@ def observation_digest(packet, judgment, currency, summary_version):
         "lead": lead, "judgment": judgment, "decisionImpact": impact,
         "focusContract": {"version": FOCUS_VERSION, "comparisonBasis": "previous-successful-relation-receipt",
             "changedRules": changes, "marketSnapshotRole": "reference-only"},
-        "sections": [("notification-purpose", "알림 이유" if band else "달라진 규칙",
-                      changed_rule_text(changes) if not band and any(row["meaning"] for row in changes) else [change]),
-                     *(([("changed-rules", "달라진 규칙", changed_rule_text(changes))]) if band else []),
+        "sections": [("notification-purpose", "알림 이유", [change]),
+                     *(([("changed-rules", "달라진 규칙", changed_rule_text(changes))]) if changes else []),
                      ("decision-impact", "규칙에 사용된 수치", values),
                      ("decision-basis", "관련 가설", hypotheses),
                      ("current-snapshot", "참고 시세", [market]),

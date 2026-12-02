@@ -495,10 +495,11 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         for expected in ("IEF 대비 상대 강세", "종목 +0.5% · IEF -2.5%", "IEF보다 수익률이 3%p 높았습니다.",
                          "기준 +2%p 이상 · 충족", "IEF와의 등락률 차이 +2%p 이상", "$100"):
             self.assertIn(expected, text)
-        for unrelated in ("추가매수를 중단", "-40%", "금리 하락", "외부 충격이", "알림 이유", "이전 비교값 없음"):
+        for unrelated in ("추가매수를 중단", "-40%", "금리 하락", "외부 충격이", "이전 비교값 없음"):
             self.assertNotIn(unrelated, text)
         self.assertEqual(1, text.count("지지 근거 추가"))
         self.assertLess(text.index("지금은 흐름을 더 지켜볼 단계입니다"), text.index("달라진 규칙"))
+        self.assertLess(text.index("알림 이유"), text.index("달라진 규칙"))
         self.assertIn("\n\n<b>규칙에 사용된 수치</b>\n• ", text)
         self.assertIn("\n\n<b>관련 가능한 설명</b>\n• ", text)
         self.assertIn("\n\n<b>다음 확인</b>\n• 다음 시세에서도 ", text)
@@ -559,7 +560,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
                          "decisiveOutcomeCount": 8, "directionalHitRate": 0.5,
                          "policy": {"activeFloor": 12, "activeMinHitRate": 0.60}}
         current["hypotheses"] = [{"id": "hypothesis:relative", "qualification": qualification}]
-        expected = "신규 매수 보류 · 과거 적중률 50%가 기준 60%에 못 미쳤습니다."
+        expected = "신규 매수 보류 · 검증 사례가 아직 부족합니다. 과거 검증 결과도 필요한 적중 기준에 못 미쳤습니다."
         summary = compact_rulebox_summary(packet)
         self.assertEqual(expected, summary["lead"])
         document = normalized_customer_investment_document(CustomerInvestmentDocument(
@@ -568,8 +569,10 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         ))
         text = render_customer_investment_document(document)
         self.assertLess(text.index(expected), text.index("달라진 규칙"))
-        self.assertIn("과거 검증 · 신호 60분 뒤 결과 8건 중 4건 적중 · 최소 12건 필요", text)
-        self.assertEqual(1, text.count("적중률"))
+        self.assertNotIn("50%", text)
+        detail, = summary["qualificationDetails"]
+        for expected_detail in ("신호 60분 뒤 결과", "8건 · 방향 적중률 50%", "최소 12건", "적중률 기준 60%", "확률을 뜻하지 않습니다"):
+            self.assertIn(expected_detail, detail)
         self.assertEqual("passed", customer_investment_document_quality(document)["status"])
 
         # Events rendered through the full summary use the same lead.
@@ -580,10 +583,10 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         # A passing hit rate must never be quoted as the reason for waiting.
         qualification["directionalHitRate"] = 0.75
         sample_only = compact_rulebox_summary(packet)
-        self.assertEqual("신규 매수 보류 · 검증 결과가 8건으로 최소 12건에 못 미쳤습니다.", sample_only["lead"])
+        self.assertEqual("신규 매수 보류 · 검증 사례가 아직 부족합니다.", sample_only["lead"])
         qualification["directionalHitRate"] = 0.5
         qualification["policy"]["activeMinHitRate"] = 0.7
-        self.assertIn("기준 70%", compact_rulebox_summary(packet)["lead"])
+        self.assertIn("기준 70%", compact_rulebox_summary(packet)["qualificationDetails"][0])
 
         # An unrelated or inconsistent snapshot cannot supply a numeric reason.
         inconsistent = deepcopy(packet)
@@ -591,7 +594,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         wrong_scope = deepcopy(packet)
         wrong_scope["current"]["decisionBrief"]["worldId"] = "other"
         for example in (inconsistent, wrong_scope):
-            self.assertNotIn("적중률", compact_rulebox_summary(example)["lead"])
+            self.assertNotIn("적중 기준", compact_rulebox_summary(example)["lead"])
         brief["judgment"]["responsePlan"]["activeRestrictions"] = [{"action": "BUY", "ruleId": RELATIVE}]
         self.assertEqual("현재 신규 매수가 제한돼 있습니다.", compact_rulebox_summary(packet)["lead"])
 
@@ -624,11 +627,13 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
             group["sourceMeasurements"] = measurement_packet(rid, "NVDA", "model", "feature", AT, rows)
         summary = compact_rulebox_summary(packet)
         self.assertIn("매수 대기 범위($178.84~$183.36)", summary["lead"])
-        self.assertIn("과거 적중률 42.86%가 기준 60%", summary["lead"])
+        self.assertIn("검증 사례가 아직 부족합니다", summary["lead"])
+        self.assertIn("적중 기준에 못 미쳤습니다", summary["lead"])
         sections = {key: rows for key, _, rows in summary["sections"]}
-        self.assertEqual(1, sum("7건 중 3건 적중" in row for row in sections["decision-basis"]))
+        self.assertEqual(1, sum("7건 · 방향 적중률 42.86%" in row for row in summary["qualificationDetails"]))
+        self.assertNotIn("42.86%", str(sections))
         self.assertNotIn("보유 유지 근거는 성과 검증", " ".join(sections["decision-basis"]))
-        self.assertNotIn("다시 확인", " ".join(sections["notification-purpose"]))
+        self.assertIn("관찰 조건이 다시 확인", " ".join(sections["notification-purpose"]))
         self.assertIn("근거가 해제된 뒤", " ".join(sections["decision-basis"]))
         self.assertEqual(2, len(sections["next-check-contract"]))
         checks = " ".join(sections["next-check-contract"])
@@ -693,8 +698,8 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertEqual("passed", customer_investment_document_quality(document)["status"])
         self.assertNotIn("적중률", str(summary["sections"]))
         sections = {key: rows for key, _, rows in summary["sections"]}
-        self.assertIn("앞서 해제됐던 ‘가격 회복 가능성’", sections["notification-purpose"][0])
-        self.assertIn("대응 후보와 제한은 이전 알림과 같습니다", sections["notification-purpose"][0])
+        self.assertIn("‘가격 회복 가능성’ 조건이 이번 자료에서 다시 확인", sections["notification-purpose"][0])
+        self.assertIn("새로 정한 매매 대응은 없습니다", sections["notification-purpose"][0])
         self.assertIn("next-check-contract", sections)
         self.assertFalse(any("다음 확인" in row for key in ("rule-check-1", "rule-check-2") for row in sections[key]))
         incomplete = normalized_customer_investment_document(CustomerInvestmentDocument(
@@ -768,8 +773,9 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertEqual("지금은 신규 매수를 보류합니다.", wait_summary["lead"])
         sections = {key: rows for key, _, rows in wait_summary["sections"]}
         self.assertIn("대기 범위 약", sections["decision-impact"][1])
-        self.assertIn("적중률은 0%", " ".join(sections["decision-basis"]))
-        self.assertIn("최소 12건", " ".join(sections["decision-basis"]))
+        self.assertIn("검증 사례가 아직 부족합니다", " ".join(sections["decision-basis"]))
+        self.assertIn("4건 · 방향 적중률 0%", wait_summary["qualificationDetails"][0])
+        self.assertIn("최소 12건", wait_summary["qualificationDetails"][0])
         self.assertIn("위쪽 경계(현재 $100.16)", sections["next-check-contract"][0])
         self.assertIn("아래쪽 경계(현재 $97.69)", sections["next-check-contract"][0])
         observed = deepcopy(waiting)
@@ -786,7 +792,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         observed["current"]["decisionBrief"]["worldId"] = "unrelated"
         self.assertNotIn("현재 판단에 함께 쓰인 다른 규칙", str(compact_rulebox_summary(observed)["sections"]))
         saved["decisionBrief"]["worldId"] = "unrelated"
-        self.assertNotIn("적중률은 0%", str(compact_rulebox_summary(waiting)["sections"]))
+        self.assertFalse(compact_rulebox_summary(waiting)["qualificationDetails"])
 
         event.update(changeKind="support-removed", evidenceChanges=[
             {"kind": "support-removed", "evidence": [{"evidence": {"ruleId": RELATIVE}}]}])
@@ -908,7 +914,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         original = deepcopy(packet)
         summary = compact_rulebox_summary(packet)
         sections = {key: rows for key, _, rows in summary["sections"]}
-        self.assertIn("추가매수는 제한돼 있습니다.", summary["lead"])
+        self.assertIn("계좌에 설정한 비중 기준상 추가매수는 검토하지 않습니다.", summary["lead"])
         self.assertIn("계좌 비중은 100%입니다. 설정한 관리 목표는 45% 이하입니다.", summary["lead"])
         self.assertEqual(["매도 시점과 수량은 아직 정해지지 않았습니다."], sections["decision-basis"])
         lines = [line for line in sections["decision-impact"] if "%p 높았습니다" in line]

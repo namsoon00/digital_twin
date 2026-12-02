@@ -16,7 +16,7 @@ from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_
 from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation, related_decision_measurements
 from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 from digital_twin.modules.notifications.domain.relation_notice_focus import (
-    focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
+    evidence_removal_reason, focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
 )
 from digital_twin.modules.notifications.domain.rule_observation_digest import (
     BUY_VALIDATION_PENDING_LEAD, compact_market_values, correction_digest, current_policy_lead,
@@ -30,7 +30,7 @@ from digital_twin.modules.notifications.domain.composed_rule_presentation import
 )
 
 
-VERSION = "compact-rulebox-v19"
+VERSION = "compact-rulebox-v20"
 
 MARKET_CHANGES = {
     "observed": "주가 흐름을 살펴볼 조건이 처음 확인됐습니다.",
@@ -116,7 +116,7 @@ def _context_windows(events):
         if numeric(row.get("changePct")) is not None and numeric(row.get("thresholdPct")) is not None)
 
 
-def _market_purpose(events, failed, selections):
+def _market_purpose(events, failed, selections, current):
     if all(event.get("contextState") for event in events):
         windows = _context_windows(events)
         if windows:
@@ -134,6 +134,9 @@ def _market_purpose(events, failed, selections):
     if len(kinds) != 1:
         return "앞선 판단에 쓰인 여러 근거가 달라졌습니다."
     kind = next(iter(kinds))
+    removal = evidence_removal_reason(events, current)
+    if removal:
+        return removal
     if kind == "counter-added":
         labels = _unique(row["measurement"].get("conditionLabel") for row in selections)
         if len(labels) == 1 and len(labels[0]) <= 100:
@@ -382,8 +385,15 @@ def _decision_validation(lead, explanation):
         displayed = validation.get("hypothesisId")
         other_limits = [line for action, line in limits.items()
                         if not displayed or (action != "BUY" and shared.get(action) != displayed)]
-        return "신규 매수 보류 · " + " ".join(reasons), (validation.get("rows") or []) + other_limits
-    return lead, list(limits.values())
+        return "신규 매수 보류 · " + " ".join(reasons), other_limits
+    rows, described = [], set()
+    for action, line in limits.items():
+        hypothesis = (explanation.get("limitHypotheses") or {}).get(action)
+        if not hypothesis or hypothesis not in described:
+            rows.append(line)
+        if hypothesis:
+            described.add(hypothesis)
+    return lead, rows
 
 
 def _current_use_lead(lead, explanation):
@@ -412,7 +422,8 @@ def _observation_with_decision_context(observation, packet, brief, judgment, exp
         elif key == "decision-basis":
             rows = rows + limits
         sections.append((key, title, rows))
-    return {**observation, "lead": lead, "sections": sections}
+    return {**observation, "lead": lead, "sections": sections,
+            "qualificationDetails": explanation.get("qualificationDetails") or []}
 
 
 def compact_rulebox_summary(packet):
@@ -494,7 +505,7 @@ def compact_rulebox_summary(packet):
                '설정된 관리 목표가 바뀌었습니다. 시장이 새로 악화됐다는 뜻은 아닙니다.' if causes == {'policy-target-changed'} else
                '해제됐던 관리 조건이 다시 성립해 해당 대응을 재적용합니다.' if causes == {'policy-reapplied'} else
                '현재 자료에서 이 관리 대응의 적용을 처음 확인해 알려드립니다.' if causes == {'first-delivered-confirmation'} else
-               _market_purpose(events, failed, selections) if hypothesis_change else _purpose(events))
+               _market_purpose(events, failed, selections, current) if hypothesis_change else _purpose(events))
     together = ('해제된 관리 조건의 범위를 확인합니다. 매매 판단은 별도로 검토합니다.' if released_lead
                 else _comparison(judgment, current, events))
     remaining = _unique(r.get('label') for r in impact.get('remainingResponses') or [])
@@ -513,7 +524,9 @@ def compact_rulebox_summary(packet):
         elif changes or exclusions:
             together = " ".join(_unique([*changes, *exclusions]))
         elif policy_lead:
-            together = "매매 시점과 수량은 아직 정해지지 않았습니다."
+            together = ("계좌 관리 기준은 이전과 같습니다. 새로 정한 매매 대응은 없습니다."
+                        if all((e.get("decisionImpact") or {}).get("status") == "unchanged" for e in events)
+                        else "매매 시점과 수량은 아직 정해지지 않았습니다.")
         elif all((e.get("decisionImpact") or {}).get("status") == "unchanged" for e in events):
             together = "이번 변화로 새로 정해진 매매 대응은 없습니다."
         else:
@@ -570,6 +583,7 @@ def compact_rulebox_summary(packet):
         if not decision_rows:
             decision_rows = [together]
     summary = focus_relation_notice(bind_policy_notice({"version": VERSION, "lead": lead, "judgment": judgment, "decisionImpact": impact,
+        "qualificationDetails": explanation.get("qualificationDetails") or [],
         "sections": [("notification-purpose", "알림 이유", [purpose]),
                      ("decision-impact", "현재가와 대기 범위" if show_wait else "핵심 수치", measurement_rows),
                      ("decision-basis", "매수세와 검증 결과" if show_wait and limits else "함께 보면", decision_rows),

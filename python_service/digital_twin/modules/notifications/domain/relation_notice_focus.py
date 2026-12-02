@@ -4,13 +4,14 @@ from copy import deepcopy
 
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 
+from .observation_market_snapshot import numeric, snapshot_facts
 from .relation_observation_language import hypothesis_words
 from .rule_event_presentation import ACTION_LABELS
 
 
 VERSION = "relation-notice-focus-v2"
-CHANGES = {"support-added": "지지 근거 추가", "support-removed": "지지 근거 해제",
-           "counter-added": "반대 근거 추가", "counter-removed": "반대 근거 해제",
+CHANGES = {"support-added": "지지 근거 추가", "support-removed": "지지 근거 제외",
+           "counter-added": "반대 근거 추가", "counter-removed": "반대 근거 제외",
            "mixed-evidence": "근거 구성 변경", "observed": "처음 확인", "reactivated": "조건 충족",
            "invalidated": "조건 미충족 확인", "expired": "근거 만료"}
 SCOPE = ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")
@@ -25,9 +26,33 @@ RULE_WORDS = {
 }
 RULE_NAMES = {
     "graph.price.reclaim.thesis_support.v1": "이동평균 위 주가 확인",
-    "graph.watchlist.pullback.entry.v1": "평균 가격 근처에서 매수 대기",
+    "graph.watchlist.pullback.entry.v1": "이동평균 주변 가격 범위 확인",
     "graph.watchlist.temporal.recovery_entry.v1": "저점 이후 주가 회복",
 }
+REMOVED_SIGNALS = {
+    "graph.flow.price_up_smart_money_outflow.divergence.v1.current-flow.v3":
+        ("주가 상승 중 외국인·기관 순매도 추정 신호", "순매수 전환이나 수급 개선을 확인한 것은 아닙니다."),
+    "graph.crypto.exposure.volatility_risk.v1":
+        ("가상자산과의 연동 위험 신호", "가상자산 위험이 해소됐다는 뜻은 아닙니다."),
+}
+
+
+def evidence_removal_reason(events, current):
+    kinds = {e.get("changeKind") for e in events}
+    if (kinds not in ({"counter-removed"}, {"support-removed"}) or current.get("proofIdentityVerified") is not True
+            or any(key in e and e[key] != current.get(key) for e in events for key in SCOPE)):
+        return ""
+    kind = next(iter(kinds))
+    ids = {item["ruleId"] for event in events for change in event.get("evidenceChanges") or []
+           if change.get("kind") == kind for row in change.get("evidence") or []
+           if row.get("change") == "removed" and (item := row.get("evidence") or {}).get("ruleId")}
+    role = "반대" if kind == "counter-removed" else "지지"
+    signal, caveat = REMOVED_SIGNALS.get(next(iter(ids)) if len(ids) == 1 else "", ("", ""))
+    if signal:
+        return "기존 " + signal + "가 이번 판단의 " + role + " 근거에서 빠졌습니다. " + caveat
+    if kind == "counter-removed":
+        return "이전 판단의 반대 근거 일부가 이번 비교에서 빠졌습니다. 시장 상황이 개선됐다는 뜻은 아닙니다."
+    return "이전 판단을 뒷받침하던 근거 일부가 이번 비교에서 빠졌습니다. 시장 상황이 악화됐다는 뜻은 아닙니다."
 
 
 def rule_display_name(rule, fallback="연결된 조건"):
@@ -153,9 +178,13 @@ def changed_rule_rows(packet):
 
 def measurement_roles(packet):
     roles = {}
+    watch_only = numeric(snapshot_facts(packet.get("current") or {}).get("quantity")) == 0
     for row in changed_rule_rows(packet):
-        if row["role"]:
-            roles.setdefault(row["ruleId"], set()).add(row["role"])
+        label = row["role"]
+        if watch_only and label.startswith(ACTION_LABELS["HOLD"]):
+            label = "가격 흐름 참고"
+        if label:
+            roles.setdefault(row["ruleId"], set()).add(label)
     return {rid: next(iter(values)) if len(values) == 1 else "서로 다른 판단에 쓰인 근거"
             for rid, values in roles.items()}
 

@@ -86,6 +86,33 @@ def already_reported_after_expiry(event, current, previous):
     return False
 
 
+def already_reported_reactivation(event, current, previous):
+    """A recheck after an internal invalidation need not notify twice."""
+    ids = set(event.get("sourceRuleIds") or [])
+    intent = event.get("intent") or {}
+    key = event.get("intentKey")
+    impact = event.get("decisionImpact") or {}
+    if (event.get("changeKind") != "reactivated" or event.get("previousState") != "invalidated"
+            or event.get("evidenceChanges") or impact.get("status") != "unchanged"
+            or not key or not ids or not intent.get("claimFingerprint")
+            or not previous.get("proofIdentityVerified") or not delivered_baseline(current, previous)):
+        return False
+    # The actual last delivery must have reported those conditions, not a
+    # correction, a different claim, or a source interruption.
+    if not any(row.get("intentKey") == key and row.get("purpose") == "hypothesis-evidence"
+            and row.get("active") is True and row.get("changeKind") in {"observed", "reactivated", "support-added"}
+            and row.get("intent") == intent and set(row.get("sourceRuleIds") or []) == ids
+            for row in previous.get("customerEvents") or []):
+        return False
+    def proven_claims(snapshot):
+        return {rule["id"]: rule["claimContract"] for rule in snapshot.get("rules") or []
+                if rule.get("id") in ids and rule.get("matched") is True and not rule.get("referenceOnly")
+                and rule.get("evidenceUsableForJudgement") is True and rule_notice_execution_proven(rule)
+                and (rule.get("claimContract") or {}).get("ruleFingerprint")}
+    before = proven_claims(previous)
+    return before.keys() == ids and before == proven_claims(current)
+
+
 def delivery_value(event, current, previous):
     if event.get("purpose") != "hypothesis-evidence" or event.get("outcome") or event.get("strategyPhases"):
         return {"version": VERSION, "allowed": True, "reasonCode": "separate-notice-contract"}
@@ -97,7 +124,8 @@ def delivery_value(event, current, previous):
     removed = eligible_actions(previous, event) - after if received else set()
     changed = bool(added or removed)
     repeated = already_reported_after_expiry(event, current, previous)
-    observation = not repeated and verified_observation(event, current)
+    reactivation = already_reported_reactivation(event, current, previous)
+    observation = not (repeated or reactivation) and verified_observation(event, current)
     allowed = changed or (received and correction) or observation
     return {"version": VERSION, "allowed": allowed,
             "previousEligibleActions": sorted(before), "currentEligibleActions": sorted(after),
@@ -107,11 +135,13 @@ def delivery_value(event, current, previous):
             "reasonCode": "eligible-response-changed" if changed else "delivered-premise-correction" if allowed
                           and received and correction else "verified-observation-change" if observation
                           else "same-reported-rule-after-expiry" if repeated
+                          else "same-reported-rule-after-reactivation" if reactivation
                           else "hypothesis_evidence_history_only",
             "reason": "검증된 대응 후보가 달라졌습니다." if changed else
                       "앞서 전달한 설명의 반대 근거 또는 해제 조건을 확인했습니다." if received and correction else
                       "검증 중인 관찰: 규칙의 근거 조건이 새로 확인됐습니다. 매매 대응 자격을 부여하지 않습니다." if observation else
                       "직전 발송에서도 같은 규칙이 성립했습니다. 내부 만료 후 재확인은 상세 이력에 남깁니다." if repeated else
+                      "직전 알림과 확인된 조건·매매 판단이 같아 내부 재확인은 상세 이력에 남깁니다." if reactivation else
                       "가설 근거는 달라졌지만 새로 사용할 대응이나 앞선 판단의 철회가 없어 상세 이력에 남깁니다."}
 
 

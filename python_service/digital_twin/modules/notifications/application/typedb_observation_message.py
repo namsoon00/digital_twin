@@ -1027,6 +1027,11 @@ def typedb_observation_telegram_message(
                 *rows, CustomerInvestmentSection("rule-story-next", "종합 판단을 다시 볼 조건", tuple(story["nextChecks"])),
                 *(section for section in normalized.sections if section.key != "decision-qualification"),
             )))
+        elif compact.get("qualificationDetails"):
+            normalized = normalized_customer_investment_document(replace(normalized, sections=(
+                *normalized.sections,
+                CustomerInvestmentSection("decision-qualification", "과거 검증 결과", tuple(compact["qualificationDetails"])),
+            )))
         context["customerInvestmentDetailDocument"] = normalized.to_dict()
         context["customerInvestmentDetailText"] = render_customer_investment_document(normalized)
         context["customerInvestmentDetailDocumentQuality"] = customer_investment_document_quality(normalized)

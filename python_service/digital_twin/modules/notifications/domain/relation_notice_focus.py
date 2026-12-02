@@ -11,7 +11,7 @@ from .rule_event_presentation import ACTION_LABELS
 VERSION = "relation-notice-focus-v2"
 CHANGES = {"support-added": "지지 근거 추가", "support-removed": "지지 근거 해제",
            "counter-added": "반대 근거 추가", "counter-removed": "반대 근거 해제",
-           "mixed-evidence": "근거 구성 변경", "observed": "처음 확인", "reactivated": "다시 확인",
+           "mixed-evidence": "근거 구성 변경", "observed": "처음 확인", "reactivated": "조건 충족",
            "invalidated": "조건 미충족 확인", "expired": "근거 만료"}
 SCOPE = ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")
 RULE_WORDS = {

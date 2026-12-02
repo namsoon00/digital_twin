@@ -7,7 +7,9 @@ from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
 from .rule_event_presentation import ACTION_LABELS, horizon_label, scoped_response_plan
 from .relation_notice_focus import RULE_WORDS, notice_rule_ids
-from .rule_observation_digest import band_rows, compact_market_values, measured_bands
+from .rule_observation_digest import (
+    average_band_prices, band_rows, compact_market_values, measured_bands, measurement_next_rows,
+)
 
 
 SCOPE = ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")
@@ -27,8 +29,7 @@ def _verified_qualifications(entry, current):
             yield hypothesis["id"], qualification, int(count), rate
 
 
-def _results(entry, current):
-    measured = next(_verified_qualifications(entry, current), None)
+def _results(measured):
     if not measured:
         return ""
     _, qualification, count, rate = measured
@@ -43,9 +44,7 @@ def _results(entry, current):
 def _buy_validation(current, brief, judgment, rules):
     """Use one exact pending BUY hypothesis to explain the frozen decision."""
     blocked = set(brief.get("blockedActions") or []) | set(judgment.get("blockedActions") or [])
-    if ("BUY" in blocked or judgment.get("comparisonRequired") is True
-            or scoped_response_plan(judgment).get("comparisonRequired") is True
-            or any(row.get("decisionEffect") == "defer" for row in brief.get("checks") or [])):
+    if "BUY" in blocked:
         return {}
     candidates = [row for row in brief.get("candidates") or [] if row.get("action") == "BUY"]
     if not candidates or any(row.get("ruleId") not in rules or row.get("executionEligible") is not False
@@ -55,7 +54,7 @@ def _buy_validation(current, brief, judgment, rules):
     results = [item for row in candidates for item in _verified_qualifications(row, current)]
     if len({h.get("id") for h in hypotheses}) != 1 or len(results) != len(hypotheses):
         return {}
-    _, qualification, count, rate = results[0]
+    identity, qualification, count, rate = results[0]
     policy = qualification.get("policy") or {}
     floor = numeric(policy.get("activeFloor"))
     required = numeric(policy.get("activeMinHitRate"))
@@ -70,16 +69,19 @@ def _buy_validation(current, brief, judgment, rules):
     hits = round(count * rate)
     hit_text = decimal(hits, 0) + "건 적중" if count and abs(rate - hits / count) <= 0.0000005 else ""
     if rate_short:
-        lead = ("과거 적중률 " + decimal(rate * 100, 4) + "%가 기준 "
-                + decimal(required * 100, 4) + "%에 못 미쳤습니다.")
+        reason = ("과거 적중률 " + decimal(rate * 100) + "%가 기준 "
+                  + decimal(required * 100) + "%에 못 미쳤습니다.")
+        if decimal(rate * 100) == decimal(required * 100):
+            reason = ("과거 적중률 " + decimal(rate * 100, 4) + "%가 기준 "
+                      + decimal(required * 100, 4) + "%에 못 미쳤습니다.")
         row = prefix + (decimal(count, 0) + "건 중 " + hit_text if hit_text else decimal(count, 0) + "건")
         if sample_short:
             row += " · 최소 " + decimal(floor, 0) + "건 필요"
         details = [row]
     else:
-        lead = "검증 결과가 " + decimal(count, 0) + "건으로 최소 " + decimal(floor, 0) + "건에 못 미쳤습니다."
+        reason = "검증 결과가 " + decimal(count, 0) + "건으로 최소 " + decimal(floor, 0) + "건에 못 미쳤습니다."
         details = [prefix + hit_text] if hit_text else []
-    return {"lead": "신규 매수 보류 · " + lead, "rows": details}
+    return {"reason": reason, "rows": details, "hypothesisId": identity}
 
 
 def _decision_rules(current, brief, judgment):
@@ -150,26 +152,43 @@ def action_explanation(current, brief, judgment, selections, currency):
                and any(h.get("executionEligible") is False and h.get("qualification") in PENDING
                        for h in row.get("hypotheses") or [])]
     limit_rows = {}
+    limit_hypotheses = {}
     for row in entries:
         action = row["action"]
         if action in limit_rows or any(c.get("action") == action and c.get("executionEligible") is True
                                  for c in brief.get("candidates") or []):
             continue
-        limit_rows[action] = (ACTION_LABELS[action] + " 근거는 성과 검증 단계입니다. " + _results(row, current)).rstrip()
+        measured = list(_verified_qualifications(row, current))
+        if len(row.get("hypotheses") or []) == len(measured) == 1:
+            limit_hypotheses[action] = measured[0][0]
+        limit_rows[action] = (ACTION_LABELS[action] + " 근거는 성과 검증 단계입니다. "
+                              + _results(measured[0] if measured else None)).rstrip()
         if len(limit_rows) == 2:
             break
-    result = {"limits": limit_rows, "buyValidation": _buy_validation(current, brief, judgment, rules)}
+    result = {"limits": limit_rows, "limitHypotheses": limit_hypotheses,
+              "buyValidation": _buy_validation(current, brief, judgment, rules)}
 
     # A price band only explains the decision when the saved brief identifies
     # that exact rule as a current deferral and no explicit buy block supersedes it.
     facts = snapshot_facts(current)
     blocked = set(brief.get("blockedActions") or []) | set(judgment.get("blockedActions") or [])
-    if numeric(facts.get("quantity")) != 0 or "BUY" in blocked or brief.get("comparisonRequired") is True:
+    plan = scoped_response_plan(judgment)
+    if (numeric(facts.get("quantity")) != 0 or "BUY" in blocked
+            or any(row.get("action") == "BUY" for row in plan.get("activeRestrictions") or [])):
         return result
     defer_rules = {c.get("ruleId") for c in brief.get("checks") or [] if c.get("decisionEffect") == "defer"}
-    band = next((b for b in measured_bands(selections) if b["ruleId"] in defer_rules & rules.keys()
-                 and b["field"] in AVERAGE_DAYS and b["low"] <= b["actual"] <= b["high"]), None)
-    if not band or "BUY" in (brief.get("candidateActions") or []):
+    bands = [b for b in measured_bands(selections) if b["ruleId"] in defer_rules & rules.keys()
+             and b["field"] in AVERAGE_DAYS and b["low"] <= b["actual"] <= b["high"]]
+    if len(bands) != 1:
+        return result
+    band = bands[0]
+    days = str(AVERAGE_DAYS[band["field"]])
+    prices = average_band_prices(band, currency, facts)
+    if prices:
+        result["buyPriceWait"] = "현재가가 " + days + "일 평균 기준 매수 대기 범위(" + "~".join(prices) + ") 안에 있습니다."
+    else:
+        result["buyPriceWait"] = "현재가가 " + days + "일 평균 기준 매수 대기 범위 안에 있습니다."
+    if "BUY" in (brief.get("candidateActions") or []) or brief.get("comparisonRequired") is True:
         return result
     excluded = [r for r in brief.get("unavailableCandidates") or []
                 if r.get("action") == "BUY" and r.get("ruleId") in rules
@@ -185,10 +204,9 @@ def action_explanation(current, brief, judgment, selections, currency):
         if target is not None and operator in OPERATORS:
             joined.append(number_comparison(field, numeric(row["observedValue"]), currency,
                                             target=target, operator=operator))
-    next_check = ("위쪽 경계를 넘으면 이 가격 대기 조건을 다시 봅니다. "
-                  "아래쪽 경계를 밑돌면 평균 가격을 다시 회복하는지 확인합니다. "
-                  "신규 매수 검토에는 수급 등 진입 근거의 유지와 적용 중인 대기 조건 해제, 성과 검증 통과가 필요합니다."
-                  if excluded else "주가가 정해진 범위에 머무는지, 위쪽이나 아래쪽으로 벗어나는지 확인합니다.")
+    next_check = measurement_next_rows([selections[index] for index in band["indices"]], currency, facts)[0]
+    if excluded:
+        next_check += " 신규 매수 검토에는 진입 근거의 유지와 성과 검증 기준 충족도 필요합니다."
     return {**result, "lead": "지금은 신규 매수를 보류합니다.",
             "reason": "주가가 평균 가격 주변의 진입 대기 범위에 있습니다.",
             "range": band_rows(band, currency, facts, "대기 범위"),

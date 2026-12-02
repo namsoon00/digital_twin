@@ -19,7 +19,7 @@ from digital_twin.modules.notifications.domain.relation_notice_focus import (
 )
 from digital_twin.modules.notifications.domain.rule_observation_digest import (
     BUY_VALIDATION_PENDING_LEAD, compact_market_values, correction_digest, current_policy_lead,
-    measurement_predicate, observation_digest, observation_judgment,
+    measurement_next_rows, observation_digest, observation_judgment,
 )
 
 
@@ -375,8 +375,13 @@ def _next(judgment, events, currency):
 def _decision_validation(lead, explanation):
     limits = explanation.get("limits") or {}
     validation = explanation.get("buyValidation") or {}
-    if lead == BUY_VALIDATION_PENDING_LEAD and validation:
-        return validation["lead"], validation["rows"] + [line for action, line in limits.items() if action != "BUY"]
+    reasons = list(filter(None, [explanation.get("buyPriceWait"), validation.get("reason")]))
+    if lead == BUY_VALIDATION_PENDING_LEAD and reasons:
+        shared = explanation.get("limitHypotheses") or {}
+        displayed = validation.get("hypothesisId")
+        other_limits = [line for action, line in limits.items()
+                        if not displayed or (action != "BUY" and shared.get(action) != displayed)]
+        return "신규 매수 보류 · " + " ".join(reasons), (validation.get("rows") or []) + other_limits
     return lead, list(limits.values())
 
 
@@ -513,6 +518,7 @@ def compact_rulebox_summary(packet):
             together = together + " " + combined
     next_text = _next(judgment, events, currency) if hypothesis_change else (
         composition_next(judgment, events, currency) or _next(judgment, events, currency))
+    next_rows = []
     if context_only:
         windows = _context_windows(events)
         next_text = ("새 자료에서 " + "·".join(windows) + " 가격 변동률이 기준에 계속 해당하는지 확인합니다."
@@ -522,11 +528,7 @@ def compact_rulebox_summary(packet):
     elif failed:
         next_text = "다음 시세에서 " + "·".join(failed) + " 조건이 다시 성립하는지 확인합니다."
     elif selections and hypothesis_change:
-        predicates = _unique(measurement_predicate(s, currency) for s in selections
-                             if numeric(s["measurement"].get("expectedValue")) is not None
-                             and s["measurement"].get("operator") in OPERATORS)
-        if predicates:
-            next_text = "새 자료에서도 아래 기준을 충족하는지 확인합니다. " + " · ".join(predicates[:2]) + "."
+        next_rows = measurement_next_rows(selections, currency, facts)
     # Separate rows survive the shared customer-language normalizer, which
     # deliberately folds whitespace inside a single prose row.
     measurement_rows = [target_text] if target_text else []
@@ -543,6 +545,7 @@ def compact_rulebox_summary(packet):
     show_wait = focused_wait and not opposing
     if show_wait:
         lead, next_text = explanation["lead"], explanation["next"]
+        next_rows = []
         purpose = explanation["reason"]
         measurement_rows = explanation["range"]
         decision_rows = explanation["support"] + limits
@@ -553,4 +556,4 @@ def compact_rulebox_summary(packet):
                      ("decision-impact", "현재가와 대기 범위" if show_wait else "핵심 수치", measurement_rows),
                      ("decision-basis", "매수세와 검증 결과" if show_wait and limits else "함께 보면", decision_rows),
                      ("current-snapshot", "현재", [quote_only if evidence_only else market]),
-                     ("next-check-contract", "다음 확인", [next_text])]}, packet), packet)
+                     ("next-check-contract", "다음 확인", next_rows or [next_text])]}, packet), packet)

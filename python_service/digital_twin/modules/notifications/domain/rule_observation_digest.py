@@ -19,7 +19,7 @@ from .rule_event_presentation import ACTION_LABELS, event_impact, scoped_respons
 
 VERSION = "rule-observation-digest-v2"
 STATES = {"support-added": "지지 근거 추가", "counter-added": "반대 근거 추가",
-          "observed": "처음 확인", "reactivated": "다시 확인"}
+          "observed": "처음 확인", "reactivated": "조건 충족"}
 OBSERVATION_STATES = {"shadow", "observed", "limited-active", "active"}
 BUY_VALIDATION_PENDING_LEAD = "신규 매수 판단은 보류합니다. 근거를 더 확인할 단계입니다."
 
@@ -165,6 +165,15 @@ def measured_bands(selections):
     return bands
 
 
+def average_band_prices(band, currency, facts):
+    days = AVERAGE_DAYS.get(band["field"])
+    price, average = numeric(facts.get("currentPrice")), numeric(facts.get("ma" + str(days)))
+    if (days and price is not None and price > 0 and average is not None and average > 0
+            and decimal((price / average - 1) * 100) == decimal(band["actual"])):
+        return tuple(price_money(average * (1 + band[key] / 100), currency) for key in ("low", "high"))
+    return ()
+
+
 def band_rows(band, currency, facts, criterion="기준 범위"):
     field, low, high, actual = (band[k] for k in ("field", "low", "high", "actual"))
     position = "범위 안" if low <= actual <= high else "범위 아래" if actual < low else "범위 위"
@@ -178,12 +187,46 @@ def band_rows(band, currency, facts, criterion="기준 범위"):
     label = str(days) + "일 평균"
     seen = "현재가는 " + label + "보다 " + price_offset(actual) if actual else "현재가는 " + label + "과 같음"
     bounds = label + " 기준 " + price_offset(low) + "~" + price_offset(high)
-    if price and average and price > 0 and average > 0 and decimal((price / average - 1) * 100) == decimal(actual):
+    prices = average_band_prices(band, currency, facts)
+    if prices:
         seen = "현재가 " + price_money(price, currency) + " · " + label + " " + price_money(average, currency)
         seen += ("보다 " + price_offset(actual)) if actual else "과 같음"
-        bounds = ("약 " + price_money(average * (1 + low / 100), currency) + "~" + price_money(average * (1 + high / 100), currency)
-                  + " (" + bounds + ")")
+        bounds = "약 " + "~".join(prices) + " (" + bounds + ")"
     return [seen, criterion + " " + bounds + " · " + position]
+
+
+def measurement_next_rows(selections, currency, facts):
+    """Explain each frozen range once and keep independent predicates visible."""
+    by_index = {idx: band for band in measured_bands(selections) for idx in band["indices"]}
+    result = []
+    for index, selected in enumerate(selections):
+        band = by_index.get(index)
+        if band:
+            if index != band["indices"][0]:
+                continue
+            days = AVERAGE_DAYS.get(band["field"])
+            prices = average_band_prices(band, currency, facts)
+            if days and prices:
+                low, high = prices
+                result.append("새 시세로 " + str(days) + "일 평균 기준 범위를 계산해, 주가가 위쪽 경계(현재 "
+                              + high + ")를 넘거나 아래쪽 경계(현재 " + low + ")를 밑도는지 봅니다.")
+            else:
+                low, high = band["low"], band["high"]
+                bounds = (str(days) + "일 평균 기준 " + price_offset(low) + "~" + price_offset(high) if days
+                          else _number(band["field"], low, currency) + "~" + _number(band["field"], high, currency))
+                result.append("새 시세에서 " + bounds + " 범위를 벗어나는지 확인합니다.")
+            continue
+        row, field = selected["measurement"], selected["field"]
+        operator, target = row.get("operator"), numeric(row.get("expectedValue"))
+        if target is None or operator not in OPERATORS:
+            continue
+        if field in AVERAGE_DAYS and target == 0 and operator in {">=", ">", "<=", "<"}:
+            result.append("새 시세에서 주가가 " + number_name(field) + " 가격 " + OPERATORS[operator] + "인지 확인합니다.")
+        elif field == "recentPriceChangePct" and target == 0 and operator == ">" and _context(row):
+            result.append(_context(row) + " 후반의 주가 상승이 이어지는지 확인합니다.")
+        else:
+            result.append("다음 시세에서도 " + measurement_predicate(selected, currency) + "인지 확인합니다.")
+    return list(dict.fromkeys(result))
 
 
 def _correction_only(event):
@@ -336,7 +379,15 @@ def observation_digest(packet, judgment, currency, summary_version):
     band = bands[0] if len(bands) == 1 and len(selections) == 2 else None
     if band and band["low"] <= band["actual"] <= band["high"]:
         change = "관찰 기준으로 정한 가격 범위에 들어왔습니다." if band["field"] in AVERAGE_DAYS else "관찰 기준으로 정한 범위에 들어왔습니다."
-    hypotheses = list(dict.fromkeys(hypothesis_words(e.get("hypothesis") or {})[0] for e in events))
+    hypotheses = []
+    for event in events:
+        topic = hypothesis_words(event.get("hypothesis") or {})[0]
+        if event.get("changeKind") == "reactivated":
+            topic += {"invalidated": " · 근거가 해제된 뒤 이번 판정에서 조건이 성립했습니다.",
+                      "expired": " · 이전 확인 기간이 끝난 뒤 이번 판정에서 조건이 성립했습니다."
+                      }.get(event.get("previousState"), "")
+        hypotheses.append(topic)
+    hypotheses = list(dict.fromkeys(hypotheses))
     # Keep material opposing evidence visible even when the other rule did not change.
     composition = saved_composition(judgment)
     group_ids = {g["id"] for g in composition.get("evidenceGroups") or [] if g.get("id")
@@ -353,10 +404,7 @@ def observation_digest(packet, judgment, currency, summary_version):
         hypotheses.append("서로 반대되는 근거가 있어 매매 방향은 판단을 보류합니다.")
     price = numeric(facts.get("currentPrice"))
     market = price_money(price, currency) if price is not None else "현재가 미확인"
-    next_checks = list(dict.fromkeys(measurement_predicate(s, currency) for s in selections))
-    next_rows = ["다음 시세에서도 " + condition + "인지 확인합니다." for condition in next_checks]
-    if band:
-        next_rows = ["다음 시세에서도 같은 범위에 머무는지 확인합니다."]
+    next_rows = measurement_next_rows(selections, currency, facts)
     return {"version": summary_version, "observationDigestVersion": VERSION,
         "lead": lead, "judgment": judgment, "decisionImpact": impact,
         "focusContract": {"version": FOCUS_VERSION, "comparisonBasis": "previous-successful-relation-receipt",

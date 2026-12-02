@@ -595,6 +595,47 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         brief["judgment"]["responsePlan"]["activeRestrictions"] = [{"action": "BUY", "ruleId": RELATIVE}]
         self.assertEqual("현재 신규 매수가 제한돼 있습니다.", compact_rulebox_summary(packet)["lead"])
 
+        # A saved price deferral and a pending BUY can coexist. The BUY and
+        # HOLD candidates in this receipt refer to the very same hypothesis.
+        plan = brief["judgment"]["responsePlan"]
+        plan["activeRestrictions"] = []
+        plan["comparisonRequired"] = brief["judgment"]["comparisonRequired"] = True
+        brief["candidates"].append({**candidate, "action": "HOLD"})
+        brief["candidateActions"] = ["BUY", "HOLD"]
+        brief["checks"] = [{"ruleId": RATE, "decisionEffect": "defer"}]
+        next(rule for rule in current["rules"] if rule["id"] == RATE)["matched"] = True
+        next(row for row in current["facts"] if row["id"] == "currentPrice")["value"] = 181.22
+        current["facts"].append({"id": "ma60", "value": 180.6512})
+        packet["customerEvents"][0].update(changeKind="reactivated", previousState="invalidated",
+            currentState="observed", sourceRuleIds=[RATE, RELATIVE], ruleComparisons=[])
+        qualification.update(decisiveOutcomeCount=7, directionalHitRate=0.428571)
+        qualification["policy"]["activeMinHitRate"] = 0.60
+        candidate["hypotheses"][0]["outcomeCount"] = 7
+        for group in brief["judgment"]["evidenceComposition"]["evidenceGroups"]:
+            rid = group["ruleId"]
+            if rid == RATE:
+                rows = [{"conditionId": "average-band", "evidenceId": "stock:NVDA#ma60", "field": "ma60Distance",
+                         "observedValue": 0.31, "operator": op, "expectedValue": target,
+                         "provenance": {"sourceAsOf": AT}} for op, target in ((">=", -1), ("<=", 1.5))]
+            else:
+                rows = [{"conditionId": "recovery", "evidenceId": "stock:NVDA#recovery", "field": "recentPriceChangePct",
+                         "observedValue": 15.75, "operator": ">", "expectedValue": 0,
+                         "provenance": {"sourceAsOf": AT}, "context": {"windowKey": "20D"}}]
+            group["sourceMeasurements"] = measurement_packet(rid, "NVDA", "model", "feature", AT, rows)
+        summary = compact_rulebox_summary(packet)
+        self.assertIn("매수 대기 범위($178.84~$183.36)", summary["lead"])
+        self.assertIn("과거 적중률 42.86%가 기준 60%", summary["lead"])
+        sections = {key: rows for key, _, rows in summary["sections"]}
+        self.assertEqual(1, sum("7건 중 3건 적중" in row for row in sections["decision-basis"]))
+        self.assertNotIn("보유 유지 근거는 성과 검증", " ".join(sections["decision-basis"]))
+        self.assertNotIn("다시 확인", " ".join(sections["notification-purpose"]))
+        self.assertIn("근거가 해제된 뒤", " ".join(sections["decision-basis"]))
+        self.assertEqual(2, len(sections["next-check-contract"]))
+        checks = " ".join(sections["next-check-contract"])
+        self.assertIn("위쪽 경계(현재 $183.36)", checks)
+        self.assertIn("아래쪽 경계(현재 $178.84)", checks)
+        self.assertIn("20일 구간 후반의 주가 상승", checks)
+
     def test_rule_alert_separates_failed_conditions_from_current_confirmations(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
         packet = observation_packet()
@@ -632,8 +673,8 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("대기 범위 약", sections["decision-impact"][1])
         self.assertIn("적중률은 0%", " ".join(sections["decision-basis"]))
         self.assertIn("최소 12건", " ".join(sections["decision-basis"]))
-        self.assertIn("위쪽 경계를 넘으면", sections["next-check-contract"][0])
-        self.assertIn("아래쪽 경계를 밑돌면", sections["next-check-contract"][0])
+        self.assertIn("위쪽 경계(현재 $100.16)", sections["next-check-contract"][0])
+        self.assertIn("아래쪽 경계(현재 $97.69)", sections["next-check-contract"][0])
         observed = deepcopy(waiting)
         observed["customerEvents"][0].update(
             sourceRuleIds=[RATE], ruleComparisons=[{"ruleId": RATE}],

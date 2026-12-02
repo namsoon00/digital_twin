@@ -1,0 +1,303 @@
+import unittest
+from copy import deepcopy
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+from stabilization_database import StabilizationDatabaseCase
+from digital_twin.modules.decisions.contracts import decision_synthesis_from_relation_context
+from digital_twin.modules.model_registry.domain.ontology_rulebox_catalog import (
+    default_graph_inference_rules, governed_graph_inference_rules,
+)
+from digital_twin.modules.model_registry.domain.statistical_signals.graph_scoring import evaluate_market_hypothesis_contract
+from digital_twin.modules.model_registry.domain.statistical_signals.measurements import measurement_packet
+from digital_twin.modules.notifications.application.notification.rendering import NotificationRenderingService
+from digital_twin.modules.notifications.domain.context_observation_notifications import (
+    context_observation_delivery_decision, typedb_context_observation_contract,
+)
+from digital_twin.modules.notifications.domain.notification_ai_delivery import verified_typedb_direct_delivery_authorization
+from digital_twin.modules.notifications.domain.notifications import NotificationJob
+from digital_twin.modules.notifications.domain.relation_change import relation_change_summary
+from digital_twin.modules.notifications.domain.relation_follow_up import delivery_snapshot
+from digital_twin.modules.notifications.domain.rule_delivery_comparison import rule_delivery_comparison
+from digital_twin.modules.notifications.domain.rule_dispatch_validity import rule_dispatch_validity
+from digital_twin.modules.notifications.domain.rule_entry_wait_event import RULE_ID
+from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+from digital_twin.modules.reasoning.application.investment_reasoning.decision_synthesis import V2GraphDecisionCandidateBuilder
+from digital_twin.modules.reasoning.domain.compiled_rulebox import CompiledRuleboxEvaluator, compile_rulebox
+from digital_twin.modules.reasoning.domain.entry_wait_evidence import attach_entry_wait_evidence
+from digital_twin.modules.reasoning.domain.ontology_contracts import OntologyEntity, OntologyRelation, PortfolioOntology
+
+
+FIRST = "2026-12-01T15:00:00Z"
+NEXT = "2026-12-01T15:02:00Z"
+
+
+def captured_state(price, at, *, capture_at=None, levels=("ma5", "ma20", "ma60"), source="watchlist", clock_state="provider"):
+    from digital_twin.infrastructure.compiled_rulebox_projection import inference_snapshot
+
+    graph = PortfolioOntology("portfolio:test")
+    subject = OntologyEntity("stock:PLTR", "Palantir", "stock", {
+        "symbol": "PLTR", "source": source, "market": "US", "currency": "USD",
+        "currentPrice": price, "sourceAsOf": at, "sourceTimestampState": clock_state, "marketSessionStatus": "open",
+        "freshnessStatus": "fresh", "judgementEvidenceUsable": True, "maxAgeMinutes": 10,
+        **{name: 100 for name in levels},
+    })
+    graph.entities.extend([subject, OntologyEntity("role:watch", "watch", "position-role")])
+    graph.relations.append(OntologyRelation(subject.entity_id, "role:watch", "HAS_POSITION_ROLE"))
+    for name in levels:
+        target = "key-level:PLTR:" + name
+        graph.entities.append(OntologyEntity(target, name, "key-level", {"levelType": name,
+            "value": round((price / 100 - 1) * 100, 2), "sourceAsOf": at, "freshnessStatus": "fresh",
+            "judgementEvidenceUsable": True}))
+        graph.relations.append(OntologyRelation(subject.entity_id, target, "HAS_TECHNICAL_INDICATOR"))
+    raw = next(rule for rule in governed_graph_inference_rules() if rule.rule_id == RULE_ID)
+    compiled = next(rule for rule in default_graph_inference_rules() if rule.rule_id == RULE_ID)
+    scored = evaluate_market_hypothesis_contract(graph, subject, raw)
+    predicate = next(c for c in compiled.conditions if c.relation_type == "HAS_MODEL_SIGNAL")
+    release = predicate.target_property_filters["releaseId"]
+    matched = scored["status"] == "matched"
+    if matched:
+        graph.entities.append(OntologyEntity("model:wait", "model", "statistical-model-hypothesis-evidence",
+                                             dict(predicate.target_property_filters)))
+        graph.relations.append(OntologyRelation(subject.entity_id, "model:wait", "HAS_MODEL_SIGNAL"))
+    evaluated = CompiledRuleboxEvaluator(compile_rulebox([compiled.to_dict()])).evaluate(graph, symbols=["PLTR"], materialize=False)
+    proof = inference_snapshot(evaluated, snapshot_id="abox:" + at, source_fingerprint="fingerprint:" + at,
+                               account_id="acct", world_id="world", symbols=["PLTR"], as_of=capture_at or at, rules_hash="rules")
+    proof["compiledExecutionProof"]["durable"] = True
+    packet_name = "sourceMeasurements" if matched else "unmatchedMeasurements"
+    model = {"releaseId": release, "observedAt": at, "sourceFeatureSnapshotId": "feature:" + at,
+             "status": "supported" if matched else "not-supported", "contractMatched": matched,
+             "freshnessCompatible": True, "failedConditionIds": scored["failedConditionIds"],
+             "unknownConditionIds": scored["unknownConditionIds"], packet_name: measurement_packet(
+                 RULE_ID, "PLTR", release, "feature:" + at, capture_at or at, scored[packet_name])}
+    proof["modelEvidenceObservations"] = {"PLTR": {RULE_ID: model}}
+    attach_entry_wait_evidence(proof, evaluated["entryWaitEvaluations"], capture_at or at)
+    wait = (proof.get("entryWaitEvaluations") or {}).get("PLTR") or {}
+    scope = {"symbol": "PLTR", "accountId": "acct", "worldId": "world",
+             **{k: proof[k] for k in ("inferenceGenerationId", "sourceAboxSnapshotId")}}
+    relation = {**scope, "source": "graphStoreInferenceBox", "graphStoreUsed": True, "fallbackUsed": False,
+                "graphStoreInference": proof, "decision": {"basis": "graphStoreInferenceBox"},
+                "facts": {"market": "US", "source": source, "sourceAsOf": at, "currentPrice": price},
+                "subject": {"symbol": "PLTR", "market": "US"}, "entryWaitEvaluation": wait}
+    return {"accountId": "acct", "symbol": "PLTR", "ontologyRelationContext": relation,
+            "investmentSubjectDecisionCase": scope, "typedbObservationPublication": {"outcomeKind": "OBSERVATION"}}
+
+
+def packet(context, prior=None):
+    return rule_delivery_comparison(context, prior, stage="dispatch")["relationChangeEvidence"]
+
+
+def received(first):
+    return {**delivery_snapshot(first, "first-receipt", "acct"), "receiptJobId": "first-receipt", "deliveredAt": FIRST}
+
+
+class RuleEntryWaitTransitionTests(unittest.TestCase):
+    def test_wait_and_release_work_through_receipt_comparison_and_rendering(self):
+        first_context = captured_state(101, FIRST)
+        self.assertEqual("NO_ACTION", typedb_context_observation_contract(first_context)["action"])
+        self.assertEqual("send", context_observation_delivery_decision(first_context)["decision"])
+        first = packet(first_context)
+        self.assertEqual("entry-wait-applied", first["customerEvents"][0]["changeKind"])
+        first_receipt = received(first)
+        self.assertFalse(packet(captured_state(101, NEXT), first_receipt)["eligible"])
+        self.assertFalse(packet(captured_state(103, FIRST), first_receipt)["eligible"])
+        released = captured_state(103, NEXT, clock_state="provider-execution")
+        self.assertFalse(packet(released)["eligible"])
+        delivery = context_observation_delivery_decision({**released, "ruleNotificationReceiptBaseline": first_receipt})
+        self.assertEqual("send", delivery["decision"])
+        stored = packet(released, first_receipt)
+        self.assertEqual("entry-wait-released", stored["customerEvents"][0]["changeKind"])
+        self.assertFalse(stored["current"]["hypotheses"])
+        synopsis = str(compact_rulebox_summary(stored)["sections"])
+        self.assertIn("$101 → 현재가 $103", synopsis)
+        self.assertIn("범위 상단 위", synopsis)
+        self.assertIn("$101 → 현재가 $103", str(relation_change_summary(stored)["sections"]))
+        job = NotificationJob.create("", message_type="investmentInsight", context={
+            **released, "displayTarget": "Palantir", "relationChangeEvidence": stored,
+        })
+        NotificationRenderingService.apply_investment_presentation_contract(job)
+        self.assertIn("$101 → 현재가 $103", job.context["readableMessage"])
+        self.assertEqual("passed", job.context["customerInvestmentDocumentQuality"]["status"])
+        self.assertTrue(rule_dispatch_validity(stored, now=datetime.fromisoformat("2026-12-01T15:04:00+00:00"))["allowed"])
+        self.assertFalse(rule_dispatch_validity(stored, now=datetime.fromisoformat("2026-12-01T15:13:00+00:00"))["allowed"])
+        same_subject = received(stored)
+        self.assertFalse(packet(released, same_subject)["eligible"])
+        mixed_receipt = {**first_receipt, "symbol": "TSLA"}
+        self.assertFalse(packet(released, mixed_receipt)["eligible"])
+
+    def test_candidate_and_final_admission_are_bound_to_the_wait_and_receipt(self):
+        first = captured_state(101, FIRST)
+        baseline = {}
+        queue = SimpleNamespace(entry_wait_receipt_baseline=lambda *_: baseline)
+        builder = V2GraphDecisionCandidateBuilder({}, SimpleNamespace(sent={}), delivery_history_store=queue)
+        snapshot = SimpleNamespace(account_id="acct", account_label="시험", positions=[], watchlist=[],
+                                   generated_at=FIRST, metadata={})
+
+        def candidate(context):
+            relation = context["ontologyRelationContext"]
+            return builder._base_event(snapshot, relation, decision_synthesis_from_relation_context("acct", relation))
+
+        self.assertEqual("WATCH", candidate(first).severity)
+        baseline = received(packet(first))
+        self.assertIsNone(candidate(captured_state(101, NEXT)))
+        release = captured_state(103, NEXT)
+        competing = {**release, "v2DecisionSynthesis": {"eligibleHypothesisIds": ["another-hypothesis"],
+                                                        "graphCandidateAction": "BUY"}}
+        self.assertNotEqual("typedb-entry-wait-observation",
+                            typedb_context_observation_contract(competing).get("messageClass"))
+        event = candidate(release)
+        self.assertIsNotNone(event)
+        self.assertFalse(event.metadata["requiresAiJudgement"])
+        release.update({"ruleNotificationReceiptBaseline": baseline,
+                        "preDecisionDeliveryCadence": {"eligible": False}})
+        section = release["investmentSubjectDecisionCase"]
+        section.update(subjectCaseId="case", candidateFingerprint="candidate")
+        release.update({
+            "notificationDecisionOwner": "typedb",
+            "notificationAiBypass": {"status": "typedb-direct"},
+            "inferenceDispatchDecision": {"route": "PUBLISH_TYPEDB",
+                **{k: section[k] for k in ("subjectCaseId", "candidateFingerprint", "inferenceGenerationId")}},
+            "relationChangeEvidence": packet(release, baseline),
+            "contextObservationDeliveryDecision": context_observation_delivery_decision(release),
+        })
+        self.assertEqual("correction", verified_typedb_direct_delivery_authorization(release)["cadenceTier"])
+        release["inferenceDispatchDecision"]["candidateFingerprint"] = "another-candidate"
+        self.assertFalse(verified_typedb_direct_delivery_authorization(release))
+
+    def test_missing_market_or_account_proof_cannot_release(self):
+        baseline = received(packet(captured_state(101, FIRST)))
+        for suspect in (captured_state(103, NEXT, levels=("ma5", "ma60")),
+                        captured_state(103, NEXT, source="holding"),
+                        captured_state(103, NEXT, clock_state="fetched"),
+                        captured_state(103, "2026-12-01T22:00:00Z"),
+                        captured_state(103, NEXT, capture_at="2026-12-01T15:13:00Z")):
+            self.assertFalse(packet(suspect, baseline)["eligible"])
+        tampered = deepcopy(packet(captured_state(103, NEXT), baseline))
+        tampered["customerEvents"][0]["entryWaitState"]["price"] = 104
+        self.assertFalse(rule_dispatch_validity(tampered, now=datetime.fromisoformat("2026-12-01T15:04:00+00:00"))["allowed"])
+
+    def test_portfolio_projection_exposes_wait_without_a_hypothesis(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from digital_twin.infrastructure.compiled_rulebox_projection import (
+            CompiledPortfolioProjectionRecorder, FrozenRuleboxRepository,
+        )
+        from digital_twin.modules.decisions.application.investment_insight_dispatch_service import InvestmentInsightDispatchService
+        from digital_twin.modules.portfolio.domain.portfolio import AccountSnapshot, PortfolioSummary, Position
+        from digital_twin.modules.reasoning.application.independent_reasoning_engine import V2ReasoningEngine
+        from digital_twin.modules.reasoning.application.investment_reasoning.orchestrator import InvestmentReasoningOrchestrator
+        from digital_twin.modules.reasoning.application.statistical_signals.service import StatisticalSignalPipelineService
+        from digital_twin.modules.reasoning.domain.independent_reasoning import independent_reasoning_request
+        from digital_twin.modules.reasoning.domain.ontology_inference_context import relation_contexts_from_snapshot
+        from digital_twin.modules.reasoning.infrastructure.static_seed.artifact import ontology_release_seed_artifact
+        from test_compiled_rulebox_projection import MemoryAudit
+        from test_independent_reasoning_engine import descriptor, source_event
+        from test_investment_insight_dispatch_service import FakeIngress, FakeNotificationQueue
+
+        rules = [rule for rule in default_graph_inference_rules() if rule.rule_id == RULE_ID]
+        signal_condition = next(c for c in rules[0].conditions if c.relation_type == "HAS_MODEL_SIGNAL")
+        signals = StatisticalSignalPipelineService(
+            feature_snapshot_store=SimpleNamespace(upsert=lambda _: True),
+            signal_store=SimpleNamespace(save=lambda _: {"status": "changed"}),
+            model_release_ids=(signal_condition.target_property_filters["releaseId"],),
+        )
+        def temporal_windows(*_, as_of):
+            cutoff = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
+            observations = []
+            for index, historical_price in enumerate([77, 81, 85, 89, 94, 99], start=1):
+                observed = (cutoff - timedelta(days=6 - index, minutes=5)).isoformat()
+                observations.append({"bucketAt": observed, "sourceAsOf": observed, "currentPrice": historical_price,
+                                     "dataQuality": "actual", "ma20Distance": 8.0, "ma60Distance": 8.0})
+            return {"PLTR": {"20D": observations}}
+
+        repository = FrozenRuleboxRepository(ontology_release_seed_artifact(rules))
+        recorder = CompiledPortfolioProjectionRecorder(
+            repository, settings={}, projection_run_store=MemoryAudit(),
+            statistical_signal_service=signals,
+            market_time_series_store=SimpleNamespace(load_temporal_windows=temporal_windows),
+            frozen_rulebox_catalog=repository.rulebox_snapshot(), frozen_tbox_metadata=repository.active_tbox_metadata(),
+        )
+
+        def project(price, at):
+            position = Position("PLTR", "Palantir", market="US", currency="USD", source="watchlist",
+                current_price=price, ma5=100, ma20=100, ma60=100, source_as_of=at, updated_at=at,
+                source_fetched_at=at, source_timestamp_state="provider", quote_source="Fixture",
+                data_quality="actual", freshness_status="fresh", indicator_as_of=at,
+                indicator_fetched_at=at, market_session="regular", real_time=True)
+            snapshot = AccountSnapshot("acct", "시험", "fixture", "live", "ok", at,
+                                      PortfolioSummary(0, 0, 0, [], [], 0), watchlist=[position])
+            result = recorder.record_snapshot(snapshot, ["PLTR"])
+            proof = result["inferenceBox"]
+            wait = (proof.get("entryWaitEvaluations") or {}).get("PLTR") or {}
+            model = ((proof.get("modelEvidenceObservations") or {}).get("PLTR") or {}).get(RULE_ID) or {}
+            self.assertIn("state", wait, {k: model.get(k) for k in ("status", "score", "strengthBand",
+                "eligibilityStatus", "freshnessCompatible", "failedConditionIds", "unknownConditionIds")})
+            self.assertEqual(proof, recorder.projection_run_store.completed.result_payload["compiledInferenceBox"])
+            relation = relation_contexts_from_snapshot(snapshot)["PLTR"]
+            return snapshot, result, {"accountId": "acct", "symbol": "PLTR", "ontologyRelationContext": relation,
+                    "investmentSubjectDecisionCase": {"symbol": "PLTR",
+                        **{k: proof[k] for k in ("accountId", "worldId", "sourceAboxSnapshotId", "inferenceGenerationId")}},
+                    "typedbObservationPublication": {"outcomeKind": "OBSERVATION"}}
+
+        _, _, first = project(101, FIRST)
+        applied = packet(first)
+        self.assertEqual("entry-wait-applied", applied["customerEvents"][0]["changeKind"])
+        snapshot, projection, next_context = project(103, NEXT)
+        baseline = received(applied)
+        released = packet(next_context, baseline)
+        self.assertEqual("entry-wait-released", released["customerEvents"][0]["changeKind"])
+        self.assertFalse(released["current"]["hypotheses"])
+
+        cases = {}
+        def save(case):
+            cases[case.case_id] = case
+            return case
+        repository = SimpleNamespace(save=save, get=cases.get, get_by_request=lambda _: None)
+        queue, ai = FakeNotificationQueue(), Mock()
+        queue.entry_wait_receipt_baseline = lambda *_: baseline
+        orchestrator = InvestmentReasoningOrchestrator(repository)
+        dispatcher = InvestmentInsightDispatchService(FakeIngress(), queue, ai, orchestrator,
+            notification_receipt_reader=lambda *_: baseline, legacy_ai_handoff_enabled=False)
+        engine = V2ReasoningEngine(
+            replace(descriptor(), deployment_id="entry-wait:test", status="active", graph_store_binding="compiled-rulebox"),
+            SimpleNamespace(assemble=lambda _: {"status": "ready", "preflight": {"ready": True}, "snapshots": [snapshot]}),
+            SimpleNamespace(execute=lambda _request, _snapshots: {"acct": projection}),
+            V2GraphDecisionCandidateBuilder({}, SimpleNamespace(sent={}), delivery_history_store=queue),
+            delivery_authorized_provider=lambda: True, reasoning_orchestrator=orchestrator,
+            insight_dispatch_service=dispatcher,
+        )
+        request = independent_reasoning_request("entry-wait:test", [source_event("PLTR", ["acct"])])
+        engine.execute(request)
+        self.assertEqual(1, len(queue.jobs))
+        job = next(iter(queue.jobs.values()))
+        self.assertEqual("PUBLISH_TYPEDB", job.context["inferenceDispatchDecision"]["route"])
+        self.assertEqual("OBSERVATION", job.context["investmentSubjectDecisionCase"]["publication"]["outcomeKind"])
+        ai.assert_not_called()
+
+
+class RuleEntryWaitReceiptTests(StabilizationDatabaseCase):
+    def test_latest_delivered_receipt_is_scoped_and_rechecked_under_the_delivery_gate(self):
+        first = packet(captured_state(101, FIRST))
+
+        def record(account="acct", symbol="PLTR", world="world", delivered=True):
+            job = NotificationJob.create("", account_id=account, message_type="investmentInsight", context={"symbol": symbol})
+            snapshot = {**delivery_snapshot(first, job.job_id, account), "symbol": symbol, "worldId": world}
+            audit = {"accountId": account, "messageType": "investmentInsight",
+                     "notificationSubject": {"accountId": account, "symbol": symbol}, "relationChangeSnapshot": snapshot}
+            attempt = self.notifications.start_delivery_attempt(job, "telegram", "account", audit)
+            self.notifications.complete_delivery_attempt(job, attempt, delivered, metadata=audit)
+            return job
+
+        first_job = record()
+        record(account="other")
+        record(symbol="TSLA")
+        record(world="other-world")
+        record(delivered=False)
+        baseline = self.notifications.entry_wait_receipt_baseline("acct", "PLTR", "world")
+        self.assertEqual(first_job.job_id, baseline["receiptJobId"])
+        candidate = NotificationJob.create("", account_id="acct", message_type="investmentInsight",
+                                          context=captured_state(103, NEXT))
+        decision = self.notifications.recheck_delivery_cadence(candidate)
+        self.assertTrue(decision["allowed"])
+        self.assertEqual("correction", decision["tier"])
+        self.assertEqual("entry-wait-released", candidate.context["relationChangeEvidence"]["customerEvents"][0]["changeKind"])

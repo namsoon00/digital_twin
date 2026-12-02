@@ -238,8 +238,10 @@ def verified_typedb_direct_delivery_authorization(
         })
     )
     verified_relation = bool("typedb-relation-transition" in authorization_sources and relation_change_authority(payload))
-    verified_policy = False
-    if observation.get("decisionEligibility") == "management-policy":
+    verified_purpose = False
+    purpose = {"management-policy": "management-policy", "condition-observation": "entry-wait"}.get(
+        observation.get("decisionEligibility"))
+    if purpose:
         # A policy-only observation has no hypothesis lifecycle. Recompute
         # its purpose-bound event against the receipt loaded by admission;
         # an old upstream `send` flag must not reopen an unchanged response.
@@ -247,18 +249,18 @@ def verified_typedb_direct_delivery_authorization(
         case = _mapping(payload.get("investmentSubjectDecisionCase"))
         candidate = _mapping(case.get("candidateSet")) or case
         scope = ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")
-        verified_policy = bool(
+        verified_purpose = bool(
             "typedb-relation-transition" in authorization_sources
             and packet["current"].get("proofIdentityVerified")
             and case.get("subjectCaseId") == dispatch.get("subjectCaseId")
             and case.get("inferenceGenerationId") == dispatch.get("inferenceGenerationId")
             and (candidate.get("fingerprint") or candidate.get("candidateFingerprint")) == dispatch.get("candidateFingerprint")
-            and any(event.get("purpose") == "management-policy" and event.get("eligible")
+            and any(event.get("purpose") == purpose and event.get("eligible")
                     and all(event.get(key) == observation.get(key) for key in scope)
                     and set(event.get("sourceRuleIds") or []).issubset(observation.get("relationIds") or [])
                     for event in packet["customerEvents"])
         )
-    if not common_authorization or not (verified_trigger or verified_stage_source or verified_relation or verified_policy):
+    if not common_authorization or not (verified_trigger or verified_stage_source or verified_relation or verified_purpose):
         return {}
 
     matched_conditions = [
@@ -271,16 +273,16 @@ def verified_typedb_direct_delivery_authorization(
         for condition in matched_conditions
         for marker in ("direction-changed", "severity-escalated")
     )
-    correction = verified_relation and has_receipt_correction(rule_delivery_comparison(
+    correction = (verified_relation or verified_purpose) and has_receipt_correction(rule_delivery_comparison(
         payload, _mapping(payload.get("relationChangeEvidence")).get("previous"),
         stage="cadence")["relationChangeEvidence"])
     reasons = [_text(item) for item in trigger.get("reasons") or [] if _text(item)]
     return {
         "status": "authorized",
-        "reason": _text(semantic.get("reason")) if verified_relation or verified_policy else reasons[0] if reasons else _text(semantic.get("reason")),
+        "reason": _text(semantic.get("reason")) if verified_relation or verified_purpose else reasons[0] if reasons else _text(semantic.get("reason")),
         "cadenceTier": "correction" if correction else "immediate" if immediate else "material",
         "stageObservation": stage_observation,
-        **({"managementPolicyObservation": True} if verified_policy else {}),
+        **({"managementPolicyObservation": True} if verified_purpose and purpose == "management-policy" else {}),
         "matchedConditions": matched_conditions,
         "materialRevisionKeys": revision_keys,
     }

@@ -18,6 +18,7 @@ from digital_twin.modules.reasoning.domain.ontology_projection_audit import (
 )
 from digital_twin.modules.reasoning.domain.rule_execution_proof import compiled_rule_execution_completed
 from digital_twin.modules.reasoning.domain.hypothesis_change_observations import attach_model_observations
+from digital_twin.modules.reasoning.domain.entry_wait_evidence import attach_entry_wait_evidence
 
 
 class FrozenRuleboxRepository:
@@ -190,6 +191,7 @@ class CompiledPortfolioProjectionRecorder(PortfolioOntologyProjectionRecorder):
             self.projection_run_store.begin(run)
         inference["compiledExecutionProof"]["durable"] = True
         attach_model_observations(result, graph, symbols)
+        attach_entry_wait_evidence(inference, evaluation.get("entryWaitEvaluations") or {}, snapshot.generated_at)
         result["projectionAudit"] = {"status": "recorded", "runId": run.run_id, "sourceSnapshotRecorded": True}
         result["runtimeStages"]["totalProjectionMs"] = round((time.perf_counter() - started) * 1000)
         complete = complete_ontology_projection_run(run, result)

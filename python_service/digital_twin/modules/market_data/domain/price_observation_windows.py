@@ -9,6 +9,7 @@ VERSION = "price-observation-windows-v1"
 STATE_KEY = "marketPriceObservations"
 MAX_GAP_SECONDS = 180
 WINDOWS = (3, 15, 60)
+VERIFIED_PRICE_CLOCK_STATES = frozenset({"provider", "exchange", "provider-timestamp", "provider-execution"})
 
 
 def finite(value):
@@ -39,7 +40,7 @@ def source_point(item, observed_at):
     # A poll time or last-close reference is not a new trade observation.
     if not clock or not now or price is None or price <= 0:
         return None, "missing-source-clock-or-price"
-    if state not in {"provider", "exchange", "provider-timestamp", "provider-execution"}:
+    if state not in VERIFIED_PRICE_CLOCK_STATES:
         return None, "unverified-source-clock"
     # Mixed ancillary REST fields do not downgrade a separately proven trade.
     for stage in ("selectedPrice", "ccnl"):

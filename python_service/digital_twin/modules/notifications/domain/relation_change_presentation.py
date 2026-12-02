@@ -6,10 +6,11 @@ from digital_twin.modules.notifications.domain.observation_market_snapshot impor
 from digital_twin.modules.notifications.domain.alert_formatting import price_money
 from digital_twin.modules.notifications.domain.relation_observation_language import hypothesis_words, next_check_words
 from digital_twin.modules.notifications.domain.relation_observation_proof import model_evidence_paragraphs
+from digital_twin.modules.notifications.domain.rule_entry_wait_presentation import entry_wait_presentation
 from digital_twin.modules.notifications.domain.rulebox_decision_presentation import decision_brief_presentation, threshold
 
 
-PRESENTATION_VERSION = "readable-relation-change-v31"
+PRESENTATION_VERSION = "readable-relation-change-v32"
 
 CHANGE = {
     "observed": "조건이 새로 확인됐습니다.",
@@ -453,7 +454,10 @@ def readable_relation_change(packet):
     decision = decision_brief_presentation(packet)
     from .rule_event_presentation import customer_event_summary
     events = packet.get("customerEvents") or []
-    event_summary = customer_event_summary(events, current.get("decisionBrief")) if events else {}
+    wait = next((e for e in events if e.get("entryWaitState")), None)
+    entry = entry_wait_presentation(wait) if wait else {}
+    other_events = [e for e in events if e is not wait]
+    event_summary = customer_event_summary(other_events, current.get("decisionBrief")) if other_events else {}
     policy_only = bool(events) and all(e.get("purpose") in {"management-policy", "execution-constraint"} for e in events)
     if events and all(e.get("outcome") for e in events):
         parent = (packet.get("followUp") or {}).get("parentJobId") or ""
@@ -497,6 +501,8 @@ def readable_relation_change(packet):
         for event in events:
             if event.get("conditions"):
                 causes.extend(rule_conditions({"conditions": event["conditions"]}, facts, currency))
+    elif entry:
+        lead = entry["lead"] + " " + entry["impact"]
     market = {key: (title, rows) for key, title, rows in market_snapshot_sections(current, previous)}
     quote = [*market["current-price"][1], *market["price-trend"][1]]
     changed_ids = {h.get("id") for transition in items(packet.get("transitions"))
@@ -513,7 +519,7 @@ def readable_relation_change(packet):
         stories = [("policy-context", "가설과 매매 판단의 범위", [
             "이번 알림은 관리 조건의 변화입니다. 가설 " + str(len(hypotheses))
             + "개의 기간별 분석은 상세 근거에 보존했습니다. 가격 전망에 따른 매매 의견과 계정 정책에 따른 관리 대응은 구분합니다."])]
-    if not stories and not policy_only:
+    if not stories and not policy_only and not entry:
         context_only = events and all(e.get('contextState') for e in events)
         stories = [("hypotheses", "이번에 확인한 내용", [
                     '예측 가설을 생성하지 않는 시장 관측입니다.' if context_only else "연결된 가설 설명이 기록되지 않았습니다.",
@@ -534,8 +540,9 @@ def readable_relation_change(packet):
     parent = (packet.get("followUp") or {}).get("parentJobId")
     from .relation_notice_focus import changed_rule_rows
     changed = [r["text"] for r in changed_rule_rows(packet) if r.get("meaning")]
-    return {"lead": lead, "title": event_summary.get("title"), "sections": [
+    return {"lead": lead, "title": event_summary.get("title") or entry.get("title"), "sections": [
         *(([("previous-alert", "이전 알림의 후속 변화", ["원본 알림 N-" + parent[:8].upper()])]) if parent else []),
+        *([("entry-wait-change", entry["title"], [*entry["rows"], *entry["otherBands"], entry["check"]])] if entry else []),
         *(decision.get("sections", []) if policy_only else []),
         *event_summary.get("sections", []),
         ("changed-rules", "달라진 규칙과 의미", changed),

@@ -2189,6 +2189,23 @@ class MySQLNotificationJobStore(RuleSourceRecheckStore, PriceMetricsStore, Diagn
         with self.connect() as connection:
             return self.rule_receipt_with_connection(connection, account_id, symbol, world_id)
 
+    def entry_wait_receipt_baseline(self, account_id, symbol, world_id):
+        """Only scoped investment receipts can advance a waiting condition."""
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT job_id, completed_at, JSON_EXTRACT(metadata_json, '$.relationChangeSnapshot') AS snapshot "
+                "FROM notification_delivery_attempts WHERE receipt_message_type=%s AND receipt_account_id=%s "
+                "AND receipt_subject_symbol=%s AND status='delivered' "
+                "AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.relationChangeSnapshot.worldId'))=%s "
+                "ORDER BY completed_at DESC, attempt_id DESC LIMIT 1",
+                (INVESTMENT_INSIGHT, account_id, symbol, world_id),
+            ).fetchone()
+        baseline = _json_loads(row.get("snapshot"), {}) if row else {}
+        if baseline and all(baseline.get(k) == v for k, v in
+                            (("accountId", account_id), ("symbol", symbol), ("worldId", world_id))):
+            return {**baseline, "deliveredAt": str(row["completed_at"]), "receiptJobId": str(row["job_id"])}
+        return {}
+
     def rule_receipt_with_connection(self, connection, account_id, symbol, world_id, exclude_job_id=""):
         if not all((account_id, symbol, world_id)):
             return {}

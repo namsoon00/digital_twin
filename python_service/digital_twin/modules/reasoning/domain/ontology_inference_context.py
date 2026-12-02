@@ -228,6 +228,9 @@ def relation_contexts_from_snapshot(
             )
         if context:
             context["modelEvidenceObservations"] = dict((inferencebox.get("modelEvidenceObservations") or {}).get(symbol) or {})
+            wait = (inferencebox.get("entryWaitEvaluations") or {}).get(symbol)
+            if wait:
+                context["entryWaitEvaluation"] = dict(wait)
             result[symbol] = context
     return result
 
@@ -254,11 +257,12 @@ def relation_lifecycle_context_from_inferencebox(
     symbol = str(position.symbol or "").upper().strip()
     lifecycle = dict(hypothesis_lifecycle or {})
     transition = relation_lifecycle_transition_contract(lifecycle)
-    if not symbol or not transition or not bool(transition.get("material") or transition.get("deliverable")):
+    wait = (inferencebox.get("entryWaitEvaluations") or {}).get(symbol)
+    if not symbol or (not wait and not (transition.get("material") or transition.get("deliverable"))):
         return {}
-    if str(inferencebox.get("status") or "").lower() != "ok":
+    if str(inferencebox.get("status") or "").lower() not in ({"ok", "empty"} if wait else {"ok"}):
         return {}
-    if not rule_execution_used(inferencebox):
+    if not rule_execution_used(inferencebox) and not (wait and rule_execution_completed(inferencebox)):
         return {}
     if not bool(inferencebox.get("generationAligned")):
         return {}
@@ -281,7 +285,7 @@ def relation_lifecycle_context_from_inferencebox(
     generation_id = str(inferencebox.get("inferenceGenerationId") or "")
     source_abox_snapshot_id = str(inferencebox.get("sourceAboxSnapshotId") or "")
     market_world_id = market_world(facts.get("market") or position.market or "global").world_id
-    label = str(transition.get("changeLabel") or "관계 변화 확인")
+    label = str(transition.get("changeLabel") or ("매수 대기 조건 확인" if wait else "관계 변화 확인"))
     data_state = "partial" if transition.get("changeKind") == "data-unavailable" else "sufficient"
     action_envelope = {
         "status": "NO_ELIGIBLE_THESIS",
@@ -316,7 +320,7 @@ def relation_lifecycle_context_from_inferencebox(
         "graphStore": str(inferencebox.get("graphStore") or "typedb"),
         "graphStoreUsed": True,
         "fallbackUsed": False,
-        "nativeTypeDbReasoningUsed": True,
+        "nativeTypeDbReasoningUsed": bool(inferencebox.get("nativeTypeDbReasoningUsed")),
         "inferenceStatus": "ok",
         "subject": {
             "symbol": facts.get("symbol"),

@@ -104,6 +104,8 @@ _EXPORTS.update({
     'moving_average': ('digital_twin.modules.market_data.domain.market_data', 'moving_average'),
     'normalize_market_key': ('digital_twin.modules.market_data.domain.market_hours', 'normalize_market_key'),
     'normalize_off_hours_delivery_mode': ('digital_twin.modules.market_data.domain.market_hours', 'normalize_off_hours_delivery_mode'),
+    'source_session_observation': ('digital_twin.modules.market_data.domain.market_hours', 'source_session_observation'),
+    'VERIFIED_PRICE_CLOCK_STATES': ('digital_twin.modules.market_data.domain.price_observation_windows', 'VERIFIED_PRICE_CLOCK_STATES'),
     'normalize_position': ('digital_twin.modules.market_data.domain.market_data', 'normalize_position'),
     'number': ('digital_twin.modules.market_data.domain.market_data', 'number'),
     'observable_follow_up_fields': ('digital_twin.modules.market_data.domain.market_evidence_profiles', 'observable_follow_up_fields'),

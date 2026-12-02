@@ -151,7 +151,13 @@ def has_receipt_correction(packet):
     if not packet.get("eligible"):
         return False
     for event in packet.get("customerEvents") or []:
-        if event.get("purpose") != "hypothesis-evidence" or not event.get("eligible"):
+        if not event.get("eligible"):
+            continue
+        if (event.get("purpose") == "entry-wait" and event.get("changeKind") == "entry-wait-released"
+                and (event.get("previousEntryWaitState") or {}).get("state") == "applied"
+                and previous.get("receiptJobId") and previous.get("deliveredAt")):
+            return True
+        if event.get("purpose") != "hypothesis-evidence":
             continue
         value = delivery_value(event, current, previous)
         if value.get("deliveredPredecessor") and (value.get("removedEligibleActions")

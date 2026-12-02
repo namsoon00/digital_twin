@@ -5,7 +5,7 @@ versioned source of investment meaning. Unsupported semantics reject the whole
 release; neither a missing field nor an execution budget exhaustion is a match.
 """
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from collections import defaultdict
 from copy import deepcopy
 import hashlib
@@ -13,7 +13,7 @@ import json
 import math
 import time
 
-from digital_twin.modules.model_registry.contracts import GraphInferenceRule, GraphRuleCondition, GraphRuleDerivation, management_resolution_probe
+from digital_twin.modules.model_registry.contracts import ENTRY_WAIT_RULE_ID, GraphInferenceRule, GraphRuleCondition, GraphRuleDerivation, management_resolution_probe
 from .management_resolution import materialize_management_resolution
 from digital_twin.modules.reasoning.domain.ontology_inference_materializer import (
     evidence_relation_index, materialize_rule_inference,
@@ -248,6 +248,7 @@ class CompiledRuleboxEvaluator:
         rules = {r.rule_id: r for r in self.program.rules()}
         depended_on = {rid for _, dependencies in self.program.dependencies for rid in dependencies}
         matches, evaluated, checks = [], [], 0
+        entry_wait = {}
         index = evidence_relation_index(graph)
 
         def check_budget():
@@ -307,6 +308,12 @@ class CompiledRuleboxEvaluator:
 
         for rid in self.program.rule_order:
             rule = rules[rid]
+            entry_rule = rid == ENTRY_WAIT_RULE_ID and rule.resolved_claim_contract.is_entry_review_deferral
+            account_rule = None
+            if entry_rule:
+                account_conditions = [c for c in rule.conditions if c.relation_type != "HAS_MODEL_SIGNAL"]
+                if len(account_conditions) == len(rule.conditions) - 1 and account_conditions:
+                    account_rule = replace(rule, conditions=account_conditions)
             scope = rule.model_input_contract.get("evolutionScope") or {}
             subjects = [e for e in graph.entities if e.kind == rule.source_kind
                         and (not selected or rule.source_kind in {"portfolio", "account"}
@@ -316,6 +323,14 @@ class CompiledRuleboxEvaluator:
             rule_matches = []
             for subject in subjects:
                 match = match_rule(rule, subject)
+                if entry_rule and (match or (account_rule and match_rule(account_rule, subject))):
+                    symbol = subject.properties.get("symbol")
+                    if symbol:
+                        entry_wait[symbol] = {"matched": bool(match), "claimContract": rule.resolved_claim_contract.to_dict(),
+                                              "quote": {key: subject.properties.get(key) for key in (
+                                                  "sourceAsOf", "sourceTimestampState", "currentPrice", "market", "currency",
+                                                  "marketSessionStatus", "freshnessStatus", "judgementEvidenceUsable",
+                                                  "maxAgeMinutes", "ma5", "ma20", "ma60")}}
                 if match:
                     matches.append(match)
                     rule_matches.append(match)
@@ -360,5 +375,5 @@ class CompiledRuleboxEvaluator:
         return {"status": "ok", "backend": COMPILED_RULEBOX_VERSION,
                 "compiledRuleboxFingerprint": self.program.fingerprint,
                 "enabledRuleIds": list(self.program.rule_order),
-                "complete": True, "matches": matches, "evaluations": evaluated,
+                "complete": True, "matches": matches, "evaluations": evaluated, "entryWaitEvaluations": entry_wait,
                 "checks": checks, "durationMs": round((self.clock() - started) * 1000, 3), "graph": graph}

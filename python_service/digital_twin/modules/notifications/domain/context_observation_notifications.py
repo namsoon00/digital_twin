@@ -13,6 +13,7 @@ from digital_twin.modules.notifications.domain.relation_change import relation_c
 from digital_twin.modules.notifications.domain.management_observation import management_observation_contract, management_only_observation_requested
 from digital_twin.modules.notifications.domain.rule_delivery_comparison import rule_delivery_comparison
 from digital_twin.modules.notifications.domain.rule_context_event import native_context_rule_ids
+from digital_twin.modules.notifications.domain.rule_entry_wait_event import entry_wait_observation
 
 
 CONTEXT_OBSERVATION_NOTIFICATION_VERSION = "typedb-context-observation-notification-v2"
@@ -352,6 +353,22 @@ def typedb_context_observation_contract(value: object) -> Dict[str, object]:
             return {}  # A broken policy proof cannot fall back to a generic notice.
         return {"schemaVersion": CONTEXT_OBSERVATION_NOTIFICATION_VERSION, "status": "eligible",
                 "decisionMode": CONTEXT_OBSERVATION_DECISION_MODE, **management}
+    wait = entry_wait_observation(relation)
+    wait_synthesis = _mapping(payload.get("v2DecisionSynthesis"))
+    wait_case = _mapping(payload.get("investmentSubjectDecisionCase"))
+    eligible = (wait_synthesis.get("eligible_hypothesis_ids") or wait_synthesis.get("eligibleHypothesisIds")
+                or wait_case.get("eligibleHypothesisIds"))
+    candidate = _text(wait_synthesis.get("graph_candidate_action") or wait_synthesis.get("graphCandidateAction")).upper()
+    if wait and not eligible and candidate in {"", "NO_ACTION"}:
+        return {"schemaVersion": CONTEXT_OBSERVATION_NOTIFICATION_VERSION, "status": "eligible",
+                "decisionMode": CONTEXT_OBSERVATION_DECISION_MODE, "messageClass": "typedb-entry-wait-observation",
+                "ruleKind": "entry-review-deferral", "decisionEligibility": "condition-observation",
+                "requiresHypothesis": False, "requiresAiJudgement": False, "requiresAiNarrative": False,
+                "action": "NO_ACTION", "validationState": "typedb-purpose-verified",
+                "accountId": wait["accountId"], "worldId": wait["worldId"],
+                "symbol": wait["symbol"], "market": (relation.get("subject") or {}).get("market"),
+                "relationIds": [wait["ruleId"]], "sourceAboxSnapshotId": wait["sourceAboxSnapshotId"],
+                "inferenceGenerationId": wait["inferenceGenerationId"]}
     context_rule_ids = native_context_rule_ids(relation)
     if context_rule_ids and not any(_hypothesis_rows(relation)):
         subject = _mapping(relation.get('subject'))
@@ -804,10 +821,12 @@ def context_observation_delivery_decision(value: object) -> Dict[str, object]:
             "suppressionReason": "missing_context_observation_publication",
         })
         return decision
-    # Policy-only subjects reach the receipt-locked admission before cooldown
-    # is decided. The candidate builder's advisory cadence cannot archive them.
+    # Receipt-bound changes reach admission before binding cooldown is decided.
     delivery_policy_block_reason = _delivery_policy_block_reason(
-        payload, predecision_cadence_is_binding=contract.get("decisionEligibility") != "management-policy")
+        payload, predecision_cadence_is_binding=(
+            contract.get("decisionEligibility") != "management-policy"
+            and not any(event.get("purpose") == "entry-wait" for event in relation_change["customerEvents"])
+        ))
     if delivery_policy_block_reason:
         decision.update({
             "reason": delivery_policy_block_reason,

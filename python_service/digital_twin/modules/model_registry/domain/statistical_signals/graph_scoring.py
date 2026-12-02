@@ -15,6 +15,7 @@ from digital_twin.modules.model_registry.domain.hypothesis_catalog import hypoth
 from digital_twin.modules.model_registry.domain.hypothesis_scoping import condition_scope_profile
 from digital_twin.modules.reasoning.contracts import OntologyEntity, OntologyRelation, PortfolioOntology
 from digital_twin.modules.model_registry.domain.ontology_rulebox_contracts import GraphInferenceRule, GraphRuleCondition
+from digital_twin.modules.model_registry.domain.rule_claim_contract import ENTRY_WAIT_RULE_ID
 from digital_twin.modules.market_data.contracts import TemporalFeatureSnapshot
 from digital_twin.modules.model_registry.domain.statistical_signals.contracts import ModelHypothesisAssessment, ModelSignal, ModelSignalSnapshot, SignalEligibility
 from digital_twin.modules.model_registry.domain.statistical_signals.registry import CURRENT_FLOW_SIGNAL_RELEASE_ID, DEFAULT_FLOW_SIGNAL_RELEASE_ID, DEFAULT_PRICE_SIGNAL_RELEASE_ID, default_statistical_model_registry, model_release, signal_hypothesis_family
@@ -165,6 +166,8 @@ def _relation_matches(
     condition: GraphRuleCondition,
     entities: Mapping[str, OntologyEntity],
     relation_index: Mapping[Tuple[str, str, str], Sequence[OntologyRelation]],
+    *,
+    retain_failed_levels=False,
 ):
     relation_type = str(condition.relation_type or "").upper().strip()
     if not relation_type:
@@ -217,7 +220,8 @@ def _relation_matches(
             unknown = True
             continue
         return True, [evidence_id]
-    return (None if unknown else False), failed_candidates if not unknown and len(failed_candidates) == 1 else []
+    return (None if unknown else False), failed_candidates if not unknown and (
+        retain_failed_levels or len(failed_candidates) == 1) else []
 
 
 def _graph_match_index(graph: PortfolioOntology) -> Dict[str, object]:
@@ -279,7 +283,9 @@ def evaluate_market_hypothesis_contract(
                 [subject.entity_id + "#" + str(condition.field or "property")],
             )
         if condition.kind == "relation":
-            return _relation_matches(subject, condition, entities, relation_index)
+            return _relation_matches(subject, condition, entities, relation_index,
+                retain_failed_levels=(rule.rule_id == ENTRY_WAIT_RULE_ID
+                                      and condition.condition_id == "level-retest"))
         return None, []
 
     for condition in market_conditions:

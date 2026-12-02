@@ -15,6 +15,7 @@ from digital_twin.modules.notifications.domain.rule_policy_lifecycle import rele
 from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_policy_notice
 from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation, related_decision_measurements
 from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
+from digital_twin.modules.notifications.domain.rule_entry_wait_presentation import entry_wait_presentation
 from digital_twin.modules.notifications.domain.relation_notice_focus import (
     evidence_removal_reason, focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
 )
@@ -30,7 +31,7 @@ from digital_twin.modules.notifications.domain.composed_rule_presentation import
 )
 
 
-VERSION = "compact-rulebox-v20"
+VERSION = "compact-rulebox-v21"
 
 MARKET_CHANGES = {
     "observed": "주가 흐름을 살펴볼 조건이 처음 확인됐습니다.",
@@ -427,6 +428,26 @@ def _observation_with_decision_context(observation, packet, brief, judgment, exp
 
 
 def compact_rulebox_summary(packet):
+    events = packet.get("customerEvents") or []
+    entry = next((e for e in events if e.get("purpose") == "entry-wait" and e.get("entryWaitState")), None)
+    if entry is None:
+        return _compact_rulebox_summary(packet)
+    display = entry_wait_presentation(entry)
+    remaining = [e for e in events if e is not entry]
+    if remaining:
+        combined = _compact_rulebox_summary({**packet, "customerEvents": remaining})
+        sections = [("entry-wait-change", display["title"], display["rows"]), *combined["sections"]]
+        return {**combined, "sections": sections}
+    return {"version": VERSION, "title": display["title"], "lead": display["lead"], "sections": [
+        ("notification-purpose", "이번 알림이 온 이유", ["새 시세에서 매수 대기 범위의 상태가 바뀌었습니다."]),
+        ("decision-impact", "비교 가격과 범위", display["rows"]),
+        ("decision-basis", "현재 검토 범위", [display["impact"]]),
+        ("current-snapshot", "시세 기준", [display["sourceTime"]]),
+        ("next-check-contract", "다음 확인", [display["check"]]),
+    ]}
+
+
+def _compact_rulebox_summary(packet):
     current, previous = packet.get("current") or {}, packet.get("previous") or {}
     events = packet.get("customerEvents") or []
     brief = current.get("decisionBrief") or {}

@@ -15,6 +15,7 @@ from digital_twin.modules.notifications.domain.rule_outcome_event import outcome
 from digital_twin.modules.notifications.domain.rule_policy_lifecycle import policy_lifecycle
 from digital_twin.modules.notifications.domain.rule_dispatch_validity import rule_event_proof
 from digital_twin.modules.notifications.domain.rule_context_event import context_rule_events
+from digital_twin.modules.notifications.domain.rule_entry_wait_event import entry_wait_events, entry_wait_observation
 from digital_twin.modules.notifications.domain.rule_strategy_event import strategy_phase_events
 from digital_twin.modules.notifications.domain.rule_notice_delivery_value import delivery_value
 
@@ -207,6 +208,7 @@ def relation_change_snapshot(context):
     return {
         "version": VERSION, "symbol": symbol,
         "proofIdentityVerified": identity_verified,
+        "entryWaitEvaluation": deepcopy(entry_wait_observation(relation)) if identity_verified else {},
         "accountId": str(case.get("accountId") or context.get("accountId") or ""),
         "worldId": str(world or ""),
         "market": str(subject.get("market") or facts.get("market") or ""),
@@ -280,6 +282,7 @@ def relation_change_evidence(context, baseline=None, *, require_recovery_receipt
     if current["proofIdentityVerified"]:
         events.extend(policy_events(current, previous))
         events.extend(context_rule_events(current, previous))
+        events.extend(entry_wait_events(current, previous))
         events.extend(strategy_phase_events(current, previous))
     if receipt_scope and current["proofIdentityVerified"]:
         events.extend(outcome_events(current, previous))
@@ -359,6 +362,7 @@ def relation_change_evidence(context, baseline=None, *, require_recovery_receipt
     return {"version": VERSION, "authority": "typedb-hypothesis-lifecycle", "eligible": bool(transitions or admitted_events),
             "reason": " · ".join(str(row.get("changeLabel") or row.get("reason") or "관계 상태 변경") for row in transitions)
             if transitions else ("등록된 가설의 확인 결과가 새로 저장됐습니다." if any(e.get("outcome") for e in admitted_events) else
+                                 "신규 매수 대기 조건이 바뀌었습니다." if any(e.get("entryWaitState") for e in admitted_events) else
                                  "새로운 시장 문맥이 확인됐습니다." if admitted_events and all(e.get('contextState') for e in admitted_events) else
                                  "단기 전략의 단계 조건이 새로 확인됐습니다." if any(e.get("strategyPhases") for e in admitted_events) else
                                  "관리 기준의 적용 상태가 달라졌습니다." if admitted_events else suppressed[0]["reason"] if suppressed else

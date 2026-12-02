@@ -39,6 +39,18 @@ def rule_event_proof(event, current):
     """Check native proof closure without inventing a missing rule or clock."""
     if event.get("outcome"):
         return {"allowed": True, "checks": [], "reasonCode": "", "reason": ""}
+    if event.get("purpose") == "entry-wait":
+        witness = event.get("entryWaitState") or {}
+        evaluation = current.get("entryWaitEvaluation") or {}
+        allowed = bool(current.get("proofIdentityVerified") and evaluation
+            and witness.get("level") in (evaluation.get("bands") or {})
+            and {k: v for k, v in witness.items() if k != "level"} == evaluation
+            and event.get("changeKind") == "entry-wait-" + str(evaluation.get("state") or "")
+            and event.get("sourceRuleIds") == [evaluation.get("ruleId")])
+        code = "" if allowed else "rule_dispatch_proof_missing"
+        failed = [] if allowed else [{"status": "missing-proof", "reasonCode": code}]
+        return {"allowed": allowed, "checks": failed, "reasonCode": code,
+                "reason": failure_description(failed[0]) if failed else ""}
     rules = {r["id"]: r for r in current.get("rules", [])}
     ids = event.get("sourceRuleIds") or []
     failed = []
@@ -138,9 +150,27 @@ def rule_dispatch_validity(packet, settings=None, now=None):
     clock = now or datetime.now(timezone.utc)
     clock = clock.replace(tzinfo=timezone.utc) if clock.tzinfo is None else clock.astimezone(timezone.utc)
     events = [e for e in packet.get("customerEvents", []) if e.get("eligible") and not e.get("outcome")]
-    rule_ids = sorted({rid for event in events for rid in event.get("sourceRuleIds", [])})
+    rule_ids = sorted({rid for event in events if event.get("purpose") != "entry-wait" for rid in event.get("sourceRuleIds", [])})
     rules = {r["id"]: r for r in current.get("rules", [])}
     checks = [check for event in events for check in rule_event_proof(event, current)["checks"]]
+    for event in events:
+        if event.get("purpose") != "entry-wait":
+            continue
+        state = event.get("entryWaitState") or {}
+        observed = timestamp(state.get("sourceAsOf"))
+        maximum = state.get("maxAgeMinutes")
+        age = (clock - observed).total_seconds() / 60 if observed else None
+        invalid = (age is None or age < 0 or type(maximum) not in (int, float)
+                   or not math.isfinite(maximum) or maximum <= 0)
+        expired = not invalid and age > maximum
+        checks.append({"ruleId": state.get("ruleId"), "source": "매수 대기 가격",
+                       "observedAt": state.get("sourceAsOf"), "maxAgeMinutes": maximum,
+                       "ageMinutes": round(age, 2) if age is not None else None,
+                       "status": "unusable" if invalid else "expired" if expired else "fresh",
+                       "failureKind": ("missing-source-clock" if age is None else "future-source-clock" if age < 0
+                                       else "invalid-validity-contract" if invalid else "source-age-exceeded" if expired else ""),
+                       "reasonCode": "rule_evidence_unavailable_at_dispatch" if invalid else
+                                     "rule_evidence_expired_at_dispatch" if expired else ""})
     for rid, stamp in sorted(set(_removal_deadlines(events, current.get("symbol")))):
         deadline = timestamp(stamp)
         if deadline is None or clock > deadline:

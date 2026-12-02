@@ -8,7 +8,7 @@ import json
 import time
 from typing import Dict, Iterable, Mapping
 
-from digital_twin.modules.notifications.contracts import management_observation_assessment, typedb_context_observation_contract, typedb_review_observation_contract
+from digital_twin.modules.notifications.contracts import entry_wait_events, management_observation_assessment, typedb_context_observation_contract, typedb_review_observation_contract
 from digital_twin.modules.market_data.contracts import freshness_from_snapshot_subject
 from digital_twin.modules.model_registry.contracts import relation_lifecycle_transition_contract
 from digital_twin.modules.reasoning.domain.independent_reasoning import IndependentReasoningRequest
@@ -215,6 +215,18 @@ class V2GraphDecisionCandidateBuilder:
         context_observation = typedb_context_observation_contract(contract_payload)
         policy_baseline = {}
         management = synthesis.management_decision or {}
+        if context_observation.get("messageClass") == "typedb-entry-wait-observation":
+            wait = relation["entryWaitEvaluation"]
+            reader = getattr(self.cadence.delivery_history_store, "entry_wait_receipt_baseline", None)
+            if callable(reader):
+                policy_baseline = reader(wait["accountId"], wait["symbol"], wait["worldId"])
+            if entry_wait_events({**wait, "proofIdentityVerified": True, "entryWaitEvaluation": wait}, policy_baseline):
+                severity = severity or "WATCH"
+            else:
+                # An unchanged wait must not mask a separate candidate.
+                contract_payload["ontologyRelationContext"].pop("entryWaitEvaluation", None)
+                relation = contract_payload["ontologyRelationContext"]
+                context_observation = typedb_context_observation_contract(contract_payload)
         if management.get('resolutions'):
             reader = getattr(self.cadence.delivery_history_store, 'rule_policy_receipt_baseline', None)
             if callable(reader):

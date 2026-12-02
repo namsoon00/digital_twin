@@ -201,4 +201,6 @@ def carry_intent_receipts(current, previous, events, job_id):
         if event.get("strategyPhases"):
             history[key].update({k: deepcopy(event.get(k)) for k in
                                 ("strategyId", "strategyPhases", "sourceRuleIds", "conditions")})
+        if event.get("entryWaitState"):
+            history[key]["entryWaitState"] = deepcopy(event["entryWaitState"])
     current["notificationIntentContinuity"] = dict(list(history.items())[-64:])

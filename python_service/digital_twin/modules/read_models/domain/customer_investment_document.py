@@ -792,7 +792,7 @@ def customer_investment_document_quality(
             issues.append("invalid-rule-check-sections")
         # Rule transitions and continuing restrictions have distinct roles;
         # neither is another current-market-data section.
-        extra = {"changed-rules", "remaining-policy", "rule-check-more"}
+        extra = {"changed-rules", "remaining-policy", "rule-check-more", "entry-wait-change"}
         if len([s for s in document.sections if s.key not in extra]) > (6 if rule_checks else 5):
             issues.append("compact-observation-too-many-sections")
     if "next-update" not in section_keys and not compact:

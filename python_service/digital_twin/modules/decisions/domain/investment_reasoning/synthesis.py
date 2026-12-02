@@ -279,7 +279,12 @@ def decision_synthesis_from_relation_context(
     opinion_rule_ids = set(_texts(
         opinion_assessment.get("ruleIds") or envelope.get("drivingRuleIds")
     ))
-    context_observation = typedb_context_observation_contract(relation)
+    # Entry-wait delivery is separate from the combined investment synthesis.
+    # The authored wait rule still participates through the graph's decision envelope.
+    decision_relation = relation
+    if relation.get("entryWaitEvaluation"):
+        decision_relation = {key: value for key, value in relation.items() if key != "entryWaitEvaluation"}
+    context_observation = typedb_context_observation_contract(decision_relation)
     selected_decision_effect = str(
         envelope.get("selectedDecisionEffect")
         or opinion_assessment.get("decisionEffect")

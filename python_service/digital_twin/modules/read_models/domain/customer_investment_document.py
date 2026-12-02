@@ -782,9 +782,14 @@ def customer_investment_document_quality(
         issues.append("missing-ai-action")
     compact = document.layout == "compact-rulebox-v1"
     if compact:
-        for key in ("notification-purpose", "decision-impact", "decision-basis", "current-snapshot", "next-check-contract"):
+        rule_checks = [s for s in document.sections if re.fullmatch(r"rule-check-\d+", s.key)]
+        required = ("current-snapshot",) if rule_checks else (
+            "notification-purpose", "decision-impact", "decision-basis", "current-snapshot", "next-check-contract")
+        for key in required:
             if key not in section_keys:
                 issues.append("missing-observation-" + key)
+        if rule_checks and (len(rule_checks) > 3 or any(len(s.rows) < 2 for s in rule_checks)):
+            issues.append("invalid-rule-check-sections")
         # Rule transitions and continuing restrictions have distinct roles;
         # neither is another current-market-data section.
         if len([s for s in document.sections if s.key not in {"changed-rules", "remaining-policy"}]) > 5:

@@ -157,7 +157,7 @@ function renderTypeDBRuleboxPanel() {
     '<div class="settings-note model-settings-note">',
     '<strong>TypeDB에서 규칙을 관리합니다.</strong>',
     runtimeRelease.backend === "compiled-rulebox-v1"
-      ? '<p>실시간 알림은 검증된 규칙을 경량 엔진에서 실행합니다. 규칙을 저장하면 조건·수치·추가·삭제를 검증한 뒤 새 운영 버전으로 전환합니다. 검증 실패 시 기존 버전을 유지합니다.</p>'
+      ? '<p>실시간 알림은 운영에 등록된 규칙의 조건을 평가합니다. 저장할 때는 조건·수치·추가·삭제가 새 버전에 제대로 반영되는지 검사합니다. 투자 성과는 규칙 버전별로 별도 평가합니다.</p>'
       : '<p>규칙 저장과 실행 이력을 관리합니다. TypeDB 연구용 실행은 저장된 사실과 규칙으로 연구 결과를 만듭니다.</p>',
     runtimeRelease.status === "current" ? '<p>저장된 규칙이 현재 운영에 반영되어 있습니다.</p>' : '',
     runtimeRelease.reason ? '<p class="lab-message caution">' + escapeHtml(runtimeRelease.reason) + '</p>' : '',
@@ -250,13 +250,17 @@ function renderTypeDBRuleboxRuleRow(rule) {
   var intent = claim.notificationIntent || claim.notification_intent || {};
   var purpose = intent.purpose || ({ "market-hypothesis": "hypothesis-evidence", "risk-invariant": "management-policy", "execution-feasibility": "execution-constraint", "data-reliability": "data-continuity", "causal-context": "context-evidence" }[claim.claimType] || "");
   var purposeLabel = { "hypothesis-evidence": "가설의 지지·반대 근거 변화", "management-policy": "관리 기준 적용·해제", "execution-constraint": "거래 제약 변화", "data-continuity": "원본 알림의 자료 확인", "context-evidence": "새 참고 근거", "internal-only": "웹 이력만 저장" }[purpose] || "목적 연결 미확인";
+  var predictive = knowledge.ruleKind === "predictive-hypothesis" || claim.claimType === "market-hypothesis";
+  var use = rule.enabled === false ? "중지" : (knowledge.decisionEligibility === "reference-only" ? "참고" :
+    (predictive ? "판단 근거 후보" : "조건 확인"));
   return [
     '<div class="source-row rulebox-rule-row">',
-    '<span>' + escapeHtml(rule.enabled === false ? "disabled" : (rule.action_group || rule.actionGroup || "enabled")) + '</span>',
+    '<span>' + escapeHtml(use) + '</span>',
     '<strong>' + escapeHtml(rule.label || rule.rule_id || rule.ruleId || "Rule") + '</strong>',
-    '<em>' + escapeHtml((rule.rule_id || rule.ruleId || "") + " · " + (knowledge.ruleKind || "역할 미지정") + " · " + (knowledge.theoryFamily || "이론 미지정") + " · " + (knowledge.validationStatus || "검증 미지정") + " · " + conditions.length + " conditions · " + (relationTypes.join(", ") || derivations.length + " derivations")) + '</em>',
+    '<em>' + escapeHtml((rule.rule_id || rule.ruleId || "") + " · " + conditions.length + "개 조건 · " + (relationTypes.join(", ") || derivations.length + "개 연결")) + '</em>',
     renderRecordChangedAt(rule),
     '<small>' + escapeHtml("알림 목적: " + purposeLabel + (intent.purpose ? " · 규칙에 직접 설정" : " · 저장된 가설 계약 기준") + (intent.customerQuestion ? " · " + intent.customerQuestion : "")) + '</small>',
+    predictive ? '<small>성과 평가 · 같은 버전의 과거·모의 결과를 별도로 확인</small>' : '',
     '</div>'
   ].join("");
 }

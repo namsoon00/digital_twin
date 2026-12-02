@@ -281,7 +281,6 @@ def decision_brief_presentation(packet):
     if brief.get("qualificationPending"):
         reasons.append("·".join(candidates) + "는 규칙이 제시한 후보입니다. 근거 가설의 검증이 끝나지 않아 매매 의견으로 확정하지 않았습니다.")
     qualification = qualification_rows(current, brief)
-    reasons.extend(qualification)
     if qualification:
         rechecks.append("대응 판단을 다시 확인할 조건: 규칙에 필요한 최신 원천 자료와 가설별 운영 검증 기준을 모두 확인해야 합니다. 시세 갱신이나 결과 건수 충족만으로 매매 판단이 확정되지는 않습니다.")
     if brief.get("comparisonRequired"):
@@ -297,5 +296,6 @@ def decision_brief_presentation(packet):
         ("decision-guidance", "지금 적용할 대응과 점검", _unique(guidance)),
         ("decision-basis", "내 관리 기준과 비교", _unique(basis)),
         ("decision-review", "대응 판단과 남은 조건" if candidates else ("유지·축소" if held else "매매 여부") + "를 결정하지 못한 이유", _unique(reasons)),
+        ("decision-qualification", "가설의 성과 검증", qualification),
         ("decision-recheck", "관리 기준을 다시 볼 조건", _unique(rechecks)),
     ]}

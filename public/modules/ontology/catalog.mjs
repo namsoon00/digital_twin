@@ -178,7 +178,7 @@ function ontologyCatalogRowPresentation(section, row) {
       (row.triggerFamilies || []).slice(0, 2).join(" / ") || "트리거 없음",
       ((row.statisticalSignalContract || {}).migrationState || "통계 전환 해당 없음")
     ].join(" · "),
-    side: row.enabled === false ? "중지" : (row.knowledgeValidationStatus || "사용")
+    side: (row.ruleReview || {}).conditionUse || (row.enabled === false ? "중지" : "사용")
   };
   if (section === "hypotheses") return {
     title: [row.symbol, row.scope === "market" ? "시장 가설" : "계정 가설"].filter(Boolean).join(" · ") || row.lifecycleId,
@@ -246,18 +246,21 @@ function renderOntologyCatalogLineage() {
   var lineage = payload.lineage || {};
   var selectedItem = (payload.selection || {}).item || {};
   var knowledge = selectedItem.knowledgeBasis || {};
+  var review = selectedItem.ruleReview || {};
   var statisticalContract = selectedItem.statisticalSignalContract || {};
   var executionUnit = selectedItem.executionUnit && typeof selectedItem.executionUnit === "object" ? selectedItem.executionUnit : {};
   var references = Array.isArray(knowledge.references) ? knowledge.references : [];
   var knowledgeDetail = knowledge.ruleKind ? [
     '<section class="ontology-rule-knowledge">',
-    '<header><strong>규칙의 이론·검증 근거</strong><span>' + escapeHtml(knowledge.decisionEligibility || "") + '</span></header>',
+    '<header><strong>규칙의 사용 범위와 성과 검증</strong></header>',
     '<div class="ontology-rule-knowledge-grid">',
     '<p><span>역할</span><strong>' + escapeHtml(knowledge.ruleKind) + '</strong></p>',
     '<p><span>소유 모듈</span><strong>' + escapeHtml(knowledge.owner || "-") + '</strong></p>',
     '<p><span>이론 계열</span><strong>' + escapeHtml(knowledge.theoryFamily || "-") + '</strong></p>',
     '<p><span>투자 논지</span><strong>' + escapeHtml(knowledge.thesisFamily || "-") + '</strong></p>',
-    '<p><span>검증 상태</span><strong>' + escapeHtml(knowledge.validationStatus || "-") + '</strong></p>',
+    '<p><span>현재 사용 범위</span><strong>' + escapeHtml(review.conditionUse || "-") + '</strong></p>',
+    '<p><span>성과 검증</span><strong>' + escapeHtml(review.outcomeReview || "-") + '</strong></p>',
+    '<p><span>조건 실행 검증</span><strong>' + escapeHtml(knowledge.validationStatus === "validated-deterministic" ? "동일한 자료로 조건 판정 재현 가능" : knowledge.validationStatus || "-") + '</strong></p>',
     '<p><span>임계값 출처</span><strong>' + escapeHtml(knowledge.thresholdOrigin || "-") + '</strong></p>',
     '<p><span>가설 생성</span><strong>' + escapeHtml(knowledge.requiresHypothesis ? "예" : "아니오") + '</strong></p>',
     '<p><span>입력 계약</span><strong>' + escapeHtml(knowledge.inputContract || "-") + '</strong></p>',
@@ -266,7 +269,12 @@ function renderOntologyCatalogLineage() {
     '<p><span>전환 처리</span><strong>' + escapeHtml(knowledge.migrationDisposition || "-") + '</strong></p>',
     '</div>',
     '<p class="ontology-rule-knowledge-explanation">' + escapeHtml(knowledge.plainLanguageBasis || "근거 설명이 없습니다.") + '</p>',
-    references.length ? '<div class="ontology-rule-references">' + references.map(function (item) { return '<a href="' + escapeHtml(item.url || "#") + '" target="_blank" rel="noopener noreferrer"><strong>' + escapeHtml(item.title || item.referenceId) + '</strong><span>' + escapeHtml(item.claim || item.applicability || "") + '</span></a>'; }).join("") + '</div>' : '<p class="subtle">연결된 외부 연구 문헌이 없습니다. 내부 정책 또는 운영 계약 기반 규칙입니다.</p>',
+    review.researchScope ? '<p class="subtle">' + escapeHtml(review.researchScope) + '</p>' : "",
+    references.length ? '<div class="ontology-rule-references">' + references.map(function (item) {
+      return '<a href="' + escapeHtml(item.url || "#") + '" target="_blank" rel="noopener noreferrer"><strong>'
+        + escapeHtml(item.title || item.referenceId) + '</strong><span>'
+        + escapeHtml([item.claim, item.applicability].filter(Boolean).join(" ")) + '</span></a>';
+    }).join("") + '</div>' : "",
     '</section>'
   ].join("") : "";
   var statisticalDetail = statisticalContract.version ? [

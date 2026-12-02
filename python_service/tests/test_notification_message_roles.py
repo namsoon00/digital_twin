@@ -130,7 +130,7 @@ class NotificationMessageRoleTests(unittest.TestCase):
         frozen = deepcopy(packet)
         summary = compact_rulebox_summary(packet)
         sections = {key: rows for key, _, rows in summary["sections"]}
-        self.assertIn("체결강도 100 → 120 / 기준 110 이상", " ".join(sections["decision-impact"]))
+        self.assertIn("체결강도 120 · 기준 110 이상 · 충족 (이전 알림 100)", " ".join(sections["decision-impact"]))
         self.assertNotIn("-15%", " ".join(sections["decision-impact"]))
         self.assertIn("지지 근거 추가", " ".join(sections["changed-rules"]))
         self.assertEqual(frozen, packet)
@@ -148,8 +148,8 @@ class NotificationMessageRoleTests(unittest.TestCase):
         packet["previous"]["rules"] = [{**r, "conditions": [{**r["conditions"][0], "observedValue": 95}]} for r in rules]
         summary = compact_rulebox_summary(packet)
         text = "\n".join(row for _, _, rows in summary["sections"] for row in rows)
-        self.assertIn("체결 회복 조건: 체결강도 95 → 120 / 기준 100 이상", text)
-        self.assertIn("체결 확대 조건: 체결강도 95 → 120 / 기준 115 이상", text)
+        self.assertIn("체결 회복 조건 · 체결강도 120 · 기준 100 이상 · 충족 (이전 알림 95)", text)
+        self.assertIn("체결 확대 조건 · 체결강도 120 · 기준 115 이상 · 충족 (이전 알림 95)", text)
         # A lifecycle may still reference both rules while only one changed.
         packet["customerEvents"][0]["ruleComparisons"] = [{"ruleId": "b"}]
         summary = compact_rulebox_summary(packet)

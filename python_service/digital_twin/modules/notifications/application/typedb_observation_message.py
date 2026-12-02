@@ -1012,6 +1012,18 @@ def typedb_observation_telegram_message(
             if brief and all(brief.get(k) == current.get(k) for k in ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")):
                 summary_packet = {**relation_packet, "current": {**current, "decisionBrief": brief}}
         compact = compact_rulebox_summary(summary_packet)
+        if compact.get("ruleChecks"):
+            rows = tuple(CustomerInvestmentSection(
+                "rule-detail-" + str(i), rule["title"],
+                tuple(filter(None, (rule["state"], rule["role"], rule["meaning"])))
+                + tuple(rule["values"] or ["이번 판정의 비교 수치가 확인되지 않았습니다."])
+                + tuple("다음 확인 · " + check for check in rule["checks"])
+                + ("과거 성과 · " + rule["performance"],),
+            ) for i, rule in enumerate(compact["ruleChecks"], 1))
+            # Rule-specific outcomes are already explained with their own witness.
+            normalized = normalized_customer_investment_document(replace(normalized, sections=(
+                *rows, *(section for section in normalized.sections if section.key != "decision-qualification"),
+            )))
         context["customerInvestmentDetailDocument"] = normalized.to_dict()
         context["customerInvestmentDetailText"] = render_customer_investment_document(normalized)
         context["customerInvestmentDetailDocumentQuality"] = customer_investment_document_quality(normalized)
@@ -1024,6 +1036,6 @@ def typedb_observation_telegram_message(
     context["customerInvestmentDocument"] = normalized.to_dict()
     context["customerInvestmentDocumentQuality"] = customer_investment_document_quality(
         normalized, required_sections=("notification-purpose", "decision-impact", "next-check-contract")
-        if relation_packet.get("customerEvents") else (),
+        if relation_packet.get("customerEvents") and not (context.get("ruleboxNotificationSummary") or {}).get("ruleChecks") else (),
     )
     return render_customer_investment_document(normalized)

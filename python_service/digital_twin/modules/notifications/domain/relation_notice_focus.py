@@ -23,6 +23,18 @@ RULE_WORDS = {
     "관심 종목 + 기간 회복/매집 -> 진입 관찰 추론: 과도한 가격 이탈이 기준 경로로 수렴":
         ("저점 이후 주가 회복 확인", "최근 저점에서 주가가 얼마나 회복했고, 이후에도 오르는 흐름이 이어지는지 봅니다."),
 }
+RULE_NAMES = {
+    "graph.price.reclaim.thesis_support.v1": "이동평균 위 주가 확인",
+    "graph.watchlist.pullback.entry.v1": "평균 가격 근처에서 매수 대기",
+    "graph.watchlist.temporal.recovery_entry.v1": "저점 이후 주가 회복",
+}
+
+
+def rule_display_name(rule, fallback="연결된 조건"):
+    claim = rule.get("claimContract") or {}
+    label = rule.get("label")
+    return RULE_NAMES.get(rule.get("id")) or RULE_WORDS.get(claim.get("statement"), ("", ""))[0] or (
+        label if label and label != rule.get("id") else fallback)
 
 
 def notice_rule_ids(event):
@@ -132,7 +144,7 @@ def changed_rule_rows(packet):
                       and not witness.get("referenceOnly") and event_aligned)
             role = _role(event, rid, kinds, brief) if proven else ""
             meaning = _meaning(rule, event) if event_aligned else ""
-            short_name = RULE_WORDS.get((rule.get("claimContract") or {}).get("statement"), (label, ""))[0]
+            short_name = rule_display_name(rule, label)
             rows.append({"ruleId": rid, "eventId": event.get("eventId"), "state": own_state, "role": role,
                          "label": label, "meaning": meaning,
                          "text": str(short_name) + " · " + own_state + (" — " + meaning if meaning else "")})

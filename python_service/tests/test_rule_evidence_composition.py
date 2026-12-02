@@ -636,6 +636,62 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("아래쪽 경계(현재 $178.84)", checks)
         self.assertIn("20일 구간 후반의 주가 상승", checks)
 
+    def test_grouped_rule_alert_uses_exact_rule_revision_for_performance(self):
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+        from digital_twin.modules.read_models.contracts import (
+            CustomerInvestmentDocument, CustomerInvestmentSection,
+            normalized_customer_investment_document, customer_investment_document_quality,
+        )
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects",
+                     checks=[{"ruleId": RATE, "decisionEffect": "defer"}])
+        brief["judgment"]["responsePlan"] = {
+            **IDENTITY, "authority": "typedb-materialized-synthesis", "version": "native-response-plan-v2",
+            "pendingCandidates": [{"action": "BUY", "supportingRuleIds": [RELATIVE], "executionEligible": False}],
+        }
+        next(row for row in current["facts"] if row["id"] == "quantity")["value"] = 0
+        next(row for row in current["facts"] if row["id"] == "currentPrice")["value"] = 181.22
+        current["facts"].append({"id": "ma60", "value": 180.6512})
+        for rule in current["rules"]:
+            rule["matched"] = True
+            rule["claimContract"] = {"claimType": "market-hypothesis", "ruleId": rule["id"],
+                                     "claimContractId": "claim:" + rule["id"], "ruleFingerprint": "v1"}
+        for group in brief["judgment"]["evidenceComposition"]["evidenceGroups"]:
+            rid = group["ruleId"]
+            if rid == RATE:
+                measurements = [{"conditionId": "band", "evidenceId": "stock:NVDA#ma60", "field": "ma60Distance",
+                                 "observedValue": .31, "operator": op, "expectedValue": value,
+                                 "provenance": {"sourceAsOf": AT}} for op, value in ((">=", -1), ("<=", 1.5))]
+                group["sourceMeasurements"] = measurement_packet(rid, "NVDA", "model", "feature", AT, measurements)
+        claim = next(r["claimContract"] for r in current["rules"] if r["id"] == RELATIVE)
+        current["hypotheses"] = [{"id": "hypothesis:relative", "ruleIds": [RELATIVE, RATE],
+                                  "claimContract": deepcopy(claim),
+                                  "qualification": {"decisiveOutcomeCount": 7, "directionalHitRate": .428571,
+                                                    "policy": {"activeFloor": 12, "activeMinHitRate": .6}}}]
+
+        summary = compact_rulebox_summary(packet)
+        self.assertNotIn("적중률", summary["lead"])
+        change, context = summary["ruleChecks"]
+        self.assertEqual((RELATIVE, True), (change["ruleId"], change["trigger"]))
+        self.assertEqual((RATE, False), (context["ruleId"], context["trigger"]))
+        self.assertIn("$183.36", context["checks"][0])
+        self.assertTrue(all("미국 10년" not in value for value in change["values"]))
+        self.assertIn("42.86%", change["performance"])
+        self.assertNotIn("42.86%", context["performance"])
+        document = normalized_customer_investment_document(CustomerInvestmentDocument(
+            role="typedb-observation", headline="🔗 관계 변화 · 테스트", lead=summary["lead"], layout="compact-rulebox-v1",
+            sections=tuple(CustomerInvestmentSection(key, title, tuple(rows)) for key, title, rows in summary["sections"]),
+        ))
+        self.assertEqual("passed", customer_investment_document_quality(document)["status"])
+        self.assertNotIn("적중률", str(summary["sections"]))
+        current["hypotheses"][0]["claimContract"]["ruleFingerprint"] = "old"
+        self.assertIn("개별 성과 기록이 없습니다", compact_rulebox_summary(packet)["ruleChecks"][0]["performance"])
+        event["worldId"] = "other"
+        self.assertNotIn("ruleChecks", compact_rulebox_summary(packet))
+
     def test_rule_alert_separates_failed_conditions_from_current_confirmations(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
         packet = observation_packet()

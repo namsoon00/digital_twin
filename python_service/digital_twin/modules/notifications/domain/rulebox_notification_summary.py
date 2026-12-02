@@ -14,6 +14,7 @@ from digital_twin.modules.notifications.domain.rule_event_presentation import (
 from digital_twin.modules.notifications.domain.rule_policy_lifecycle import release_conclusion
 from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_policy_notice
 from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation, related_decision_measurements
+from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 from digital_twin.modules.notifications.domain.relation_notice_focus import (
     focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
 )
@@ -29,7 +30,7 @@ from digital_twin.modules.notifications.domain.composed_rule_presentation import
 )
 
 
-VERSION = "compact-rulebox-v17"
+VERSION = "compact-rulebox-v18"
 
 MARKET_CHANGES = {
     "observed": "주가 흐름을 살펴볼 조건이 처음 확인됐습니다.",
@@ -385,7 +386,22 @@ def _decision_validation(lead, explanation):
     return lead, list(limits.values())
 
 
-def _observation_with_decision_context(observation, current, brief, judgment, events, explanation, currency):
+def _current_use_lead(lead, explanation):
+    price_wait = explanation.get("buyPriceWait")
+    if price_wait and (lead == BUY_VALIDATION_PENDING_LEAD
+                       or (explanation.get("range") and lead.startswith("지금은 흐름을 더 지켜볼 단계입니다."))):
+        return "신규 매수 보류 · " + price_wait
+    if lead == BUY_VALIDATION_PENDING_LEAD:
+        return "신규 매수 보류 · 진입 근거의 성과를 검증 중입니다."
+    return lead
+
+
+def _observation_with_decision_context(observation, packet, brief, judgment, explanation, currency):
+    grouped = grouped_rule_notice(observation, packet, judgment, currency,
+                                  lead=_current_use_lead(observation["lead"], explanation))
+    if grouped is not observation:
+        return grouped
+    current, events = packet.get("current") or {}, packet.get("customerEvents") or []
     extra = related_decision_measurements(current, brief, judgment, events, currency)
     lead, limits = _decision_validation(observation["lead"], explanation)
     sections = []
@@ -431,7 +447,7 @@ def compact_rulebox_summary(packet):
     observation = observation_digest(packet, judgment, currency, VERSION) or correction_digest(packet, judgment, currency, VERSION)
     if observation and not any(row.get("decisionEffect") == "defer" for row in brief.get("checks") or []):
         explanation = action_explanation(current, brief, judgment, [], currency)
-        return _observation_with_decision_context(observation, current, brief, judgment, events, explanation, currency)
+        return _observation_with_decision_context(observation, packet, brief, judgment, explanation, currency)
     released_lead = release_conclusion(packet)
     lead = released_lead or policy_lead or _conclusion(judgment, events)
     impact = ((packet.get('policyLifecycle') or {}).get('decisionImpact') or {}) if judgment else {}
@@ -448,7 +464,7 @@ def compact_rulebox_summary(packet):
     explanation = action_explanation(current, brief, judgment, selections, currency) if evidence_only and not context_only else {}
     focused_wait = explanation.get("range") and len(selections) == 2 and len(events) == 1 and not failed and not action and not policy_lead
     if observation and not focused_wait:
-        return _observation_with_decision_context(observation, current, brief, judgment, events, explanation, currency)
+        return _observation_with_decision_context(observation, packet, brief, judgment, explanation, currency)
     if hypothesis_change:
         opposing = any(r.get("opposingDirections") for r in saved_composition(judgment).get("relationships") or [])
         rule_ids = {rid for event in events for rid in notice_rule_ids(event)}
@@ -540,6 +556,7 @@ def compact_rulebox_summary(packet):
         measurement_rows.extend(measurements.splitlines())
     if missing:
         measurement_rows.insert(0, "조건을 충족하지 않은 시점의 " + "·".join(missing) + " 수치는 확인할 수 없습니다.")
+    current_use_lead = _current_use_lead(lead, explanation)
     lead, limits = _decision_validation(lead, explanation)
     decision_rows = [together, *limits]
     show_wait = focused_wait and not opposing
@@ -551,9 +568,10 @@ def compact_rulebox_summary(packet):
         decision_rows = explanation["support"] + limits
         if not decision_rows:
             decision_rows = [together]
-    return focus_relation_notice(bind_policy_notice({"version": VERSION, "lead": lead, "judgment": judgment, "decisionImpact": impact,
+    summary = focus_relation_notice(bind_policy_notice({"version": VERSION, "lead": lead, "judgment": judgment, "decisionImpact": impact,
         "sections": [("notification-purpose", "알림 이유", [purpose]),
                      ("decision-impact", "현재가와 대기 범위" if show_wait else "핵심 수치", measurement_rows),
                      ("decision-basis", "매수세와 검증 결과" if show_wait and limits else "함께 보면", decision_rows),
                      ("current-snapshot", "현재", [quote_only if evidence_only else market]),
                      ("next-check-contract", "다음 확인", next_rows or [next_text])]}, packet), packet)
+    return grouped_rule_notice(summary, packet, judgment, currency, lead=current_use_lead)

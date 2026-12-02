@@ -1,15 +1,15 @@
-const SHELL_CACHE = "orbit-alpha-shell-modules-69bf4e42832cf4c8";
+const SHELL_CACHE = "orbit-alpha-shell-modules-3c3cffe0eb9cc2f2";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./favicon.svg",
-  "./styles.css?v=modules-69bf4e42832cf4c8",
-  "./console-workspaces.css?v=modules-69bf4e42832cf4c8",
-  "./app-default-settings.js?v=modules-69bf4e42832cf4c8",
-  "./console-workspaces.js?v=modules-69bf4e42832cf4c8",
-  "./web-runtime.js?v=modules-69bf4e42832cf4c8",
-  "./app.js?v=modules-69bf4e42832cf4c8",
+  "./styles.css?v=modules-3c3cffe0eb9cc2f2",
+  "./console-workspaces.css?v=modules-3c3cffe0eb9cc2f2",
+  "./app-default-settings.js?v=modules-3c3cffe0eb9cc2f2",
+  "./console-workspaces.js?v=modules-3c3cffe0eb9cc2f2",
+  "./web-runtime.js?v=modules-3c3cffe0eb9cc2f2",
+  "./app.js?v=modules-3c3cffe0eb9cc2f2",
   "./icons/house.svg",
   "./icons/chart-no-axes-combined.svg",
   "./icons/brain-circuit.svg",

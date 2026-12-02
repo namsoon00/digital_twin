@@ -265,6 +265,22 @@ class OntologyCatalogQueryService:
         if not manifest:
             manifest = rule_domain_manifest(raw)
         knowledge_basis = resolved_rule_knowledge_basis(raw).to_dict()
+        rule_kind = knowledge_basis["ruleKind"]
+        predictive = rule_kind == "predictive-hypothesis"
+        reference_only = knowledge_basis["decisionEligibility"] == "reference-only"
+        research = [r for r in knowledge_basis["references"] if r.get("sourceType") == "peer-reviewed-research"]
+        use = "중지" if not raw.get("enabled", True) else (
+            "시장 상황 참고" if reference_only else "조건 관찰 및 판단 근거 후보" if predictive else {
+                "policy-constraint": "계좌 관리 기준",
+                "execution-gate": "거래 실행 조건",
+                "data-quality-gate": "자료 사용 조건",
+            }.get(rule_kind, "조건 관찰"))
+        review = {
+            "conditionUse": use,
+            "outcomeReview": ("같은 규칙 버전의 과거·모의 성과로 별도 평가" if predictive else "계약 조건 검증 대상"),
+            "researchScope": ("가설의 배경 연구 · 현재 임계값과 보유 기간은 별도 검증"
+                              if research else "연결된 연구 문헌 없음" if predictive else ""),
+        }
         return {
             "id": rule_id,
             "type": "rule",
@@ -295,6 +311,7 @@ class OntologyCatalogQueryService:
             "executionUnit": item_dict(manifest.get("executionUnit")),
             "lifecycleClass": text(manifest.get("lifecycleClass")),
             "knowledgeBasis": knowledge_basis,
+            "ruleReview": review,
             "ruleKind": text(knowledge_basis.get("ruleKind")),
             "owner": text(knowledge_basis.get("owner")),
             "inputContract": text(knowledge_basis.get("inputContract")),
@@ -617,6 +634,7 @@ class OntologyCatalogQueryService:
                 "incrementalEligible",
                 "owner", "theoryFamily", "thesisFamily", "knowledgeValidationStatus",
                 "decisionEligibility", "requiresHypothesis",
+                "ruleReview",
             ]
             if key in row
         } | {

@@ -12,9 +12,10 @@ from .rule_event_presentation import ACTION_LABELS, horizon_label
 from .rule_observation_digest import compact_market_values, measured_bands, measurement_next_rows
 
 
+BUY_WAIT_RULE = "graph.watchlist.pullback.entry.v1"
 RULE_MEANINGS = {
     "graph.price.reclaim.thesis_support.v1": "주가가 이동평균 위에 있는지 봅니다.",
-    "graph.watchlist.pullback.entry.v1": "주가가 평균선 주변의 대기 범위에 있는지 봅니다.",
+    BUY_WAIT_RULE: "주가가 평균선 주변의 대기 범위에 있는지 봅니다.",
     "graph.watchlist.temporal.recovery_entry.v1": "저점에서 반등한 뒤 상승이 이어지는지 봅니다.",
 }
 
@@ -52,7 +53,7 @@ def _performance(rule, current):
 def _role(rule_id, brief, changes):
     if not changes or all(row["state"] in {"처음 확인", "조건 충족", "지지 근거 추가"} for row in changes):
         if any(row.get("ruleId") == rule_id and row.get("decisionEffect") == "defer" for row in brief.get("checks") or []):
-            return "매수 대기 조건"
+            return "매수 대기 조건" if rule_id == BUY_WAIT_RULE else "추가 확인 조건"
         names = [ACTION_LABELS[row["action"]] for key in ("candidates", "unavailableCandidates")
                  for row in brief.get(key) or [] if row.get("ruleId") == rule_id
                  and row.get("decisionEffect") == "support"

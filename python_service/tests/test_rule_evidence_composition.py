@@ -677,6 +677,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         change, context = summary["ruleChecks"]
         self.assertEqual((RELATIVE, True), (change["ruleId"], change["trigger"]))
         self.assertEqual((RATE, False), (context["ruleId"], context["trigger"]))
+        self.assertEqual("추가 확인 조건", context["role"])
         self.assertIn("$183.36", context["checks"][0])
         self.assertTrue(all("미국 10년" not in value for value in change["values"]))
         self.assertIn("42.86%", change["performance"])

@@ -1,7 +1,7 @@
 """Present the purpose, evidence role and consequence of a customer event."""
 
 from .relation_observation_language import hypothesis_words
-from .observation_market_snapshot import clock, decimal
+from .observation_market_snapshot import clock, decimal, numeric, snapshot_facts
 
 
 PURPOSE_LABELS = {"hypothesis-evidence": "가설 재점검", "management-policy": "관리 기준 점검",
@@ -80,7 +80,22 @@ def event_conclusion(event, *, include_qualification=True):
         "‘" + name + "’" + meanings.get(event.get("changeKind"), "의 근거를 다시 점검합니다.")]))
 
 
-def event_impact(event, brief=None, *, changes_only=False):
+def _unheld_watchlist_review(event, current, before, after):
+    if (set(before.get("candidateActions") or []) != {"BUY", "HOLD"}
+            or set(after.get("candidateActions") or []) != {"BUY"}
+            or after.get("finalActionSelected") is not False or "BUY" in (after.get("blockedActions") or [])
+            or not current or current.get("proofIdentityVerified") is not True):
+        return ""
+    scope = ("symbol", "accountId", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")
+    if any(not current.get(k) or event.get(k) != current[k] for k in scope):
+        return ""
+    facts = snapshot_facts(current)
+    if facts.get("source") == "watchlist" and numeric(facts.get("quantity")) == 0:
+        return "현재 보유하지 않은 관심종목입니다. 신규 매수 후보로 계속 검토하지만 매수가 결정된 것은 아닙니다."
+    return ""
+
+
+def event_impact(event, brief=None, *, changes_only=False, current=None):
     if event.get('contextState'):
         return '관측된 시장 상태를 안내합니다. 이 규칙은 매수·매도나 보유 유지 판단을 정하지 않습니다.'
     impact = event.get("decisionImpact") or {}
@@ -99,7 +114,9 @@ def event_impact(event, brief=None, *, changes_only=False):
         if before.get("candidateActions") != after.get("candidateActions"):
             removed = set(before.get("candidateActions") or []) - set(after.get("candidateActions") or [])
             unavailable = {row.get("action") for row in (brief or {}).get("unavailableCandidates", [])}
-            if changes_only:
+            if review := _unheld_watchlist_review(event, current, before, after):
+                parts.append(review)
+            elif changes_only:
                 added = set(after.get("candidateActions") or []) - set(before.get("candidateActions") or [])
                 for ending, changed in ((" 검토 후보가 새로 생겼습니다.", added),
                                         (" 후보가 이번 검토 대상에서 빠졌습니다.", removed)):
@@ -165,9 +182,9 @@ def tracking_rows(events):
     return list(dict.fromkeys(result))
 
 
-def customer_event_summary(events, brief=None):
+def customer_event_summary(events, brief=None, *, current=None):
     conclusions = list(dict.fromkeys(event_conclusion(e) for e in events))
-    impacts = list(dict.fromkeys(event_impact(e, brief) for e in events))
+    impacts = list(dict.fromkeys(event_impact(e, brief, current=current) for e in events))
     purposes = list(dict.fromkeys(PURPOSE_LABELS.get(e.get("purpose"), "근거 변화 확인") for e in events))
     return {"title": " · ".join(purposes[:2]), "lead": " ".join(conclusions[:2]),
             "sections": [("notification-purpose", "이번 알림의 목적", conclusions),

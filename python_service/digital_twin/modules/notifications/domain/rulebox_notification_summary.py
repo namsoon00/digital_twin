@@ -532,7 +532,7 @@ def _compact_rulebox_summary(packet):
     remaining = _unique(r.get('label') for r in impact.get('remainingResponses') or [])
     pending_change = _pending_action_line(events, plan) if evidence_only else ""
     if evidence_only:
-        changes = _unique(event_impact(e, brief, changes_only=True) for e in events
+        changes = _unique(event_impact(e, brief, changes_only=True, current=current) for e in events
                           if (e.get("decisionImpact") or {}).get("status") == "changed")
         exclusions = _unique(qualification_notice(e) for e in events
                              if ((e.get("hypothesis") or {}).get("qualification") or {}).get("status") == "quarantined")

@@ -123,7 +123,7 @@ def _alert_reason(events, current, groups, *, rate_and_stock):
     if all((event.get("decisionImpact") or {}).get("status") == "unchanged" for event in events):
         reason += " 새로 정한 매매 대응은 없습니다."
     else:
-        effects = {event_impact(e, changes_only=True) for e in events if (e.get("decisionImpact") or {}).get("status") == "changed"}
+        effects = {event_impact(e, changes_only=True, current=current) for e in events if (e.get("decisionImpact") or {}).get("status") == "changed"}
         if len(effects) == 1 and (effect := effects.pop()):
             reason += " " + effect.replace(". · ", ". ")
     return reason

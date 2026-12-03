@@ -25,6 +25,29 @@ def price_job(event):
 
 
 class NotificationMessageRoleTests(unittest.TestCase):
+    def test_removed_hold_is_not_a_position_change_for_an_unheld_watchlist_subject(self):
+        from digital_twin.modules.notifications.domain.rule_event_presentation import event_impact
+
+        scope = dict(accountId="test", worldId="world", symbol="TEST", inferenceGenerationId="generation",
+                     sourceAboxSnapshotId="snapshot")
+        impact = {"status": "changed", "previous": {"candidateActions": ["BUY", "HOLD"]},
+                  "current": {"candidateActions": ["BUY"], "finalActionSelected": False, "qualificationPending": True}}
+        event = {**scope, "decisionImpact": impact}
+        def render(quantity, compact, **overrides):
+            snapshot = {**scope, "proofIdentityVerified": True, "facts": [
+                {"id": "quantity", "value": quantity}, {"id": "source", "value": "watchlist"}], **overrides}
+            return event_impact(event, current=snapshot, changes_only=compact)
+
+        for compact in (False, True):
+            text = render(0, compact)
+            self.assertIn("현재 보유하지 않은 관심종목", text)
+            self.assertIn("신규 매수 후보로 계속 검토", text)
+            self.assertNotIn("보유 유지", text)
+            for quantity in (None, 0.5):
+                self.assertIn("보유 유지", render(quantity, compact))
+            self.assertNotIn("현재 보유하지 않은", render(0, compact, accountId="other"))
+        self.assertEqual(["BUY", "HOLD"], impact["previous"]["candidateActions"])
+
     def test_current_data_survives_producer_queue_and_final_template_without_live_reads(self):
         coverage = {
             "investor": {"observedFields": ["foreignNetVolume", "institutionNetVolume", "individualNetVolume"],

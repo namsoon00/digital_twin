@@ -774,6 +774,9 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("어떤 수치가 기준을 다시 넘었는지 알 수 없습니다", reason)
         self.assertNotIn("외부 시장의 위험 전달 가능성", reason)
         self.assertIn("2026-08-07 자료", str(summary["ruleChecks"]))
+        companion = next(g for g in summary["ruleChecks"] if g["ruleId"] == RELATIVE)
+        self.assertIn(companion["values"][0], summary["ruleDecisionStory"]["evidenceReason"])
+        self.assertIn("원인을 특정할 수 없습니다", reason)
 
         # A price witness from another rule and a stale stock quote cannot supply this sentence.
         measure(RELATIVE, [price])

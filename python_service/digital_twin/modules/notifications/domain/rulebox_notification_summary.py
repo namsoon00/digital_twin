@@ -452,18 +452,16 @@ def compact_rulebox_summary(packet):
             return summary
         story = summary.get("ruleDecisionStory") or {}
         sections = []
+        review = summary.get("reviewContext", [summary["lead"]]) if change["finalAction"] == "NO_ACTION" else []
+        review_key = ("decision-basis" if any(k == "decision-basis" for k, _, _ in summary["sections"])
+                      else "next-check-contract")
         for key, title, rows in summary["sections"]:
             if key == "notification-purpose" and story.get("evidenceReason"):
                 rows = [story["evidenceReason"]]
+            if key == review_key and review:
+                title = "현재 검토 조건" if key == "decision-basis" else "검토 조건과 다음 확인"
+                rows = list(dict.fromkeys([*review, *rows]))
             sections.append((key, title, rows))
-            if key == "notification-purpose" and change["finalAction"] == "NO_ACTION":
-                # Keep specific restrictions, price bands and per-rule outcome
-                # counts, rather than letting qualification become the headline.
-                details = summary.get("reviewContext")
-                if details is None:
-                    details = [summary["lead"]]
-                if details:
-                    sections.append(("review-context", "검토에 남은 조건", details))
         if story:
             summary = {**summary, "ruleDecisionStory": {**story, "reason": story["evidenceReason"]}}
         return {**summary, "decisionChange": change, "title": change["title"],

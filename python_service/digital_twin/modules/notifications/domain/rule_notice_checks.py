@@ -136,6 +136,15 @@ def _alert_reason(events, current, groups, *, rate_and_stock):
         reason = removal
     elif rate_and_stock and kinds <= CONFIRMING_KINDS:
         reason = ("신호가 다시 확인됐습니다. " if kinds == {"reactivated"} else "") + "금리와 주가는 각각 현재 기준을 충족합니다."
+        rate_values = {v for g in groups if g["rateAndStock"] for v in g["values"]}
+        companions = []
+        for group in groups:
+            if group["trigger"] and not group["rateAndStock"] and group["state"] in CONFIRMATIONS:
+                value = next((v for v in group["values"] if v not in rate_values and v not in companions), None)
+                if value:
+                    companions.append(value)
+        if companions:
+            reason += " 함께 확인한 수치: " + " / ".join(companions[:2]) + ". 이 수치만으로 주가 변동의 원인을 특정할 수 없습니다."
     elif len(groups) == 1 and groups[0]["trigger"] and groups[0]["buyWaitBand"] and kinds <= CONFIRMING_KINDS:
         reason = "이번 시세가 정해 둔 관찰 가격 범위 안에 있습니다."
     elif len(topics) == len(kinds) == 1 and (kind := next(iter(kinds))) in EVENT_REASONS:
@@ -315,6 +324,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                        "meaning": RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),
                        "values": values, "checks": checks, "buyWaitBand": bool(buy_wait),
                        "observationReason": _observation_reason(selections, currency) if change else "",
+                       "rateAndStock": bool(observation),
                        "showsCrossing": any(s.get("priorLabel") for s in selections),
                        "reboundComparison": _rebound_comparison(selections) if change else "",
                        "containsQuote": bool(buy_wait and average_band_prices(band, currency, facts)),

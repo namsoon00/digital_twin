@@ -15,6 +15,7 @@ from digital_twin.modules.notifications.domain.rule_policy_lifecycle import rele
 from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_policy_notice
 from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation, related_decision_measurements
 from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
+from .investment_notice_change import investment_notice_change
 from digital_twin.modules.notifications.domain.rule_entry_wait_presentation import entry_wait_presentation
 from digital_twin.modules.notifications.domain.relation_notice_focus import (
     evidence_removal_reason, focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
@@ -31,7 +32,7 @@ from digital_twin.modules.notifications.domain.composed_rule_presentation import
 )
 
 
-VERSION = "compact-rulebox-v22"
+VERSION = "compact-rulebox-v23"
 
 MARKET_CHANGES = {
     "observed": "주가 흐름을 살펴볼 조건이 처음 확인됐습니다.",
@@ -414,7 +415,7 @@ def _observation_with_decision_context(observation, packet, brief, judgment, exp
     grouped = grouped_rule_notice(observation, packet, judgment, currency,
                                   lead=_current_use_lead(observation["lead"], explanation))
     if grouped is not observation:
-        return grouped
+        return _with_review_context(grouped, packet, judgment, explanation)
     current, events = packet.get("current") or {}, packet.get("customerEvents") or []
     extra = related_decision_measurements(current, brief, judgment, events, currency)
     lead, limits = _decision_validation(observation["lead"], explanation)
@@ -429,11 +430,44 @@ def _observation_with_decision_context(observation, packet, brief, judgment, exp
             "qualificationDetails": explanation.get("qualificationDetails") or []}
 
 
+def _with_review_context(summary, packet, judgment, explanation):
+    current = packet["current"]
+    policy = current_policy_lead(current, scoped_response_plan(judgment))
+    validation = (explanation.get("buyValidation") or {}).get("reason")
+    limits = explanation.get("limits") or {}
+    details = _unique([policy, explanation.get("buyPriceWait"), validation,
+                       *(text for action, text in limits.items() if action != "BUY" or not validation)])
+    if "BUY" in (current["decisionBrief"].get("blockedActions") or []):
+        details.append("현재 신규 매수가 제한돼 있습니다.")
+    return {**summary, "reviewContext": details}
+
+
 def compact_rulebox_summary(packet):
     events = packet.get("customerEvents") or []
     entry = next((e for e in events if e.get("purpose") == "entry-wait" and e.get("entryWaitState")), None)
     if entry is None:
-        return _compact_rulebox_summary(packet)
+        summary = _compact_rulebox_summary(packet)
+        change = investment_notice_change(packet)
+        if not change or summary.get("evidenceContract"):
+            return summary
+        story = summary.get("ruleDecisionStory") or {}
+        sections = []
+        for key, title, rows in summary["sections"]:
+            if key == "notification-purpose" and story.get("evidenceReason"):
+                rows = [story["evidenceReason"]]
+            sections.append((key, title, rows))
+            if key == "notification-purpose" and change["finalAction"] == "NO_ACTION":
+                # Keep specific restrictions, price bands and per-rule outcome
+                # counts, rather than letting qualification become the headline.
+                details = summary.get("reviewContext")
+                if details is None:
+                    details = [summary["lead"]]
+                if details:
+                    sections.append(("review-context", "검토에 남은 조건", details))
+        if story:
+            summary = {**summary, "ruleDecisionStory": {**story, "reason": story["evidenceReason"]}}
+        return {**summary, "decisionChange": change, "title": change["title"],
+                "lead": change["lead"], "sections": sections}
     display = entry_wait_presentation(entry)
     remaining = [e for e in events if e is not entry]
     if remaining:
@@ -616,4 +650,4 @@ def _compact_rulebox_summary(packet):
     if grouped is summary and (detail := reactivation_detail(events, current, selections, currency)):
         summary["sections"] = [(key, title, [*rows, detail] if key == "notification-purpose" else rows)
                                for key, title, rows in summary["sections"]]
-    return grouped
+    return _with_review_context(grouped, packet, judgment, explanation) if grouped is not summary else grouped

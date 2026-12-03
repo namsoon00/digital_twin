@@ -25,6 +25,51 @@ def price_job(event):
 
 
 class NotificationMessageRoleTests(unittest.TestCase):
+    def test_frozen_decision_delta_survives_final_heading_without_changing_evidence(self):
+        from digital_twin.modules.notifications.application.notification.presentation import notification_heading
+        from digital_twin.modules.notifications.domain.investment_notice_change import investment_notice_change
+
+        def snapshot(side, actions, final):
+            identity = dict(accountId="account", symbol="TEST", worldId="world", inferenceGenerationId=side,
+                            sourceAboxSnapshotId="snapshot-" + side)
+            return {**identity, "proofIdentityVerified": True, "source": "watchlist",
+                    "observedAt": "2026-01-0" + side + "T09:00:00Z", "facts": [{"id": "quantity", "value": 0}],
+                    "decisionBrief": {**identity, "authority": "typedb-materialized-decision-effects",
+                                      "candidateActions": actions, "finalActionSelected": final != "NO_ACTION", "action": final}}
+
+        event = {"purpose": "hypothesis-evidence", "eligible": True}
+        for old, new, final, expected in [
+                ([], ["BUY"], "NO_ACTION", "신규 매수 후보 추가"),
+                (["BUY", "HOLD"], ["BUY"], "NO_ACTION", "신규 매수 후보 유지"),
+                (["BUY"], [], "NO_ACTION", "신규 매수 후보 제외"),
+                (["HOLD"], [], "NO_ACTION", "관심종목 근거 변화"),
+                (["BUY"], ["BUY"], "BUY", "신규 매수 판단 변경")]:
+            packet = {"current": snapshot("2", new, final), "previous": snapshot("1", old, "NO_ACTION"),
+                      "baselineAvailable": True, "customerEvents": [event]}
+            original = deepcopy(packet)
+            change = investment_notice_change(packet)
+            self.assertEqual(change["title"], expected)
+            context = {"notificationKind": "relation-change", "notificationDecisionMode": "typedb-review-observation",
+                       "symbol": "TEST", "relationChangeEvidence": packet, "ruleboxNotificationSummary": {"decisionChange": change},
+                       "customerInvestmentDocument": {"role": "typedb-observation", "layout": "compact-rulebox-v1"}}
+            self.assertIn(expected, notification_heading("investmentInsight", context))
+            self.assertEqual(packet, original)
+
+        packet["current"] = snapshot("2", ["TRIM"], "NO_ACTION")
+        packet["current"]["facts"][0]["value"] = 5
+        packet["previous"] = snapshot("1", ["HOLD"], "HOLD")
+        self.assertEqual(investment_notice_change(packet)["title"], "매매 판단 보류")
+        for key, value in (("baselineAvailable", False), ("previous", {}),
+                           ("previous", {**packet["previous"], "accountId": "other"}),
+                           ("previous", {**packet["previous"], "observedAt": "2026-01-03T09:00:00Z"})):
+            change = investment_notice_change({**packet, key: value})
+            self.assertEqual(change["title"], "일부 축소 후보 확인")
+            self.assertIsNone(change["previousCandidates"])
+        for exclusion in ({"policyState": "released"}, {"outcome": True}, {"contextState": True}, {"eligible": False}):
+            self.assertIsNone(investment_notice_change({**packet, "customerEvents": [{**event, **exclusion}]}))
+        del packet["current"]["decisionBrief"]["candidateActions"]
+        self.assertIsNone(investment_notice_change(packet))
+
     def test_removed_hold_is_not_a_position_change_for_an_unheld_watchlist_subject(self):
         from digital_twin.modules.notifications.domain.rule_event_presentation import event_impact
 

@@ -1012,6 +1012,9 @@ def typedb_observation_telegram_message(
             if brief and all(brief.get(k) == current.get(k) for k in ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")):
                 summary_packet = {**relation_packet, "current": {**current, "decisionBrief": brief}}
         compact = compact_rulebox_summary(summary_packet)
+        if compact.get("decisionChange"):
+            normalized = replace(normalized, headline="🔗 " + compact["title"] + (" · " + target_name if target_name else ""),
+                                 lead=compact["lead"])
         if compact.get("ruleChecks"):
             story = compact["ruleDecisionStory"]
             rows = tuple(CustomerInvestmentSection(

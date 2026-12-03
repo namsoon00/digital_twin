@@ -52,7 +52,13 @@ def _plain(line):
 
 def notification_heading(message_type, context) -> str:
     info = presentation_metadata(message_type, context)
-    return info["icon"] + " " + info["label"] + (" · " + info["subject"] if info["subject"] else "")
+    label = info["label"]
+    document = mapping(context.get("customerInvestmentDocument"))
+    if (info["kind"] == "relation-change" and document.get("layout") == "compact-rulebox-v1"
+            and document.get("role") == "typedb-observation"):
+        change = mapping(mapping(context.get("ruleboxNotificationSummary")).get("decisionChange"))
+        label = change.get("title") or label
+    return info["icon"] + " " + label + (" · " + info["subject"] if info["subject"] else "")
 
 
 def present_notification(message_type, context, text) -> str:

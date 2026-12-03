@@ -150,6 +150,7 @@ def _alert_reason(events, current, groups, *, rate_and_stock):
         reason += " " + limit
         if contrast := next((g["reboundComparison"] for g in groups if g["reboundComparison"]), ""):
             reason += " " + contrast
+    evidence_reason = reason
     if all((event.get("decisionImpact") or {}).get("status") == "unchanged" for event in events):
         continuing_buy = all(all((e["decisionImpact"].get(side) or {}).get("candidateActions") == ["BUY"]
                                  for side in ("previous", "current")) for e in events)
@@ -159,7 +160,7 @@ def _alert_reason(events, current, groups, *, rate_and_stock):
         effects = {event_impact(e, changes_only=True, current=current) for e in events if (e.get("decisionImpact") or {}).get("status") == "changed"}
         if len(effects) == 1 and (effect := effects.pop()):
             reason += " " + effect.replace(". · ", ". ")
-    return reason
+    return evidence_reason, reason
 
 
 def _story_next(groups, recovery_with_wait):
@@ -322,7 +323,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     original = {key: (title, rows) for key, title, rows in summary["sections"]}
     observations = list(dict.fromkeys(observations))
     shows_rate_and_stock = len(observations) == 1 and all(event.get("changeKind") in CONFIRMING_KINDS for event in events)
-    reason = _alert_reason(events, current, groups, rate_and_stock=shows_rate_and_stock)
+    evidence_reason, reason = _alert_reason(events, current, groups, rate_and_stock=shows_rate_and_stock)
     if shows_rate_and_stock:
         lead = observations[0] + " " + lead
     recovery_with_wait = any(g["buyWaitBand"] for g in groups) and any(
@@ -372,4 +373,4 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
             sections.append(("current-snapshot", *snapshot))
     sections.append(("next-check-contract", "다음 확인", next_rows))
     return {**summary, "lead": lead, "sections": sections, "ruleChecks": groups,
-            "ruleDecisionStory": {"reason": reason, "nextChecks": next_rows}}
+            "ruleDecisionStory": {"reason": reason, "evidenceReason": evidence_reason, "nextChecks": next_rows}}

@@ -47,6 +47,26 @@ class NotificationMessageRoleTests(unittest.TestCase):
                 self.assertIn("보유 유지", render(quantity, compact))
             self.assertNotIn("현재 보유하지 않은", render(0, compact, accountId="other"))
         self.assertEqual(["BUY", "HOLD"], impact["previous"]["candidateActions"])
+        impact["previous"]["candidateActions"] = ["HOLD"]
+        impact["current"]["candidateActions"] = []
+        self.assertIn("신규 매수를 결정하지 않았습니다", render(0, True))
+        self.assertNotIn("현재 보유하지 않은", render(0, True, symbol="other"))
+
+    def test_named_counter_reason_distinguishes_added_and_removed_evidence(self):
+        from digital_twin.modules.notifications.domain.rule_notice_checks import _named_counter_reason
+
+        trend = "graph.watchlist.trend_transition.support.v1"
+        rate = "graph.macro.rate.rise.confirmed_risk.v1"
+        current = {"decisionBrief": {"candidates": [{"ruleId": trend, "action": "BUY", "decisionEffect": "support"}]}}
+        def change(owner, other, kind):
+            return {"changeKind": kind, "sourceRuleIds": [owner], "evidenceChanges": [
+                {"kind": kind, "evidence": [{"evidence": {"ruleId": other}}]}]}
+
+        added = [change(trend, rate, "counter-added"), change(rate, trend, "counter-added")]
+        self.assertIn("금리가 주가 하락의 원인으로 확인된 것은 아닙니다", _named_counter_reason(added, current))
+        self.assertEqual("", _named_counter_reason(added, {}))
+        removed = [change(rate, trend, "counter-removed")]
+        self.assertIn("반대되던 ‘주가 상승세’ 신호", _named_counter_reason(removed, {}))
 
     def test_current_data_survives_producer_queue_and_final_template_without_live_reads(self):
         coverage = {

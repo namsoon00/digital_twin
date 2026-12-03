@@ -28,6 +28,8 @@ RULE_NAMES = {
     "graph.price.reclaim.thesis_support.v1": "이동평균 위 주가 확인",
     "graph.watchlist.pullback.entry.v1": "이동평균 주변 가격 범위 확인",
     "graph.watchlist.temporal.recovery_entry.v1": "저점 이후 주가 회복",
+    "graph.watchlist.trend_transition.support.v1": "주가 상승세",
+    "graph.macro.rate.rise.confirmed_risk.v1": "금리 상승과 주가 하락",
 }
 REMOVED_SIGNALS = {
     "graph.flow.price_up_smart_money_outflow.divergence.v1.current-flow.v3":

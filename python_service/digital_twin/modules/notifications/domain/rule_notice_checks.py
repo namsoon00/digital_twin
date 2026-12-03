@@ -10,9 +10,9 @@ from .composed_rule_presentation import (
     AVERAGE_DAYS, FLOW_PARTIES, NUMBER_OPERATORS, _context, _usable_clock, number_comparison, reactivation_comparisons,
     removal_measurements, removal_measurement_text, removal_next_check, selected_measurements,
 )
-from .observation_market_snapshot import decimal, numeric, snapshot_facts
+from .observation_market_snapshot import clock, decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
-from .relation_notice_focus import SCOPE, changed_rule_rows, evidence_removal_reason, reactivation_limit, rule_display_name
+from .relation_notice_focus import RULE_NAMES, SCOPE, changed_rule_rows, evidence_removal_reason, reactivation_limit, rule_display_name
 from .relation_observation_language import hypothesis_words
 from .relation_observation_proof import source_time
 from .rule_event_presentation import ACTION_LABELS, event_impact, horizon_label
@@ -95,6 +95,34 @@ def _role(rule_id, brief, changes, quantity):
                  and (quantity != 0 or ACTION_LABELS["HOLD"] not in row["role"])), "")
 
 
+def _named_counter_reason(events, current):
+    kinds = {e.get("changeKind") for e in events}
+    if kinds not in ({"counter-added"}, {"counter-removed"}):
+        return ""
+    kind, = kinds
+    links = set()
+    for event in events:
+        owners = event.get("sourceRuleIds") or []
+        changed = {((row.get("evidence") or {}).get("ruleId")) for change in event.get("evidenceChanges") or []
+                   if change.get("kind") == kind for row in change.get("evidence") or []}
+        if len(owners) != 1 or not changed or not (changed | set(owners)) <= RULE_NAMES.keys():
+            return ""
+        links.update((owner, other) for owner in owners for other in changed if owner != other)
+    buy = {row.get("ruleId") for row in (current.get("decisionBrief") or {}).get("candidates") or []
+           if row.get("action") == "BUY" and row.get("decisionEffect") == "support"}
+    if kind == "counter-added":
+        # Reciprocal evidence links describe the same conflict. Explain it from the candidate's side.
+        links = {(owner, other) for owner, other in links if owner in buy}
+    if len(links) != 1:
+        return ""
+    owner, other = links.pop()
+    if kind == "counter-added":
+        return ("‘" + RULE_NAMES[owner] + "’에 반대되는 근거로 ‘" + RULE_NAMES[other] + "’ 신호가 추가됐습니다."
+                + (" 금리가 주가 하락의 원인으로 확인된 것은 아닙니다." if other == "graph.macro.rate.rise.confirmed_risk.v1" else ""))
+    return ("‘" + RULE_NAMES[owner] + "’에 반대되던 ‘" + RULE_NAMES[other]
+            + "’ 신호가 이번 판단에서 빠졌습니다. 시장 상황이 개선됐다는 뜻은 아닙니다.")
+
+
 def _alert_reason(events, current, groups, *, rate_and_stock):
     topics = {hypothesis_words(event.get("hypothesis") or {})[0] for event in events}
     kinds = {event.get("changeKind") for event in events}
@@ -102,6 +130,8 @@ def _alert_reason(events, current, groups, *, rate_and_stock):
     concrete = crossing or next((g["observationReason"] for g in groups if g["observationReason"]), "")
     if concrete:
         reason = concrete
+    elif named := _named_counter_reason(events, current):
+        reason = named
     elif removal := evidence_removal_reason(events, current):
         reason = removal
     elif rate_and_stock and kinds <= CONFIRMING_KINDS:
@@ -121,7 +151,10 @@ def _alert_reason(events, current, groups, *, rate_and_stock):
         if contrast := next((g["reboundComparison"] for g in groups if g["reboundComparison"]), ""):
             reason += " " + contrast
     if all((event.get("decisionImpact") or {}).get("status") == "unchanged" for event in events):
-        reason += " 새로 정한 매매 대응은 없습니다."
+        continuing_buy = all(all((e["decisionImpact"].get(side) or {}).get("candidateActions") == ["BUY"]
+                                 for side in ("previous", "current")) for e in events)
+        reason += (" 이전과 같이 신규 매수 검토 후보이며, 매수 결정은 없습니다." if continuing_buy
+                   and (current.get("decisionBrief") or {}).get("finalActionSelected") is False else " 새로 정한 매매 대응은 없습니다.")
     else:
         effects = {event_impact(e, changes_only=True, current=current) for e in events if (e.get("decisionImpact") or {}).get("status") == "changed"}
         if len(effects) == 1 and (effect := effects.pop()):
@@ -251,6 +284,12 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         if removed:
             values = [removal_measurement_text(row, currency) for row in removed]
         checks = [removal_next_check(removed, currency)] if removed else measurement_next_rows(selections, currency, facts)
+        if (not checks and previous.get("proofIdentityVerified") is True and all(
+                previous.get(k) == current[k] for k in ("accountId", "symbol", "worldId"))
+                and change and all(row["state"] == "반대 근거 제외" for row in change)):
+            prior = selected_measurements(before, {}, [{"sourceRuleIds": [rid]}], currency, limit=8, cause_only=True)
+            checks = ["직전 알림 기준: " + line for line in measurement_next_rows(
+                [s for s in prior if s["ruleId"] == rid], currency, snapshot_facts(previous))]
         state = " · ".join(dict.fromkeys(row["state"] for row in change)) if change else "현재도 적용 중"
         bands = measured_bands(selections)
         role = _role(rid, brief, change, numeric(facts.get("quantity"))) if usable else ""
@@ -262,6 +301,14 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         if observation:
             observations.append(observation)
         title = "금리와 주가 비교" if observation else rule_display_name(rule, change[0]["label"] if change else "추가 확인 조건")
+        if (change and all(row["state"] == "처음 확인" for row in change) and values and selections):
+            times = {clock((s["measurement"].get("provenance") or {}).get("sourceAsOf")) for s in selections}
+            if len(times) == 1 and "기준 시각 미확인" not in times:
+                title += " (" + times.pop() + " 자료)"
+            qualifications = [result for h in current.get("hypotheses") or []
+                              if (result := exact_rule_qualification(rule, h))]
+            if qualifications and all(numeric(q.get("decisiveOutcomeCount")) == 0 for q in qualifications):
+                title += " · 이 신호의 성과 판정 0건"
         groups.append({"ruleId": rid, "title": title,
                        "state": state, "trigger": bool(change), "role": role,
                        "meaning": RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),

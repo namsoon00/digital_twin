@@ -250,6 +250,8 @@ def measurement_next_rows(selections, currency, facts):
             result.append("새 시세에서 주가가 " + number_name(field) + " 가격 " + OPERATORS[operator] + "인지 확인합니다.")
         elif field == "recentPriceChangePct" and target == 0 and operator == ">" and _context(row):
             result.append(_context(row) + " 후반의 주가 상승이 이어지는지 확인합니다.")
+        elif row.get("targetKind") == "interest-rate":
+            result.append("새 금리 자료가 나오면 " + measurement_predicate(selected, currency) + "인지 확인합니다.")
         else:
             result.append("다음 시세에서도 " + measurement_predicate(selected, currency) + "인지 확인합니다.")
     return list(dict.fromkeys(result))

@@ -81,8 +81,9 @@ def event_conclusion(event, *, include_qualification=True):
 
 
 def _unheld_watchlist_review(event, current, before, after):
-    if (set(before.get("candidateActions") or []) != {"BUY", "HOLD"}
-            or set(after.get("candidateActions") or []) != {"BUY"}
+    prior, remaining = (set(row.get("candidateActions") or []) for row in (before, after))
+    if ("candidateActions" not in after or prior - remaining != {"HOLD"} or remaining - prior
+            or remaining not in (set(), {"BUY"})
             or after.get("finalActionSelected") is not False or "BUY" in (after.get("blockedActions") or [])
             or not current or current.get("proofIdentityVerified") is not True):
         return ""
@@ -91,6 +92,8 @@ def _unheld_watchlist_review(event, current, before, after):
         return ""
     facts = snapshot_facts(current)
     if facts.get("source") == "watchlist" and numeric(facts.get("quantity")) == 0:
+        if not remaining:
+            return "현재 보유하지 않은 관심종목입니다. 이번에는 신규 매수를 결정하지 않았습니다."
         return "현재 보유하지 않은 관심종목입니다. 신규 매수 후보로 계속 검토하지만 매수가 결정된 것은 아닙니다."
     return ""
 

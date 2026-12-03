@@ -102,6 +102,35 @@ def html_line(label: str, value: object) -> str:
     return "• <b>" + html.escape(label, quote=False) + "</b>: " + html.escape(text, quote=False)
 
 
+def macro_reminder_lines(reminder: InvestmentCalendarReminder) -> List[str]:
+    event = reminder.event
+    payload = event.payload or {}
+    state = payload.get("timeState")
+    fred_bls = (payload.get("dateSource") == "fred-release-dates-from-source"
+                and payload.get("underlyingSourceProvider") == "BLS")
+    local = kst_text(event.starts_at, event.timezone)
+    korean = kst_text(event.starts_at, "Asia/Seoul").replace(" Asia/Seoul", " KST")
+    offset = offset_text(reminder.offset_minutes) if reminder.offset_minutes else "일정 안내"
+    lines = [html_line("일정 알림", event.title + " · " + offset)]
+    if event.all_day or state == "dateOnly":
+        lines.append(html_line("일정일 (현지 기준)", local.split()[0]))
+    elif state in {"operationalDefault", "estimatedDefault"}:
+        lines.append(html_line("발표 시각 미확인", korean + (" 예상" if fred_bls else " (알림 계산용 시각)")))
+    else:
+        lines.append(html_line("발표 예정" if state in {"official", "sourceProvided"} else "등록된 일정", korean))
+    if fred_bls and state == "operationalDefault":
+        lines.append("발표일은 FRED에서 확인했습니다. 미국 노동통계국(BLS)의 공식 발표 시각은 직접 확인하지 못해 통상 발표 시각을 표시합니다.")
+    elif event.notes:
+        lines.append(html_line("참고", event.notes))
+    checks = {
+        "employment": "고용 지표가 시장 예상과 얼마나 달랐는지 확인하세요.",
+        "cpi": "소비자물가 상승률이 시장 예상과 얼마나 달랐는지 확인하세요.",
+    }
+    check = ("금리 결정과 중앙은행의 설명을 확인하세요." if event.event_type == "centralBank"
+             else checks.get(payload.get("indicator"), "발표된 수치를 시장 예상과 비교하세요."))
+    return [*lines, html_line("발표 후 확인", check), "일정 안내이며 매수·매도 신호가 아닙니다."]
+
+
 def unique_delivery_accounts(accounts: Iterable[object]) -> List[object]:
     selected = []
     seen = set()
@@ -562,6 +591,12 @@ class InvestmentCalendarService:
 
     def reminder_message(self, reminder: InvestmentCalendarReminder, account=None) -> str:
         event = reminder.event
+        if event.event_type in {"macro", "centralBank"}:
+            lines = macro_reminder_lines(reminder)
+            if event.source_url:
+                lines.append('• <b>출처</b>: <a href="' + html.escape(event.source_url, quote=True)
+                             + '">' + html.escape(event.source or "일정 보기") + '</a>')
+            return "\n".join(lines)
         event_payload = event.payload if isinstance(event.payload, dict) else {}
         guidance = event_strategy_guidance(event.event_type, event.symbols, event.markets, account=account)
         lines = [

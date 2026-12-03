@@ -698,7 +698,8 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertEqual("passed", customer_investment_document_quality(document)["status"])
         self.assertNotIn("적중률", str(summary["sections"]))
         sections = {key: rows for key, _, rows in summary["sections"]}
-        self.assertIn("‘가격 회복 가능성’ 조건이 이번 자료에서 다시 확인", sections["notification-purpose"][0])
+        self.assertIn("‘가격 회복 가능성’ 신호가 다시 확인", sections["notification-purpose"][0])
+        self.assertIn("어떤 수치가 기준을 다시 넘었는지 알 수 없습니다", sections["notification-purpose"][0])
         self.assertIn("새로 정한 매매 대응은 없습니다", sections["notification-purpose"][0])
         self.assertIn("next-check-contract", sections)
         self.assertFalse(any("다음 확인" in row for key in ("rule-check-1", "rule-check-2") for row in sections[key]))
@@ -768,7 +769,8 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertTrue(summary["lead"].startswith(
             "미국 2년 국채 금리는 5회 전 기록보다 0.21%p 올랐고, 엔비디아 주가는 전일 대비 2.92% 내렸습니다."))
         reason = summary["ruleDecisionStory"]["reason"]
-        self.assertIn("각각 규칙 기준을 다시 충족", reason)
+        self.assertIn("각각 현재 기준을 충족", reason)
+        self.assertIn("어떤 수치가 기준을 다시 넘었는지 알 수 없습니다", reason)
         self.assertNotIn("외부 시장의 위험 전달 가능성", reason)
         self.assertIn("2026-08-07 자료", str(summary["ruleChecks"]))
 

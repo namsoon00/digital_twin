@@ -8,11 +8,11 @@ from digital_twin.modules.reasoning.contracts import rule_notice_execution_prove
 from .alert_formatting import price_money
 from .composed_rule_presentation import (
     AVERAGE_DAYS, MEASURES, NUMBER_OPERATORS, _context, _number, number_boundary, number_comparison,
-    number_name, price_offset, saved_composition, selected_measurements,
+    number_name, price_offset, reactivation_comparisons, saved_composition, selected_measurements,
 )
-from .observation_market_snapshot import decimal, numeric, snapshot_facts
+from .observation_market_snapshot import clock, decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
-from .relation_notice_focus import VERSION as FOCUS_VERSION, changed_rule_rows, changed_rule_text, measurement_roles, notice_rule_ids
+from .relation_notice_focus import VERSION as FOCUS_VERSION, changed_rule_rows, changed_rule_text, measurement_roles, notice_rule_ids, reactivation_limit
 from .relation_observation_language import hypothesis_words
 from .rule_event_presentation import ACTION_LABELS, event_impact, scoped_response_plan
 
@@ -22,6 +22,7 @@ STATES = {"support-added": "지지 근거 추가", "counter-added": "반대 근�
           "observed": "처음 확인", "reactivated": "조건 충족"}
 OBSERVATION_STATES = {"shadow", "observed", "limited-active", "active"}
 BUY_VALIDATION_PENDING_LEAD = "신규 매수 판단은 보류합니다. 근거를 더 확인할 단계입니다."
+NO_ENTRY_LEAD = "지금은 흐름을 더 지켜볼 단계입니다. 신규 매수를 검토할 조건은 아직 확인되지 않았습니다."
 
 
 def _observation_only(event):
@@ -49,7 +50,7 @@ def observation_judgment(plan, quantity, causes, opposing):
             return "신규 매수 판단은 보류합니다. 서로 반대되는 근거가 확인됐습니다."
         if any(row.get("action") == "BUY" for row in reviews):
             return "신규 매수는 계속 검토 중입니다."
-        return "지금은 흐름을 더 지켜볼 단계입니다. 신규 매수를 검토할 조건은 아직 확인되지 않았습니다."
+        return NO_ENTRY_LEAD
     if opposing:
         return "매매 판단을 보류합니다. 서로 반대되는 근거가 확인됐습니다."
     if plan.get("comparisonRequired") is True:
@@ -133,6 +134,28 @@ def _measurement_name(row, field):
     if field == "recentPriceChangePct" and _context(row):
         return _context(row) + " 후반 주가"
     return " ".join(filter(None, (_context(row).removesuffix(" 구간"), number_name(field))))
+
+
+def verified_crossing_text(selections, currency):
+    for s in selections:
+        if s.get("priorLabel") != "직전 판정":
+            continue
+        row, prior, field = s["measurement"], s["previous"], s["field"]
+        provenance = prior.get("provenance") or {}
+        when = clock(provenance.get("sourceAsOf") or provenance.get("observedAt"))
+        name = _measurement_name(row, field)
+        before = number_comparison(field, numeric(prior["observedValue"]), currency, display=name)
+        now = number_comparison(field, numeric(row["observedValue"]), currency, display=name)
+        return when + "에는 " + before + "로 기준 밖이었고, 이번에는 " + now + "로 기준을 충족했습니다."
+    return ""
+
+
+def reactivation_detail(events, current, selections, currency):
+    limit = reactivation_limit(events, current)
+    if not limit:
+        return ""
+    compared = reactivation_comparisons(selections, events, current.get("symbol"))
+    return verified_crossing_text(compared, currency) or limit
 
 
 def measurement_predicate(selected, currency):
@@ -387,6 +410,8 @@ def observation_digest(packet, judgment, currency, summary_version):
         change = "관찰 조건이 다시 확인됐습니다: " + " · ".join(names[:2]) + "."
     elif all(event.get("changeKind") in {"observed", "support-added"} for event in events):
         change = "살펴볼 근거가 새로 확인됐습니다: " + " · ".join(names[:2]) + "."
+    if detail := reactivation_detail(events, current, selections, currency):
+        change += " " + detail
     if all((event.get("decisionImpact") or {}).get("status") == "unchanged" for event in events):
         change += " 새로 정한 매매 대응은 없습니다."
     hypotheses = []

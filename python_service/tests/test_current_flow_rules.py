@@ -57,7 +57,7 @@ class CurrentFlowRuleTests(TestCase):
     def test_reactivation_prefers_verified_crossing_to_prior_alert(self):
         from digital_twin.modules.model_registry.domain.statistical_signals.measurements import measurement_packet
         from digital_twin.modules.notifications.domain.composed_rule_presentation import reactivation_comparisons
-        from digital_twin.modules.notifications.domain.rule_observation_digest import compact_market_values
+        from digital_twin.modules.notifications.domain.rule_observation_digest import compact_market_values, reactivation_detail
 
         rid, symbol = "flow-rule", "005930"
         def assessment(value, at, matched):
@@ -78,8 +78,19 @@ class CurrentFlowRuleTests(TestCase):
             return compact_market_values(reactivation_comparisons([selection], [event], symbol), "KRW")[0]
         self.assertIn("직전 판정 -14%", rows(symbol)[0])
         self.assertIn("이전 알림 +30%", rows("other")[0])
+        event = {"purpose": "hypothesis-evidence", "changeKind": "reactivated", "previousState": "invalidated",
+                 "symbol": symbol, "ruleComparisons": [comparison]}
+        def explanation(**overrides):
+            return reactivation_detail([{**event, **overrides}], {"proofIdentityVerified": True, "symbol": symbol},
+                                       [selection], "KRW")
+        self.assertIn("-14%", explanation())
+        self.assertNotIn("알 수 없습니다", explanation())
         old["unknownConditionIds"] = ["other"]
         self.assertIn("이전 알림 +30%", rows(symbol)[0])
+        self.assertIn("알 수 없습니다", explanation())
+        self.assertNotIn("+30%", explanation())
+        self.assertFalse(explanation(previousState="expired"))
+        self.assertFalse(explanation(symbol="other"))
 
     def test_counter_release_preserves_failed_price_and_independent_flow_values(self):
         from datetime import datetime

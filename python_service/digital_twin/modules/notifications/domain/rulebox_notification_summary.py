@@ -21,7 +21,7 @@ from digital_twin.modules.notifications.domain.relation_notice_focus import (
 )
 from digital_twin.modules.notifications.domain.rule_observation_digest import (
     BUY_VALIDATION_PENDING_LEAD, compact_market_values, correction_digest, current_policy_lead,
-    measurement_next_rows, observation_digest, observation_judgment,
+    measurement_next_rows, observation_digest, observation_judgment, reactivation_detail,
 )
 
 
@@ -610,4 +610,8 @@ def _compact_rulebox_summary(packet):
                      ("decision-basis", "매수세와 검증 결과" if show_wait and limits else "함께 보면", decision_rows),
                      ("current-snapshot", "현재", [quote_only if evidence_only else market]),
                      ("next-check-contract", "다음 확인", next_rows or [next_text])]}, packet), packet)
-    return grouped_rule_notice(summary, packet, judgment, currency, lead=current_use_lead)
+    grouped = grouped_rule_notice(summary, packet, judgment, currency, lead=current_use_lead)
+    if grouped is summary and (detail := reactivation_detail(events, current, selections, currency)):
+        summary["sections"] = [(key, title, [*rows, detail] if key == "notification-purpose" else rows)
+                               for key, title, rows in summary["sections"]]
+    return grouped

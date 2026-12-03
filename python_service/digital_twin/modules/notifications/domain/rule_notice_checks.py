@@ -10,13 +10,15 @@ from .composed_rule_presentation import (
     AVERAGE_DAYS, FLOW_PARTIES, NUMBER_OPERATORS, _context, _usable_clock, number_comparison, reactivation_comparisons,
     removal_measurements, removal_measurement_text, removal_next_check, selected_measurements,
 )
-from .observation_market_snapshot import clock, decimal, numeric, snapshot_facts
+from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
-from .relation_notice_focus import SCOPE, changed_rule_rows, evidence_removal_reason, rule_display_name
+from .relation_notice_focus import SCOPE, changed_rule_rows, evidence_removal_reason, reactivation_limit, rule_display_name
 from .relation_observation_language import hypothesis_words
 from .relation_observation_proof import source_time
 from .rule_event_presentation import ACTION_LABELS, event_impact, horizon_label
-from .rule_observation_digest import average_band_prices, compact_market_values, measured_bands, measurement_next_rows
+from .rule_observation_digest import (
+    NO_ENTRY_LEAD, average_band_prices, compact_market_values, measured_bands, measurement_next_rows, verified_crossing_text,
+)
 
 
 BUY_WAIT_RULE = "graph.watchlist.pullback.entry.v1"
@@ -96,24 +98,28 @@ def _role(rule_id, brief, changes, quantity):
 def _alert_reason(events, current, groups, *, rate_and_stock):
     topics = {hypothesis_words(event.get("hypothesis") or {})[0] for event in events}
     kinds = {event.get("changeKind") for event in events}
-    concrete = next((g["observationReason"] for g in groups if g["observationReason"]), "")
+    crossing = next((g["observationReason"] for g in groups if g["showsCrossing"]), "")
+    concrete = crossing or next((g["observationReason"] for g in groups if g["observationReason"]), "")
     if concrete:
         reason = concrete
     elif removal := evidence_removal_reason(events, current):
         reason = removal
     elif rate_and_stock and kinds <= CONFIRMING_KINDS:
-        reason = ("금리와 주가가 각각 규칙 기준을 다시 충족했습니다." if kinds == {"reactivated"}
-                  else "금리와 주가가 각각 규칙 기준을 충족했습니다.")
+        reason = ("신호가 다시 확인됐습니다. " if kinds == {"reactivated"} else "") + "금리와 주가는 각각 현재 기준을 충족합니다."
     elif len(groups) == 1 and groups[0]["trigger"] and groups[0]["buyWaitBand"] and kinds <= CONFIRMING_KINDS:
         reason = "이번 시세가 정해 둔 관찰 가격 범위 안에 있습니다."
     elif len(topics) == len(kinds) == 1 and (kind := next(iter(kinds))) in EVENT_REASONS:
         topic = "‘" + next(iter(topics)) + "’"
         if kind == "reactivated" and all(e.get("previousState") == "invalidated" for e in events):
-            reason = "이전에 확인되지 않았던 " + topic + " 조건이 이번 자료에서 다시 확인됐습니다."
+            reason = topic + " 신호가 다시 확인됐습니다."
         else:
             reason = topic + ("의 " if kind in {"observed", "reactivated"} else "") + EVENT_REASONS[kind]
     else:
         reason = "규칙의 근거가 바뀌어 관련 가설을 다시 살펴봅니다."
+    if limit := reactivation_limit(events, current, crossing_shown=bool(crossing)):
+        reason += " " + limit
+        if contrast := next((g["reboundComparison"] for g in groups if g["reboundComparison"]), ""):
+            reason += " " + contrast
     if all((event.get("decisionImpact") or {}).get("status") == "unchanged" for event in events):
         reason += " 새로 정한 매매 대응은 없습니다."
     else:
@@ -133,15 +139,8 @@ def _story_next(groups, recovery_with_wait):
 
 
 def _observation_reason(selections, currency):
-    for s in selections:
-        if s.get("priorLabel"):
-            row = s["measurement"]
-            prior = s["previous"]
-            provenance = prior.get("provenance") or {}
-            when = clock(provenance.get("sourceAsOf") or provenance.get("observedAt"))
-            before = number_comparison(s["field"], numeric(prior["observedValue"]), currency)
-            now = number_comparison(s["field"], numeric(row["observedValue"]), currency)
-            return when + "에는 " + before + "로 기준 밖이었고, 이번에는 " + now + "로 기준을 충족했습니다."
+    if crossing := verified_crossing_text(selections, currency):
+        return crossing
     prices = [s for s in selections if s["field"] == "priceChangeRate"]
     flows = [s for s in selections if s["field"] in FLOW_PARTIES]
     if len(prices) == len(flows) == 1:
@@ -150,6 +149,21 @@ def _observation_reason(selections, currency):
         if p * f < 0 and all(_usable_clock(s["measurement"]) for s in (price, flow)):
             return ("전일 대비 주가는 " + decimal(abs(p)) + ("% 올랐지만 " if p > 0 else "% 내렸지만 ")
                     + number_comparison(flow["field"], f, currency) + "로 관측됐습니다.")
+    return ""
+
+
+def _rebound_comparison(selections):
+    for s in selections:
+        if s["field"] != "reboundFromTroughPct" or not s.get("previous") or s.get("priorLabel"):
+            continue
+        row, prior = s["measurement"], s["previous"]
+        window = _context(row)
+        old, new = numeric(prior.get("observedValue")), numeric(row.get("observedValue"))
+        before, after = _usable_clock(prior), _usable_clock(row)
+        if (window and window == _context(prior) and before and after and before < after
+                and None not in (old, new) and 0 <= new < old and decimal(old) != decimal(new)):
+            return (window + " 저점 대비 반등폭은 이전 알림 " + decimal(old) + "%에서 "
+                    + decimal(new) + "%로 줄었습니다.")
     return ""
 
 
@@ -253,6 +267,8 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                        "meaning": RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),
                        "values": values, "checks": checks, "buyWaitBand": bool(buy_wait),
                        "observationReason": _observation_reason(selections, currency) if change else "",
+                       "showsCrossing": any(s.get("priorLabel") for s in selections),
+                       "reboundComparison": _rebound_comparison(selections) if change else "",
                        "containsQuote": bool(buy_wait and average_band_prices(band, currency, facts)),
                        "performance": _performance(rule, current)})
 
@@ -267,6 +283,8 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         and g["role"] == "신규 매수 검토 근거" for g in groups)
     if recovery_with_wait and lead.startswith("신규 매수 보류 · "):
         lead = lead.replace("신규 매수 보류 · ", "신규 매수 보류 · 저점 이후 회복 조건은 충족했습니다. ", 1)
+    elif any(g["buyWaitBand"] for g in groups) and lead == NO_ENTRY_LEAD:
+        lead = "현재가는 매수 대기 범위 안에 있어 신규 매수 판단을 보류합니다."
     next_rows = _story_next(groups, recovery_with_wait)
     ordered = sorted(groups, key=lambda g: g["ruleId"] != RECOVERY_RULE) if recovery_with_wait else groups
     sections = [("notification-purpose", "이번 알림이 온 이유", [reason])]

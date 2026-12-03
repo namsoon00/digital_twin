@@ -37,6 +37,18 @@ REMOVED_SIGNALS = {
 }
 
 
+def reactivation_limit(events, current, *, crossing_shown=False):
+    """A lifecycle transition is not proof that a particular market value crossed."""
+    if crossing_shown or not events or current.get("proofIdentityVerified") is not True:
+        return ""
+    if not all(e.get("purpose") == "hypothesis-evidence" and e.get("changeKind") == "reactivated"
+               and e.get("previousState") == "invalidated"
+               and not any(e.get(k) for k in ("strategyPhases", "policyState", "contextState", "outcome"))
+               and all(k not in e or e[k] == current.get(k) for k in SCOPE) for e in events):
+        return ""
+    return "이번 비교로는 어떤 수치가 기준을 다시 넘었는지 알 수 없습니다."
+
+
 def evidence_removal_reason(events, current):
     kinds = {e.get("changeKind") for e in events}
     if (kinds not in ({"counter-removed"}, {"support-removed"}) or current.get("proofIdentityVerified") is not True

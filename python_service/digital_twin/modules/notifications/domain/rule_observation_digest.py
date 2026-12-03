@@ -121,7 +121,8 @@ def _value_row(selected, currency):
     label = _measurement_name(row, field)
     text = number_comparison(field, numeric(row["observedValue"]), currency,
                              target=numeric(row.get("expectedValue")), operator=row.get("operator"),
-                             prior=numeric((prior or {}).get("observedValue")), display=label)
+                             prior=numeric((prior or {}).get("observedValue")), display=label,
+                             prior_label=selected.get("priorLabel", "이전 알림"))
     source_at = (row.get("provenance") or {}).get("sourceAsOf")
     if isinstance(source_at, str) and len(source_at) == 10:
         text += " · " + source_at + " 자료"

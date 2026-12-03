@@ -54,6 +54,33 @@ def graph_and_score(pos=None, now=NOW):
 
 
 class CurrentFlowRuleTests(TestCase):
+    def test_reactivation_prefers_verified_crossing_to_prior_alert(self):
+        from digital_twin.modules.model_registry.domain.statistical_signals.measurements import measurement_packet
+        from digital_twin.modules.notifications.domain.composed_rule_presentation import reactivation_comparisons
+        from digital_twin.modules.notifications.domain.rule_observation_digest import compact_market_values
+
+        rid, symbol = "flow-rule", "005930"
+        def assessment(value, at, matched):
+            row = {"conditionId": "pressure", "evidenceId": "stock:005930#flow", "field": "bidAskImbalance",
+                   "operator": ">=", "expectedValue": 8, "observedValue": value, "provenance": {"sourceAsOf": at}}
+            return {"contractMatched": matched, "releaseId": "v1", "sourceFeatureSnapshotId": at,
+                    "observedAt": at, "status": "supported" if matched else "not-supported",
+                    "failedConditionIds": [] if matched else ["pressure"],
+                    ("sourceMeasurements" if matched else "unmatchedMeasurements"):
+                        measurement_packet(rid, symbol, "v1", at, at, [row])}
+
+        old, new = assessment(-14, SOURCE, False), assessment(34, NOW, True)
+        selection = {"field": "bidAskImbalance", "ruleId": rid, "measurement": new["sourceMeasurements"]["measurements"][0],
+                     "previous": {"observedValue": 30}}
+        comparison = {"comparison": "verified", "ruleId": rid, "previous": old, "current": new}
+        def rows(symbol):
+            event = {"changeKind": "reactivated", "ruleComparisons": [comparison]}
+            return compact_market_values(reactivation_comparisons([selection], [event], symbol), "KRW")[0]
+        self.assertIn("직전 판정 -14%", rows(symbol)[0])
+        self.assertIn("이전 알림 +30%", rows("other")[0])
+        old["unknownConditionIds"] = ["other"]
+        self.assertIn("이전 알림 +30%", rows(symbol)[0])
+
     def test_counter_release_preserves_failed_price_and_independent_flow_values(self):
         from datetime import datetime
         from digital_twin.modules.model_registry.domain.hypothesis_change_basis import compare_change_basis

@@ -193,10 +193,55 @@ def _earlier_measurements(previous, comparison, symbol):
                 packets[(packet["sourceFingerprint"], packet["measurementFingerprint"])] = verified
     if len(packets) == 1:
         return next(iter(packets.values())), "이전 알림"
-    old_packet = old.get("sourceMeasurements") or {}
-    return verified_measurement_packet(old_packet, rule_id=rule_id, symbol=symbol,
-        release_id=new.get("releaseId"), feature_snapshot_id=old.get("sourceFeatureSnapshotId"),
-        cutoff=old.get("observedAt") or old_packet.get("knowledgeCutoffAt")), "직전 판정"
+    return _assessment_packet(old, "sourceMeasurements", rule_id, symbol, new.get("releaseId")), "직전 판정"
+
+
+def _assessment_packet(assessment, key, rule_id, symbol, release):
+    packet = assessment.get(key) or {}
+    cutoff = source_time(packet.get("knowledgeCutoffAt"))
+    observed = source_time(assessment.get("observedAt"))
+    if assessment.get("releaseId") != release or not cutoff or not observed or observed > cutoff:
+        return {}
+    return verified_measurement_packet(packet, rule_id=rule_id, symbol=symbol, release_id=release,
+        feature_snapshot_id=assessment.get("sourceFeatureSnapshotId"), cutoff=packet["knowledgeCutoffAt"])
+
+
+def reactivation_comparisons(selections, events, symbol):
+    """Prefer the last failed observation to a delivered value that may already pass."""
+    comparisons = {}
+    for event in events:
+        if event.get("changeKind") != "reactivated":
+            continue
+        for change in event.get("ruleComparisons") or []:
+            rid = change.get("ruleId")
+            old, new = change.get("previous") or {}, change.get("current") or {}
+            if (change.get("comparison") != "verified" or old.get("status") != "not-supported"
+                    or old.get("unknownConditionIds") or new.get("contractMatched") is not True):
+                continue
+            release = new.get("releaseId")
+            prior = _assessment_packet(old, "unmatchedMeasurements", rid, symbol, release)
+            now = _assessment_packet(new, "sourceMeasurements", rid, symbol, release)
+            if not prior or not now or source_time(prior["knowledgeCutoffAt"]) >= source_time(now["knowledgeCutoffAt"]):
+                continue
+            for s in selections:
+                row = s["measurement"]
+                if rid != s["ruleId"] or row not in now["measurements"] or not _usable_clock(row):
+                    continue
+                key = _measurement_key(row)
+                older = [r for r in prior["measurements"] if _measurement_key(r) == key]
+                if (len(older) != 1 or not _usable_clock(older[0]) or _usable_clock(older[0]) >= _usable_clock(row)
+                        or row.get("conditionId") not in (old.get("failedConditionIds") or [])):
+                    continue
+                value, before = numeric(row.get("observedValue")), numeric(older[0].get("observedValue"))
+                compare, target = NUMBER_OPERATORS.get(row.get("operator")), numeric(row.get("expectedValue"))
+                if compare and None not in (target, before, value) and compare(value, target) and not compare(before, target):
+                    comparisons.setdefault((rid, key), []).append(older[0])
+    result = []
+    for s in selections:
+        rows = comparisons.get((s["ruleId"], _measurement_key(s["measurement"]))) or []
+        result.append({**s, "previous": rows[0], "priorLabel": "직전 판정"} if rows and all(
+            r == rows[0] for r in rows) else s)
+    return sorted(result, key=lambda s: not s.get("priorLabel"))
 
 
 def _usable_clock(row):

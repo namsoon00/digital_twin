@@ -3,6 +3,7 @@
 from digital_twin.modules.outcomes.contracts import PAPER_STUDY_COMPLETED
 
 from ..domain.message_types import PAPER_STUDY_REPORT
+from ..domain.notification.presentation import NOTIFICATION_KINDS
 from ..domain.notifications import NotificationJob
 
 
@@ -24,7 +25,7 @@ def paper_study_report_job(event):
     trials = int(summary.get("trialCount") or 0)
     mode = "사전 등록 비교" if data["mode"] == "forward" else "과거 비교"
     lines = [
-        f"📊 모의투자 리포트 · {data['symbol']}",
+        f"{NOTIFICATION_KINDS['paper-study-report'].icon} 모의투자 리포트 · {data['symbol']}",
         f"{data['startDate']}~{data['endDate']} · {mode} · 편도 비용 {data['costBpsPerSide'] / 100:g}%",
         "",
         f"검증된 신호 {data['usableSignalCount']}건 · 비교 시작 {trials}건 · 비교 가능 {paired}건",

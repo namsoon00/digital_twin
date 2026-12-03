@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from digital_twin.modules.ai_orchestration.contracts import verify_portfolio_report, portfolio_report_digest
+from ..domain.notification.presentation import NOTIFICATION_KINDS
 
 VERSION = "ai-report-summary-v1"
 
@@ -22,7 +23,7 @@ def report_summary(report):
     if report.get("version") == "ai-portfolio-report-v2":
         return analysis_summary(report)
     coverage = report["coverage"]
-    lines = ["📑 보유·관심 종목 AI 보고서", "",
+    lines = [NOTIFICATION_KINDS["ai-report"].icon + " 보유·관심 종목 AI 보고서", "",
         "보고서 생성 " + date_label(report["createdAt"]),
         "계좌 자료 기준 " + date_label(report["snapshotAt"]),
         f"보유 {coverage['holdings']}개 · 관심 {coverage['watchlist']}개",
@@ -69,7 +70,7 @@ def render_ai_report(value):
 def analysis_summary(report):
     from digital_twin.modules.ai_orchestration.contracts import render_portfolio_report_document
     c = report["coverage"]
-    lines = ["📑 보유·관심 전체 AI 분석", "", "분석 완료 " + date_label(report["createdAt"]),
+    lines = [NOTIFICATION_KINDS["ai-report"].icon + " 보유·관심 전체 AI 분석", "", "분석 완료 " + date_label(report["createdAt"]),
         f"전체 {c['subjects']}종목 · 보유 {c['holdings']} · 관심 {c['watchlist']}",
         f"검토된 설명 {c['withReviewedAnalysis']}종목 · 부족 항목이 남은 종목 {c['withGaps']}개", ""]
     briefs = report.get("holdingBriefs", [])

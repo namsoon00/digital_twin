@@ -439,7 +439,7 @@ def compact_rulebox_summary(packet):
         sections = [("entry-wait-change", display["title"], display["rows"]), *combined["sections"]]
         return {**combined, "sections": sections}
     return {"version": VERSION, "title": display["title"], "lead": display["lead"], "sections": [
-        ("notification-purpose", "이번 알림이 온 이유", ["새 시세에서 매수 대기 범위의 상태가 바뀌었습니다."]),
+        ("notification-purpose", "이번 알림이 온 이유", [display["reason"]]),
         ("decision-impact", "비교 가격과 범위", display["rows"]),
         ("decision-basis", "현재 검토 범위", [display["impact"]]),
         ("current-snapshot", "시세 기준", [display["sourceTime"]]),

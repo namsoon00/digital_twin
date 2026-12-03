@@ -7,15 +7,15 @@ from digital_twin.modules.reasoning.contracts import rule_notice_execution_prove
 
 from .alert_formatting import price_money
 from .composed_rule_presentation import (
-    AVERAGE_DAYS, NUMBER_OPERATORS, _context, removal_measurements, removal_measurement_text,
-    removal_next_check, selected_measurements,
+    AVERAGE_DAYS, FLOW_PARTIES, NUMBER_OPERATORS, _context, _usable_clock, number_comparison, reactivation_comparisons,
+    removal_measurements, removal_measurement_text, removal_next_check, selected_measurements,
 )
-from .observation_market_snapshot import decimal, numeric, snapshot_facts
+from .observation_market_snapshot import clock, decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
 from .relation_notice_focus import SCOPE, changed_rule_rows, evidence_removal_reason, rule_display_name
 from .relation_observation_language import hypothesis_words
 from .relation_observation_proof import source_time
-from .rule_event_presentation import ACTION_LABELS, horizon_label
+from .rule_event_presentation import ACTION_LABELS, event_impact, horizon_label
 from .rule_observation_digest import average_band_prices, compact_market_values, measured_bands, measurement_next_rows
 
 
@@ -96,7 +96,10 @@ def _role(rule_id, brief, changes, quantity):
 def _alert_reason(events, current, groups, *, rate_and_stock):
     topics = {hypothesis_words(event.get("hypothesis") or {})[0] for event in events}
     kinds = {event.get("changeKind") for event in events}
-    if removal := evidence_removal_reason(events, current):
+    concrete = next((g["observationReason"] for g in groups if g["observationReason"]), "")
+    if concrete:
+        reason = concrete
+    elif removal := evidence_removal_reason(events, current):
         reason = removal
     elif rate_and_stock and kinds <= CONFIRMING_KINDS:
         reason = ("금리와 주가가 각각 규칙 기준을 다시 충족했습니다." if kinds == {"reactivated"}
@@ -113,14 +116,41 @@ def _alert_reason(events, current, groups, *, rate_and_stock):
         reason = "규칙의 근거가 바뀌어 관련 가설을 다시 살펴봅니다."
     if all((event.get("decisionImpact") or {}).get("status") == "unchanged" for event in events):
         reason += " 새로 정한 매매 대응은 없습니다."
+    else:
+        effects = {event_impact(e, changes_only=True) for e in events if (e.get("decisionImpact") or {}).get("status") == "changed"}
+        if len(effects) == 1 and (effect := effects.pop()):
+            reason += " " + effect.replace(". · ", ". ")
     return reason
 
 
 def _story_next(groups, recovery_with_wait):
     if recovery_with_wait:
         return ["새 시세로 대기 범위를 다시 계산하고, 범위를 벗어나는지와 저점 이후 회복세가 이어지는지를 함께 봅니다."]
-    checks = list(dict.fromkeys(g["checks"][0] for g in groups if g["checks"]))
+    checks = list(dict.fromkeys([*(c for g in groups if g["observationReason"] for c in g["checks"]),
+                                 *(g["checks"][0] for g in groups if g["checks"]),
+                                 *(c for g in groups for c in g["checks"][1:])]))
     return checks[:2] or ["새 자료에서 이번 판단에 쓰인 조건을 다시 확인합니다."]
+
+
+def _observation_reason(selections, currency):
+    for s in selections:
+        if s.get("priorLabel"):
+            row = s["measurement"]
+            prior = s["previous"]
+            provenance = prior.get("provenance") or {}
+            when = clock(provenance.get("sourceAsOf") or provenance.get("observedAt"))
+            before = number_comparison(s["field"], numeric(prior["observedValue"]), currency)
+            now = number_comparison(s["field"], numeric(row["observedValue"]), currency)
+            return when + "에는 " + before + "로 기준 밖이었고, 이번에는 " + now + "로 기준을 충족했습니다."
+    prices = [s for s in selections if s["field"] == "priceChangeRate"]
+    flows = [s for s in selections if s["field"] in FLOW_PARTIES]
+    if len(prices) == len(flows) == 1:
+        price, flow = prices[0], flows[0]
+        p, f = (numeric(s["measurement"]["observedValue"]) for s in (price, flow))
+        if p * f < 0 and all(_usable_clock(s["measurement"]) for s in (price, flow)):
+            return ("전일 대비 주가는 " + decimal(abs(p)) + ("% 올랐지만 " if p > 0 else "% 내렸지만 ")
+                    + number_comparison(flow["field"], f, currency) + "로 관측됐습니다.")
+    return ""
 
 
 def _rate_and_stock_observation(selections, facts):
@@ -201,6 +231,8 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                                                            limit=8, cause_only=True, rule_labels={})
                           if s["ruleId"] == rid and s["measurement"].get("operator") in OPERATORS
                           and numeric(s["measurement"].get("expectedValue")) is not None]
+        if selections and change:
+            selections = reactivation_comparisons(selections, events, current["symbol"])
         values, _ = compact_market_values(selections, currency, facts)
         if removed:
             values = [removal_measurement_text(row, currency) for row in removed]
@@ -220,6 +252,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                        "state": state, "trigger": bool(change), "role": role,
                        "meaning": RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),
                        "values": values, "checks": checks, "buyWaitBand": bool(buy_wait),
+                       "observationReason": _observation_reason(selections, currency) if change else "",
                        "containsQuote": bool(buy_wait and average_band_prices(band, currency, facts)),
                        "performance": _performance(rule, current)})
 
@@ -240,16 +273,23 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     # Keep space for the conclusion, one shared recheck and any continuing restriction.
     room = 740 - len(lead) - len(reason) - sum(map(len, next_rows)) - sum(
         len(row) for key in ("current-snapshot", "remaining-policy") for row in original.get(key, ("", []))[1])
-    shown = []
+    ordered = sorted(ordered, key=lambda g: not g["observationReason"])
+    shown, seen_rows = [], set()
     for group in ordered:
-        values = group["values"][:2] or ["이번 판정의 비교 수치가 확인되지 않았습니다."]
+        values = [row for row in group["values"] if row not in seen_rows][:2]
+        if group["values"] and not values:
+            continue
+        values = values or ["이번 판정의 비교 수치가 확인되지 않았습니다."]
         label = group["role"] if group["role"] and group["state"] in CONFIRMATIONS | {"현재도 적용 중"} else group["state"]
         title = group["title"] if group["buyWaitBand"] else group["title"] + " · " + label
         rows = values if group["values"] or not group["meaning"] else [group["meaning"], *values]
         size = len(title) + sum(len(row) + 1 for row in rows)
-        if len(shown) == 3 or size > room:
+        if len(shown) == 3:
             break
+        if size > room:
+            continue
         shown.append(group)
+        seen_rows.update(values)
         sections.append(("rule-check-" + str(len(shown)), title, rows))
         room -= size
     if not shown:

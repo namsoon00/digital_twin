@@ -29,8 +29,8 @@ NOTIFICATION_KINDS = {
         NotificationKind("report", "개발·검토 보고", "📦"),
         NotificationKind("research-progress", "연구 진행", "🔬"),
         NotificationKind("company-change-report", "기업 보고서", "📑"),
-        NotificationKind("ai-report", "AI 보고서", "📑"),
-        NotificationKind("paper-study-report", "모의투자 리포트", "📊"),
+        NotificationKind("ai-report", "AI 보고서", "🤖"),
+        NotificationKind("paper-study-report", "모의투자 리포트", "🧪"),
         NotificationKind("notice", "알림", "🔔"),
     )
 }

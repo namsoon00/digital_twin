@@ -116,7 +116,9 @@ def event_impact(event, brief=None, *, changes_only=False):
             else:
                 parts.append("검토 후보: " + actions(before, "candidateActions") + " → " + actions(after, "candidateActions"))
         if after.get("candidateActions") and before.get("qualificationPending") != after.get("qualificationPending"):
-            parts.append("후보 가설의 검증 상태가 달라져 사용 가능 범위를 다시 확인합니다.")
+            parts.append("아직 근거를 검증 중이며 매매 결정은 아닙니다."
+                         if after.get("qualificationPending") is True and after.get("finalActionSelected") is False
+                         else "후보를 판단할 때 쓰는 근거의 검증 상태가 바뀌었습니다.")
         if event.get("managementResponseChanged"):
             parts.append("이번에는 이 규칙이 요구하는 관리 대응 또는 목표가 새로 정해졌습니다.")
         elif not changes_only and not parts and after.get("blockedActions"):

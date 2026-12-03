@@ -40,11 +40,15 @@ def entry_wait_presentation(event):
                 row += " (이전 " + prior_range + ")"
         band_rows[name] = row
     periods = "·".join(str(current["bands"][name]["days"]) for name in bands_by_period)
-    lead = ("현재가가 대기 범위 안에 들어 신규 매수 검토를 미룹니다." if applied
+    lead = ("현재가가 대기 범위 안에 있어 신규 매수 검토를 미룹니다." if applied
             else "새 시세가 " + periods + "일 평균의 대기 범위를 모두 벗어나 매수 대기 조건이 해제됐습니다.")
+    reason = ("이전 알림과 비교해 매수 대기 조건이 다시 적용됐습니다." if applied
+              else "이전 알림에 적용된 매수 대기 조건이 이번 시세에서 해제됐습니다.")
+    if not prior:
+        reason = "이번 시세에서 매수 대기 조건을 확인했습니다. 이전 대기 상태를 비교할 기록은 없습니다."
     impact = "신규 매수를 검토하려면 가격 회복을 뒷받침하는 별도 근거가 필요합니다."
     check = ("새 시세에서도 범위 안에 있는지 확인합니다." if applied else
              "새 시세에서 범위 밖 상태와 회복 근거가 이어지는지 확인합니다.")
-    return {"title": title, "lead": lead, "rows": [quote, *(band_rows[name] for name in shown)], "impact": impact, "check": check,
+    return {"title": title, "lead": lead, "reason": reason, "rows": [quote, *(band_rows[name] for name in shown)], "impact": impact, "check": check,
             "otherBands": [band_rows[name] for name in bands_by_period if name not in shown],
             "sourceTime": clock(current["sourceAsOf"])}

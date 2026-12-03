@@ -560,7 +560,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
                          "decisiveOutcomeCount": 8, "directionalHitRate": 0.5,
                          "policy": {"activeFloor": 12, "activeMinHitRate": 0.60}}
         current["hypotheses"] = [{"id": "hypothesis:relative", "qualification": qualification}]
-        expected = "신규 매수 보류 · 검증 사례가 아직 부족합니다. 과거 검증 결과도 필요한 적중 기준에 못 미쳤습니다."
+        expected = "매수 검토 후보이며, 매수를 결정한 것은 아닙니다. 검증 사례가 아직 부족합니다. 과거 검증 결과도 필요한 적중 기준에 못 미쳤습니다."
         summary = compact_rulebox_summary(packet)
         self.assertEqual(expected, summary["lead"])
         document = normalized_customer_investment_document(CustomerInvestmentDocument(
@@ -583,7 +583,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         # A passing hit rate must never be quoted as the reason for waiting.
         qualification["directionalHitRate"] = 0.75
         sample_only = compact_rulebox_summary(packet)
-        self.assertEqual("신규 매수 보류 · 검증 사례가 아직 부족합니다.", sample_only["lead"])
+        self.assertEqual("매수 검토 후보이며, 매수를 결정한 것은 아닙니다. 검증 사례가 아직 부족합니다.", sample_only["lead"])
         qualification["directionalHitRate"] = 0.5
         qualification["policy"]["activeMinHitRate"] = 0.7
         self.assertIn("기준 70%", compact_rulebox_summary(packet)["qualificationDetails"][0])
@@ -682,7 +682,8 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
 
         summary = compact_rulebox_summary(packet)
         self.assertNotIn("적중률", summary["lead"])
-        self.assertIn("진입 근거의 성과는 검증 중", summary["lead"])
+        self.assertIn("매수 판단에 쓸 수 있는지는 아직 확인되지 않았습니다", summary["lead"])
+        self.assertNotIn("0건", summary["lead"])
         change, context = summary["ruleChecks"]
         self.assertEqual((RELATIVE, True), (change["ruleId"], change["trigger"]))
         self.assertEqual((RATE, False), (context["ruleId"], context["trigger"]))
@@ -734,7 +735,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         summary = compact_rulebox_summary(packet)
         self.assertIn("저점 이후 회복 조건은 충족", summary["lead"])
         self.assertIn("매수 대기 범위 안", summary["lead"])
-        self.assertIn("성과는 검증 중", summary["lead"])
+        self.assertIn("매수 판단에 쓸 수 있는지는 아직 확인되지 않았습니다", summary["lead"])
         check, = summary["ruleDecisionStory"]["nextChecks"]
         self.assertIn("범위를 벗어나는지", check)
         self.assertIn("회복세가 이어지는지", check)

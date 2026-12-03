@@ -79,7 +79,19 @@ def _buy_validation(current, brief, judgment, rules):
         return {}
 
     reasons = []
-    if sample_short:
+    if count == 0 and sample_short:
+        reasons.append("이 종목에서 같은 기준의 신호가 나온 뒤 성과를 판정할 수 있었던 사례는 아직 0건입니다.")
+        claim = rules[candidates[0]["ruleId"]].get("claimContract") or {}
+        owner = next((h.get("claimContract") for h in current.get("hypotheses") or []
+                      if h.get("id") == identity), None)
+        contract = claim.get("outcomeContract") or {}
+        horizons = contract.get("outcomeHorizonMinutes") or []
+        if (claim == owner and claim.get("ruleFingerprint") and claim.get("outcomeMetric") == "benchmark-adjusted-return"
+                and len({r["ruleId"] for r in candidates}) == 1 and horizons
+                and all(type(n) is int and n > 0 for n in horizons)):
+            windows = "·".join(horizon_label(n) for n in sorted(set(horizons)))
+            reasons.append("신호 발생 " + windows + " 뒤 종목 수익률을 같은 기간의 시장 기준 수익률과 비교합니다.")
+    elif sample_short:
         reasons.append("검증 사례가 아직 부족합니다.")
     if rate_short:
         reasons.append("과거 검증 결과도 필요한 적중 기준에 못 미쳤습니다." if sample_short

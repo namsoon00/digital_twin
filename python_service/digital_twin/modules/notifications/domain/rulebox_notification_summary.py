@@ -386,7 +386,8 @@ def _decision_validation(lead, explanation):
         displayed = validation.get("hypothesisId")
         other_limits = [line for action, line in limits.items()
                         if not displayed or (action != "BUY" and shared.get(action) != displayed)]
-        return "신규 매수 보류 · " + " ".join(reasons), other_limits
+        intro = "신규 매수 보류 · " if explanation.get("buyPriceWait") else "매수 검토 후보이며, 매수를 결정한 것은 아닙니다. "
+        return intro + " ".join(reasons), other_limits
     rows, described = [], set()
     for action, line in limits.items():
         hypothesis = (explanation.get("limitHypotheses") or {}).get(action)
@@ -400,9 +401,10 @@ def _decision_validation(lead, explanation):
 def _current_use_lead(lead, explanation):
     price_wait = explanation.get("buyPriceWait")
     if lead == BUY_VALIDATION_PENDING_LEAD:
-        return "신규 매수 보류 · " + " ".join(filter(None, [
-            "현재가는 매수 대기 범위 안입니다." if price_wait else "", "진입 근거의 성과는 검증 중입니다.",
-        ]))
+        intro = ("신규 매수 보류 · 현재가는 매수 대기 범위 안입니다. " if price_wait
+                 else "매수 검토 후보이며, 매수를 결정한 것은 아닙니다. ")
+        return intro + ((explanation.get("buyValidation") or {}).get("reason")
+                        or "이 신호를 매수 판단에 쓸 수 있는지는 아직 확인되지 않았습니다.")
     if price_wait and explanation.get("range") and lead.startswith("지금은 흐름을 더 지켜볼 단계입니다."):
         return "신규 매수 보류 · " + price_wait
     return lead

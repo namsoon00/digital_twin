@@ -738,6 +738,47 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("범위를 벗어나는지", check)
         self.assertIn("회복세가 이어지는지", check)
 
+    def test_rate_alert_leads_with_two_confirmed_values_from_one_rule(self):
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        current["facts"].append({"id": "name", "value": "엔비디아"})
+        current["decisionBrief"].update(IDENTITY, authority="typedb-materialized-decision-effects")
+        for rule in current["rules"]:
+            rule["matched"] = True
+            rule["claimContract"] = {"claimType": "market-hypothesis"}
+        event.update(changeKind="reactivated", previousState="invalidated", ruleComparisons=[],
+                     decisionImpact={"status": "unchanged"})
+        event["hypothesis"]["expectedOutcome"] = "거시·연관자산 충격이 종목 위험으로 전이"
+        groups = {g["ruleId"]: g for g in current["decisionBrief"]["judgment"]["evidenceComposition"]["evidenceGroups"]}
+        rate = {"conditionId": "rate", "evidenceId": "stock:NVDA|HAS_RATE_SENSITIVITY|interest-rate:DGS2",
+                "targetKind": "interest-rate", "field": "delta5dBp", "operator": ">=", "expectedValue": 15,
+                "observedValue": 21, "context": {"rateSeriesId": "DGS2", "observationDate": "2026-08-07"},
+                "provenance": {"sourceAsOf": "2026-08-07", "freshnessStatus": "unknown"}}
+        price = {"conditionId": "reaction", "evidenceId": "stock:NVDA#priceChangeRate", "targetKind": "stock",
+                 "field": "priceChangeRate", "operator": "<=", "expectedValue": -1, "observedValue": -2.92,
+                 "provenance": {"sourceAsOf": AT, "freshnessStatus": "fresh", "judgementEvidenceUsable": True}}
+
+        def measure(rule_id, rows):
+            groups[rule_id]["sourceMeasurements"] = measurement_packet(rule_id, "NVDA", "model", "feature", AT, rows)
+
+        measure(RATE, [rate, price])
+        summary = compact_rulebox_summary(packet)
+        self.assertTrue(summary["lead"].startswith(
+            "미국 2년 국채 금리는 5회 전 기록보다 0.21%p 올랐고, 엔비디아 주가는 전일 대비 2.92% 내렸습니다."))
+        reason = summary["ruleDecisionStory"]["reason"]
+        self.assertIn("각각 규칙 기준을 다시 충족", reason)
+        self.assertNotIn("외부 시장의 위험 전달 가능성", reason)
+        self.assertIn("2026-08-07 자료", str(summary["ruleChecks"]))
+
+        # A price witness from another rule and a stale stock quote cannot supply this sentence.
+        measure(RELATIVE, [price])
+        measure(RATE, [rate])
+        self.assertNotIn("0.21%p 올랐고", compact_rulebox_summary(packet)["lead"])
+        measure(RATE, [rate, {**price, "provenance": {"sourceAsOf": AT, "freshnessStatus": "stale"}}])
+        self.assertNotIn("0.21%p 올랐고", compact_rulebox_summary(packet)["lead"])
+
     def test_rule_alert_separates_failed_conditions_from_current_confirmations(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
         packet = observation_packet()

@@ -1,16 +1,20 @@
 """Present frozen rule checks separately from that exact rule's past outcomes."""
 
+from datetime import date
+
 from digital_twin.modules.model_registry.contracts import is_entry_review_deferral_claim
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 
 from .alert_formatting import price_money
 from .composed_rule_presentation import (
-    AVERAGE_DAYS, removal_measurements, removal_measurement_text, removal_next_check, selected_measurements,
+    AVERAGE_DAYS, NUMBER_OPERATORS, _context, removal_measurements, removal_measurement_text,
+    removal_next_check, selected_measurements,
 )
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
 from .relation_notice_focus import SCOPE, changed_rule_rows, evidence_removal_reason, rule_display_name
 from .relation_observation_language import hypothesis_words
+from .relation_observation_proof import source_time
 from .rule_event_presentation import ACTION_LABELS, horizon_label
 from .rule_observation_digest import average_band_prices, compact_market_values, measured_bands, measurement_next_rows
 
@@ -25,6 +29,7 @@ RULE_MEANINGS = {
 }
 CONFIRMATIONS = {"처음 확인", "조건 충족", "지지 근거 추가"}
 CONFIRMING_KINDS = {"observed", "reactivated", "support-added"}
+RATE_PERIODS = {"delta1dBp": "직전 기록보다", "delta5dBp": "5회 전 기록보다"}
 EVENT_REASONS = {
     "observed": "조건이 처음 확인됐습니다.",
     "reactivated": "조건이 다시 확인됐습니다.",
@@ -88,11 +93,14 @@ def _role(rule_id, brief, changes, quantity):
                  and (quantity != 0 or ACTION_LABELS["HOLD"] not in row["role"])), "")
 
 
-def _alert_reason(events, current, groups):
+def _alert_reason(events, current, groups, *, rate_and_stock):
     topics = {hypothesis_words(event.get("hypothesis") or {})[0] for event in events}
     kinds = {event.get("changeKind") for event in events}
     if removal := evidence_removal_reason(events, current):
         reason = removal
+    elif rate_and_stock and kinds <= CONFIRMING_KINDS:
+        reason = ("금리와 주가가 각각 규칙 기준을 다시 충족했습니다." if kinds == {"reactivated"}
+                  else "금리와 주가가 각각 규칙 기준을 충족했습니다.")
     elif len(groups) == 1 and groups[0]["trigger"] and groups[0]["buyWaitBand"] and kinds <= CONFIRMING_KINDS:
         reason = "이번 시세가 정해 둔 관찰 가격 범위 안에 있습니다."
     elif len(topics) == len(kinds) == 1 and (kind := next(iter(kinds))) in EVENT_REASONS:
@@ -113,6 +121,38 @@ def _story_next(groups, recovery_with_wait):
         return ["새 시세로 대기 범위를 다시 계산하고, 범위를 벗어나는지와 저점 이후 회복세가 이어지는지를 함께 봅니다."]
     checks = list(dict.fromkeys(g["checks"][0] for g in groups if g["checks"]))
     return checks[:2] or ["새 자료에서 이번 판단에 쓰인 조건을 다시 확인합니다."]
+
+
+def _rate_and_stock_observation(selections, facts):
+    """Pair the confirmed numeric witnesses of one rule, with their own periods."""
+    rates, prices = [], []
+    for selection in selections:
+        row, field = selection["measurement"], selection["field"]
+        provenance, context = row.get("provenance") or {}, row.get("context") or {}
+        value, threshold = numeric(row.get("observedValue")), numeric(row.get("expectedValue"))
+        compare = NUMBER_OPERATORS.get(row.get("operator"))
+        if (not value or threshold is None or not compare or not compare(value, threshold)
+                or provenance.get("judgementEvidenceUsable") is False
+                or provenance.get("freshnessStatus") in {"stale", "expired", "missing", "unavailable"}):
+            continue
+        if (row.get("targetKind") == "interest-rate" and field in RATE_PERIODS
+                and context.get("rateSeriesId") in {"DGS2", "DGS10"}):
+            try:
+                observed = date.fromisoformat(str(provenance.get("sourceAsOf") or ""))
+            except ValueError:
+                continue
+            if context.get("observationDate") in (None, observed.isoformat()):
+                rates.append((_context(row), RATE_PERIODS[field], value))
+        elif (row.get("targetKind") == "stock" and field == "priceChangeRate"
+              and source_time(provenance.get("sourceAsOf"))):
+            prices.append(value)
+    if len(rates) != 1 or len(prices) != 1:
+        return ""
+    rate_name, period, rate = rates[0]
+    price = prices[0]
+    stock = (str(facts["name"]).strip() + " 주가") if facts.get("name") else "주가"
+    return (rate_name + "는 " + period + " " + decimal(abs(rate) / 100) + "%p " + ("올랐고, " if rate > 0 else "내렸고, ")
+            + stock + "는 전일 대비 " + decimal(abs(price)) + "% " + ("올랐습니다." if price > 0 else "내렸습니다."))
 
 
 def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
@@ -143,7 +183,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     related = [r.get("ruleId") for r in brief.get("checks") or [] if r.get("decisionEffect") == "defer"]
     before = (previous.get("decisionBrief") or {}).get("judgment") or {}
     facts = snapshot_facts(current)
-    groups = []
+    groups, observations = [], []
     for rid in dict.fromkeys([*changes, *related]):
         change = changes.get(rid) or []
         rule = rules.get(rid, {})
@@ -171,7 +211,12 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         band = bands[0] if len(bands) == 1 and len(selections) == 2 else {}
         buy_wait = (role == "매수 대기 조건" and band and band["field"] in AVERAGE_DAYS
                     and band["low"] <= band["actual"] <= band["high"])
-        groups.append({"ruleId": rid, "title": rule_display_name(rule, change[0]["label"] if change else "추가 확인 조건"),
+        observation = (_rate_and_stock_observation(selections, facts)
+                       if change and all(row["state"] in CONFIRMATIONS for row in change) else "")
+        if observation:
+            observations.append(observation)
+        title = "금리와 주가 비교" if observation else rule_display_name(rule, change[0]["label"] if change else "추가 확인 조건")
+        groups.append({"ruleId": rid, "title": title,
                        "state": state, "trigger": bool(change), "role": role,
                        "meaning": RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),
                        "values": values, "checks": checks, "buyWaitBand": bool(buy_wait),
@@ -179,7 +224,11 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                        "performance": _performance(rule, current)})
 
     original = {key: (title, rows) for key, title, rows in summary["sections"]}
-    reason = _alert_reason(events, current, groups)
+    observations = list(dict.fromkeys(observations))
+    shows_rate_and_stock = len(observations) == 1 and all(event.get("changeKind") in CONFIRMING_KINDS for event in events)
+    reason = _alert_reason(events, current, groups, rate_and_stock=shows_rate_and_stock)
+    if shows_rate_and_stock:
+        lead = observations[0] + " " + lead
     recovery_with_wait = any(g["buyWaitBand"] for g in groups) and any(
         g["ruleId"] == RECOVERY_RULE and g["values"] and g["state"] in CONFIRMATIONS
         and g["role"] == "신규 매수 검토 근거" for g in groups)

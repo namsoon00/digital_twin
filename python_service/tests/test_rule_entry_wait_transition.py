@@ -32,22 +32,24 @@ FIRST = "2026-12-01T15:00:00Z"
 NEXT = "2026-12-01T15:02:00Z"
 
 
-def captured_state(price, at, *, capture_at=None, levels=("ma5", "ma20", "ma60"), source="watchlist", clock_state="provider"):
+def captured_state(price, at, *, capture_at=None, levels=("ma5", "ma20", "ma60"),
+                   source="watchlist", clock_state="provider", averages=None):
     from digital_twin.infrastructure.compiled_rulebox_projection import inference_snapshot
 
     graph = PortfolioOntology("portfolio:test")
+    averages = {**dict.fromkeys(levels, 100), **(averages or {})}
     subject = OntologyEntity("stock:PLTR", "Palantir", "stock", {
         "symbol": "PLTR", "source": source, "market": "US", "currency": "USD",
         "currentPrice": price, "sourceAsOf": at, "sourceTimestampState": clock_state, "marketSessionStatus": "open",
         "freshnessStatus": "fresh", "judgementEvidenceUsable": True, "maxAgeMinutes": 10,
-        **{name: 100 for name in levels},
+        **averages,
     })
     graph.entities.extend([subject, OntologyEntity("role:watch", "watch", "position-role")])
     graph.relations.append(OntologyRelation(subject.entity_id, "role:watch", "HAS_POSITION_ROLE"))
     for name in levels:
         target = "key-level:PLTR:" + name
         graph.entities.append(OntologyEntity(target, name, "key-level", {"levelType": name,
-            "value": round((price / 100 - 1) * 100, 2), "sourceAsOf": at, "freshnessStatus": "fresh",
+            "value": round((price / averages[name] - 1) * 100, 2), "sourceAsOf": at, "freshnessStatus": "fresh",
             "judgementEvidenceUsable": True}))
         graph.relations.append(OntologyRelation(subject.entity_id, target, "HAS_TECHNICAL_INDICATOR"))
     raw = next(rule for rule in governed_graph_inference_rules() if rule.rule_id == RULE_ID)
@@ -101,7 +103,7 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         first_receipt = received(first)
         self.assertFalse(packet(captured_state(101, NEXT), first_receipt)["eligible"])
         self.assertFalse(packet(captured_state(103, FIRST), first_receipt)["eligible"])
-        released = captured_state(103, NEXT, clock_state="provider-execution")
+        released = captured_state(103, NEXT, clock_state="provider-execution", averages={"ma20": 105})
         self.assertFalse(packet(released)["eligible"])
         delivery = context_observation_delivery_decision({**released, "ruleNotificationReceiptBaseline": first_receipt})
         self.assertEqual("send", delivery["decision"])
@@ -116,7 +118,12 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
             **released, "displayTarget": "Palantir", "relationChangeEvidence": stored,
         })
         NotificationRenderingService.apply_investment_presentation_contract(job)
-        self.assertIn("$101 → 현재가 $103", job.context["readableMessage"])
+        body = job.context["readableMessage"]
+        self.assertIn("$101 → 현재가 $103", body)
+        for expected in ("5일 평균 기준 $99 ~ $101.5 · 범위 상단 위",
+                         "20일 평균 기준 $103.95 ~ $106.57 · 범위 하단 아래",
+                         "60일 평균 기준 $99 ~ $101.5 · 범위 상단 위"):
+            self.assertIn(expected, body)
         self.assertEqual("passed", job.context["customerInvestmentDocumentQuality"]["status"])
         self.assertTrue(rule_dispatch_validity(stored, now=datetime.fromisoformat("2026-12-01T15:04:00+00:00"))["allowed"])
         self.assertFalse(rule_dispatch_validity(stored, now=datetime.fromisoformat("2026-12-01T15:13:00+00:00"))["allowed"])

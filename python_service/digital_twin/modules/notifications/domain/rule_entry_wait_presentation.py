@@ -20,24 +20,31 @@ def entry_wait_presentation(event):
     band = current["bands"][level]
     applied = current["state"] == "applied"
     title = "매수 대기 조건 확인" if applied else "매수 대기 조건 해제"
-    where = POSITION_LABEL[band["position"]]
     price = price_money(current["price"], current["currency"])
-    rows = [_band_text(current, level) + " · " + where,
-            "현재가 " + price + " · " + str(band["days"]) + "일 평균 대비 " + decimal(band["distance"], signed=True) + "%"]
+    quote = "현재가 " + price
     if prior and level in prior["bands"]:
-        prior_range, current_range = _band_text(prior, level), _band_text(current, level)
-        if prior_range != current_range:
-            rows[0] = "이전 알림 " + prior_range + " → 이번 " + current_range + " · " + where
-        rows[1] = "이전 알림 " + price_money(prior["price"], prior["currency"]) + " → 현재가 " + price + (
-            " · " + str(band["days"]) + "일 평균 대비 " + decimal(band["distance"], signed=True) + "%")
-    bands_by_period = sorted(current["bands"].items(), key=lambda item: item[1]["days"])
-    periods = "·".join(str(value["days"]) for _, value in bands_by_period)
+        quote = "이전 알림 " + price_money(prior["price"], prior["currency"]) + " → " + quote
+    bands_by_period = sorted(current["bands"], key=lambda name: current["bands"][name]["days"])
+    if applied:
+        shown = [level]
+        quote += " · " + str(band["days"]) + "일 평균 대비 " + decimal(band["distance"], signed=True) + "%"
+    else:
+        shown = bands_by_period
+    band_rows = {}
+    for name in bands_by_period:
+        current_range = _band_text(current, name)
+        row = current_range + " · " + POSITION_LABEL[current["bands"][name]["position"]]
+        if name == level and name in prior.get("bands", {}):
+            prior_range = _band_text(prior, name)
+            if prior_range != current_range:
+                row += " (이전 " + prior_range + ")"
+        band_rows[name] = row
+    periods = "·".join(str(current["bands"][name]["days"]) for name in bands_by_period)
     lead = ("현재가가 대기 범위 안에 들어 신규 매수 검토를 미룹니다." if applied
             else "새 시세가 " + periods + "일 평균의 대기 범위를 모두 벗어나 매수 대기 조건이 해제됐습니다.")
     impact = "신규 매수를 검토하려면 가격 회복을 뒷받침하는 별도 근거가 필요합니다."
     check = ("새 시세에서도 범위 안에 있는지 확인합니다." if applied else
              "새 시세에서 범위 밖 상태와 회복 근거가 이어지는지 확인합니다.")
-    return {"title": title, "lead": lead, "rows": rows, "impact": impact, "check": check,
-            "otherBands": [_band_text(current, name) + " · " + POSITION_LABEL[value["position"]]
-                           for name, value in bands_by_period if name != level],
+    return {"title": title, "lead": lead, "rows": [quote, *(band_rows[name] for name in shown)], "impact": impact, "check": check,
+            "otherBands": [band_rows[name] for name in bands_by_period if name not in shown],
             "sourceTime": clock(current["sourceAsOf"])}

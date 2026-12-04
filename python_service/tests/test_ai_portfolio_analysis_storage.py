@@ -120,6 +120,31 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
                          service.schedule_daily("analysis-test"))
         self.assertIsNone(service.schedule_daily("analysis-test"))
 
+    def test_daily_account_report_uses_available_capacity_before_other_work(self):
+        from digital_twin.modules.ai_orchestration.domain.budget import AIControlBudgetWait
+
+        self.control.runtime_settings.update(aiPortfolioDailyReportAccountId="analysis-test",
+                                             aiControlBudgetEnabled="true", aiControlDailyTaskBudget=5)
+        run = self.runs.create("analysis-test", "portfolio-daily-2026-11-10", source(), True)
+        observation = {"taskId": "background-observation", "accountId": "analysis-test", "symbol": "S0",
+                       "worldId": "w", "capability": "observe"}
+        with self.control.transaction() as db:
+            self.control.insert(db, observation)
+        worker = self.worker(response)
+        worker.publisher = Mock()
+        for step in range(5):
+            job = self.control.claim()
+            self.assertEqual(run["analysisId"], job["analysisId"])
+            self.assertEqual(step, job["step"])
+            result, children = worker(job)
+            self.assertTrue(self.control.complete(job, result, children))
+        worker.publisher.assert_called_once()
+        with self.assertRaises(AIControlBudgetWait):
+            self.control.claim()
+        with self.control.connect() as db:
+            row = db.execute("SELECT status,attempts FROM ai_control_tasks WHERE task_id=%s", (observation["taskId"],)).fetchone()
+            self.assertEqual({"status": "pending", "attempts": 0}, row)
+
     def test_expired_worker_cannot_checkpoint_and_terminal_failure_releases_request(self):
         run = self.create(); job = self.control.claim()
         with self.control.transaction() as db:

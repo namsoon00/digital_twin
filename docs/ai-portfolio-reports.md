@@ -46,6 +46,9 @@ full document through that account's customer route when ready. The account
 and local date identify the request across restarts and retries. An ongoing
 analysis defers the daily request, and missed earlier dates are skipped.
 Provider, evidence and budget waits can delay completion and delivery.
+An eligible report step for the scheduled account gets first access to the
+shared central AI work queue. While it waits for a future retry, regular jobs
+use the existing scheduler. The same task, call and token ceilings apply.
 
 Newly started synthesis and its independent review use analysis input v4.
 These stages retain the original cited metric names, periods, units and

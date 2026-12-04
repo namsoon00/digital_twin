@@ -9,14 +9,17 @@ from ..domain.task_dispatch import AGING_MINUTES, CAPABILITIES, CYCLE, SCOPE, VE
 
 class AITaskDispatchPersistence:
     @staticmethod
-    def select_dispatch(connection, cursor, budget, now, subjects=(), *, source_only=False):
+    def select_dispatch(connection, cursor, budget, now, subjects=(), *, source_only=False, report_account=""):
         wait = None
         # An observation needs two calls; source work can use the final call.
         eligible = [capability for capability in CAPABILITIES if not admission_wait(budget, capability)]
         excluded = " AND capability NOT IN ('observe','market-observe')" if "observe" not in eligible else ""
         cutoff = stamp(now - timedelta(minutes=AGING_MINUTES))
         clock = stamp(now)
-        for slot, lane in [*dispatch_order(cursor), (len(CYCLE) - 1, "other")]:
+        order = [(slot, lane, "") for slot, lane in dispatch_order(cursor)]
+        if report_account and not source_only and "portfolio-report" in eligible:
+            order.insert(0, (CYCLE.index("portfolio-report"), "portfolio-report", report_account))
+        for slot, lane, preferred_account in [*order, (len(CYCLE) - 1, "other", "")]:
             if source_only and lane not in {"recovery", "research"}:
                 continue
             if lane == "recovery":
@@ -32,6 +35,9 @@ class AITaskDispatchPersistence:
                 else:
                     where += " AND capability=%s"
                     params += (lane,)
+                if preferred_account:
+                    where += " AND account_id=%s AND symbol='PORTFOLIO' AND available_at<=%s"
+                    params += (preferred_account, clock)
                 # Priority remains meaningful for new work. Old work cannot be
                 # overtaken indefinitely by fresh higher-priority arrivals.
                 order = "(available_at<=%s) DESC,CASE WHEN available_at<=%s THEN available_at END,priority DESC,available_at,task_id"

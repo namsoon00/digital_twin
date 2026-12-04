@@ -148,7 +148,8 @@ class MySQLAIControlStore(RejectionFeedbackPersistence, ReadContinuationPersiste
             calls = connection.execute("SELECT used_count FROM ai_control_budget WHERE day_key=%s", ("calls:" + day,)).fetchone()
             state = budget_state(self.runtime_settings, budget["used_count"], (calls or {}).get("used_count", 0), clock)
             row, slot, lane = self.select_dispatch(connection, cursor, state, clock, subjects,
-                                                  source_only=bool(provider_wait))
+                                                  source_only=bool(provider_wait),
+                                                  report_account=str(self.runtime_settings.get("aiPortfolioDailyReportAccountId") or "").strip())
             if not row:
                 if provider_wait:
                     raise provider_wait

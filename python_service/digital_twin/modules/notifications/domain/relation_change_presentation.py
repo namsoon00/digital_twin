@@ -10,7 +10,7 @@ from digital_twin.modules.notifications.domain.rule_entry_wait_presentation impo
 from digital_twin.modules.notifications.domain.rulebox_decision_presentation import decision_brief_presentation, threshold
 
 
-PRESENTATION_VERSION = "readable-relation-change-v39"
+PRESENTATION_VERSION = "readable-relation-change-v40"
 
 CHANGE = {
     "observed": "조건이 새로 확인됐습니다.",
@@ -542,7 +542,7 @@ def readable_relation_change(packet):
     changed = [r["text"] for r in changed_rule_rows(packet) if r.get("meaning")]
     return {"lead": lead, "title": event_summary.get("title") or entry.get("title"), "sections": [
         *(([("previous-alert", "이전 알림의 후속 변화", ["원본 알림 N-" + parent[:8].upper()])]) if parent else []),
-        *([("entry-wait-change", entry["title"], [*entry["rows"], *entry["otherBands"], entry["check"]])] if entry else []),
+        *([("entry-wait-change", entry["title"], [*entry["rows"], entry["check"]])] if entry else []),
         *(decision.get("sections", []) if policy_only else []),
         *event_summary.get("sections", []),
         ("changed-rules", "달라진 규칙과 의미", changed),

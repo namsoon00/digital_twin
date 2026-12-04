@@ -472,9 +472,9 @@ def compact_rulebox_summary(packet):
         combined = _compact_rulebox_summary({**packet, "customerEvents": remaining})
         sections = [("entry-wait-change", display["title"], display["rows"]), *combined["sections"]]
         return {**combined, "sections": sections}
-    return {"version": VERSION, "title": display["title"], "lead": display["lead"], "sections": [
+    return {"version": VERSION, "purpose": "entry-wait", "title": display["title"], "lead": display["lead"], "sections": [
         ("notification-purpose", "이번 알림이 온 이유", [display["reason"]]),
-        ("decision-impact", "비교 가격과 범위", display["rows"]),
+        ("decision-impact", "적용 규칙과 비교값", display["rows"]),
         ("decision-basis", "현재 검토 범위", [display["impact"]]),
         ("current-snapshot", "시세 기준", [display["sourceTime"]]),
         ("next-check-contract", "다음 확인", [display["check"]]),

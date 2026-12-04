@@ -122,6 +122,10 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         })
         NotificationRenderingService.apply_investment_presentation_contract(job)
         body = job.context["readableMessage"]
+        self.assertIn("이동평균 매수 대기 조건 해제", body.splitlines()[0])
+        self.assertIn("어느 한 이동평균의 범위 안에 있으면 대기하고, 모든 범위를 벗어나면 해제", body)
+        self.assertIn("평균 대비 -1% ~ +1.5%", body)
+        self.assertIn("고평가·저평가를 판단하지 않습니다", body)
         self.assertIn("$101 → 현재가 $103", body)
         for expected in ("5일 평균 기준 $99 ~ $101.5 · 범위 상단 위",
                          "20일 평균 기준 $103.95 ~ $106.57 · 범위 하단 아래",

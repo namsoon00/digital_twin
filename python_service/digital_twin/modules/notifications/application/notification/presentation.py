@@ -56,8 +56,9 @@ def notification_heading(message_type, context) -> str:
     document = mapping(context.get("customerInvestmentDocument"))
     if (info["kind"] == "relation-change" and document.get("layout") == "compact-rulebox-v1"
             and document.get("role") == "typedb-observation"):
-        change = mapping(mapping(context.get("ruleboxNotificationSummary")).get("decisionChange"))
-        label = change.get("title") or label
+        summary = mapping(context.get("ruleboxNotificationSummary"))
+        label = (summary.get("title") if summary.get("purpose") == "entry-wait"
+                 else mapping(summary.get("decisionChange")).get("title")) or label
     return info["icon"] + " " + label + (" · " + info["subject"] if info["subject"] else "")
 
 

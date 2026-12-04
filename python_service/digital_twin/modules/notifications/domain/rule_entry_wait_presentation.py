@@ -19,21 +19,22 @@ def entry_wait_presentation(event):
     level = current["level"]
     band = current["bands"][level]
     applied = current["state"] == "applied"
-    title = "매수 대기 조건 확인" if applied else "매수 대기 조건 해제"
+    positions = {b["position"] for b in current["bands"].values()}
+    title = ("이동평균 근처 매수 대기" if applied else "이동평균 대기 범위 상단 이탈" if positions == {"above"}
+             else "이동평균 대기 범위 하단 이탈" if positions == {"below"} else "이동평균 매수 대기 조건 해제")
     price = price_money(current["price"], current["currency"])
     quote = "현재가 " + price
     if prior and level in prior["bands"]:
         quote = "이전 알림 " + price_money(prior["price"], prior["currency"]) + " → " + quote
     bands_by_period = sorted(current["bands"], key=lambda name: current["bands"][name]["days"])
     if applied:
-        shown = [level]
         quote += " · " + str(band["days"]) + "일 평균 대비 " + decimal(band["distance"], signed=True) + "%"
-    else:
-        shown = bands_by_period
     band_rows = {}
     for name in bands_by_period:
         current_range = _band_text(current, name)
         row = current_range + " · " + POSITION_LABEL[current["bands"][name]["position"]]
+        bounds = current["bands"][name]
+        row += " (평균 대비 " + decimal(bounds["low"], signed=True) + "% ~ " + decimal(bounds["high"], signed=True) + "%)"
         if name == level and name in prior.get("bands", {}):
             prior_range = _band_text(prior, name)
             if prior_range != current_range:
@@ -46,9 +47,9 @@ def entry_wait_presentation(event):
               else "이전 알림에 적용된 매수 대기 조건이 이번 시세에서 해제됐습니다.")
     if not prior:
         reason = "이번 시세에서 매수 대기 조건을 확인했습니다. 이전 대기 상태를 비교할 기록은 없습니다."
-    impact = "신규 매수를 검토하려면 가격 회복을 뒷받침하는 별도 근거가 필요합니다."
+    impact = "이 규칙은 고평가·저평가를 판단하지 않습니다. 신규 매수를 검토하려면 가격 회복을 뒷받침하는 별도 근거가 필요합니다."
     check = ("새 시세에서도 범위 안에 있는지 확인합니다." if applied else
-             "새 시세에서 범위 밖 상태와 회복 근거가 이어지는지 확인합니다.")
-    return {"title": title, "lead": lead, "reason": reason, "rows": [quote, *(band_rows[name] for name in shown)], "impact": impact, "check": check,
-            "otherBands": [band_rows[name] for name in bands_by_period if name not in shown],
+             "다음 시세가 어느 범위 안으로 돌아오는지, 별도의 가격 회복 근거가 확인되는지 봅니다.")
+    rule = "이동평균 근처 매수 대기: 현재가가 어느 한 이동평균의 범위 안에 있으면 대기하고, 모든 범위를 벗어나면 해제합니다."
+    return {"title": title, "lead": lead, "reason": reason, "rows": [rule, quote, *band_rows.values()], "impact": impact, "check": check,
             "sourceTime": clock(current["sourceAsOf"])}

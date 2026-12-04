@@ -355,6 +355,7 @@ class MySQLOperationalConnection:
     _schema_ready = set()
     _retention_last_run = {}
     _retention_last_warning = {}
+    _lock_wait_timeout_seconds = None
 
     def __init__(self, settings: Dict[str, str] = None):
         self.runtime_settings = dict(settings or {})
@@ -374,6 +375,12 @@ class MySQLOperationalConnection:
         except ImportError as error:
             raise MySQLDependencyError("MySQL backend requires pymysql. Install with: python3 -m pip install pymysql") from error
         timeout_seconds = mysql_operation_timeout_seconds(self.runtime_settings)
+        # Bound read-only statements on the server before the socket deadline.
+        init_command = "SET SESSION max_execution_time=" + str(max(100, timeout_seconds * 1000 - 500))
+        if self._lock_wait_timeout_seconds is not None:
+            lock_timeout = str(self._lock_wait_timeout_seconds)
+            init_command += ", SESSION innodb_lock_wait_timeout=" + lock_timeout
+            init_command += ", SESSION lock_wait_timeout=" + lock_timeout
         kwargs = {
             "host": self.mysql_config["host"],
             "port": int(self.mysql_config["port"] or 3306),
@@ -386,10 +393,7 @@ class MySQLOperationalConnection:
             "connect_timeout": timeout_seconds,
             "read_timeout": timeout_seconds,
             "write_timeout": timeout_seconds,
-            # Socket timeout alone leaves abandoned SELECTs executing on the
-            # server. Bound read-only work before the client gives up; writes,
-            # commits and schema operations keep their existing semantics.
-            "init_command": "SET SESSION max_execution_time=" + str(max(100, timeout_seconds * 1000 - 500)),
+            "init_command": init_command,
         }
         if self.mysql_config.get("unix_socket"):
             kwargs["unix_socket"] = self.mysql_config["unix_socket"]
@@ -407,6 +411,7 @@ class MySQLOperationalConnection:
             str(self.mysql_config.get("database") or ""),
             str(self.mysql_config.get("unix_socket") or ""),
             timeout_seconds,
+            self._lock_wait_timeout_seconds,
         )
         return pooled_mysql_connection(
             key,

@@ -274,6 +274,47 @@ class TransactionStabilizationTests(StabilizationDatabaseCase):
             before["verified_reasoning_source_snapshots"],
         )
 
+    def test_monitor_snapshot_lock_wait_is_bounded_and_next_cycle_preserves_lineage(self):
+        from pymysql.err import OperationalError
+        from digital_twin.infrastructure.mysql_operational_connection import MySQLOperationalConnection
+
+        account = "monitor-lock-" + uuid.uuid4().hex[:12]
+        recorder = monitoring.MySQLMonitoringCycleRecorder(self.settings)
+        original = fixture_snapshot(account)
+        recorder.record_cycle([account], [original], [])
+        fresh = fixture_snapshot(account, stamp="2026-09-10T01:01:00Z")
+        tables = ["monitor_snapshot_history", "verified_reasoning_source_snapshots", "domain_events", "notification_jobs"]
+        before = self.counts(tables)
+        sql = ("SELECT CONNECTION_ID() AS id, @@session.innodb_lock_wait_timeout AS row_wait, "
+               "@@session.lock_wait_timeout AS metadata_wait, @@global.innodb_lock_wait_timeout AS default_wait")
+        with recorder.connect() as connection:
+            monitor_session = connection.execute(sql).fetchone()
+        ordinary = MySQLOperationalConnection(recorder.runtime_settings)
+        with ordinary.connect() as connection:
+            ordinary_session = connection.execute(sql).fetchone()
+        self.assertEqual(5, monitor_session["row_wait"])
+        self.assertEqual(5, monitor_session["metadata_wait"])
+        self.assertNotEqual(monitor_session["id"], ordinary_session["id"])
+        self.assertEqual(ordinary_session["default_wait"], ordinary_session["row_wait"])
+
+        with ordinary.transaction() as blocker:
+            blocker.execute("SELECT account_id FROM monitor_snapshots WHERE account_id=%s FOR UPDATE", (account,)).fetchone()
+            started = time.monotonic()
+            with self.assertRaises(OperationalError) as failure:
+                recorder.record_cycle([account], [fresh], [])
+            self.assertEqual(1205, failure.exception.args[0])
+            self.assertEqual("SELECT monitor_snapshots", failure.exception.orbit_mysql_statement)
+            self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(before, self.counts(tables))
+        self.assertEqual(original.generated_at, recorder.monitor_store.previous[account]["generatedAt"])
+
+        recorder.record_cycle([account], [fresh], [])
+        after = self.counts(tables)
+        self.assertEqual(fresh.generated_at, recorder.monitor_store.previous[account]["generatedAt"])
+        self.assertEqual(before["monitor_snapshot_history"] + 1, after["monitor_snapshot_history"])
+        self.assertEqual(before["verified_reasoning_source_snapshots"] + 1, after["verified_reasoning_source_snapshots"])
+        self.assertEqual(before["notification_jobs"], after["notification_jobs"])
+
     def test_portfolio_checkpoint_failure_rolls_back_ledger_analysis_and_outbox(self):
         snapshot = fixture_snapshot(account="portfolio-" + uuid.uuid4().hex[:12])
         service = PortfolioAccountingService(

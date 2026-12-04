@@ -1333,6 +1333,10 @@ class MySQLOntologyReasoningMonitorStore(MySQLMonitorStore):
         raise RuntimeError("Ontology reasoning snapshot replay store must not persist source snapshots")
 
 class MySQLMonitoringCycleRecorder(MySQLOperationalConnection):
+    # Preserve the account lock and atomic outbox boundary. A contended
+    # statement rolls back the cycle so the next turn can use current inputs.
+    _lock_wait_timeout_seconds = 5
+
     def __init__(
         self,
         settings: Dict[str, str] = None,

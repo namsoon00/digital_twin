@@ -7,6 +7,7 @@ from digital_twin.modules.notifications.infrastructure import (
 from digital_twin.modules.reasoning.infrastructure import (
     transaction_writes as reasoning_writes,
 )
+from contextlib import ExitStack
 import copy
 import json
 import uuid
@@ -32,7 +33,7 @@ from digital_twin.modules.reasoning.contracts import compact_monitor_history_sta
 from digital_twin.modules.portfolio.domain.portfolio import AccountSnapshot, AlertEvent, account_snapshot_from_monitor_state, monitor_state_has_live_account_data
 from digital_twin.modules.reasoning.domain.reasoning_source_snapshot import build_reasoning_source_snapshot
 from digital_twin.modules.reasoning.infrastructure.source_packet_cache import SourcePacketCache
-from digital_twin.modules.portfolio.contracts import MonitoringCycleRecordResult
+from digital_twin.modules.portfolio.contracts import MonitoringCycleRecordResult, MonitorSnapshotWriteBusy
 from digital_twin.modules.reasoning.domain.verified_snapshot_reasoning import verified_monitor_snapshot_reasoning_event
 from digital_twin.infrastructure.operational_common import json_dumps
 from digital_twin.infrastructure.snapshot_payload_codec import snapshot_json_dumps, snapshot_json_loads, expanded_snapshot_json
@@ -1189,12 +1190,13 @@ class MySQLMonitorStore(MySQLOperationalConnection):
         expected_previous=None,
         required_deployment_id="",
     ):
+        from digital_twin.infrastructure.operational_store import monitoring_cycle_recorder
         from digital_twin.infrastructure.time_series_factory import build_versioned_time_series_store
 
-        return MySQLMonitoringCycleRecorder(
+        return monitoring_cycle_recorder(
             self.runtime_settings,
-            monitor_store=self,
-            market_time_series_store=build_versioned_time_series_store(self.runtime_settings),
+            self,
+            build_versioned_time_series_store(self.runtime_settings),
         ).record_cycle(
             account_ids,
             snapshots,
@@ -1343,10 +1345,12 @@ class MySQLMonitoringCycleRecorder(MySQLOperationalConnection):
         monitor_store: MySQLMonitorStore = None,
         market_time_series_store=None,
         notification_ingress=None,
+        snapshot_write_turn=None,
     ):
         effective_settings = monitoring_transaction_settings(settings)
         self.monitor_store = monitor_store
         self.market_time_series_store = market_time_series_store
+        self.snapshot_write_turn = snapshot_write_turn
         super().__init__(effective_settings)
         if self.monitor_store is None:
             self.monitor_store = MySQLMonitorStore(effective_settings)
@@ -1514,7 +1518,12 @@ class MySQLMonitoringCycleRecorder(MySQLOperationalConnection):
         guarded_events = list(alert_events or [])
         delivery_guard_result: Dict[str, object] = {"status": "not-applied"}
         market_observation_guard_result: Dict[str, object] = {"status": "not-applied"}
-        with self.transaction() as connection:
+        with ExitStack() as stack:
+            if not source_snapshot_replay and self.snapshot_write_turn:
+                lease = stack.enter_context(self.snapshot_write_turn(quote_refresh=expected_previous is not None))
+                if not lease.acquired:
+                    raise MonitorSnapshotWriteBusy("Monitor snapshot commit is busy")
+            connection = stack.enter_context(self.transaction())
             if required_deployment_id:
                 control = connection.execute(
                     "SELECT active_deployment_id, delivery_deployment_id FROM reasoning_engine_control WHERE control_id='global' FOR SHARE"

@@ -1,4 +1,4 @@
-"""Host-local serialization between realtime monitoring and MySQL cleanup."""
+"""Host-local admission for realtime writers and MySQL cleanup."""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ class MySQLRealtimeWorkloadGuard:
         self.path = Path(path)
         self.turnstile = self.path.with_name(self.path.name + ".admission")
         self.monitor_demand = self.path.with_name(self.path.name + ".monitor-demand")
+        self.snapshot_writer = self.path.with_name(self.path.name + ".snapshot-writer")
 
     @contextmanager
     def monitor_cycle(self) -> Iterator[MySQLWorkloadLease]:
@@ -48,7 +49,7 @@ class MySQLRealtimeWorkloadGuard:
         """Overlap collection, but never cleanup. Skip a busy turn without waiting.
 
         Admission's nonblocking probe respects an overdue maintenance waiter.
-        The monitor/account row lock serializes only the final atomic write.
+        Snapshot write admission is separate from this collection turn.
         """
         with ExitStack() as held:
             with self._acquire(role="admission", blocking=False, path=self.turnstile) as gate:
@@ -58,6 +59,17 @@ class MySQLRealtimeWorkloadGuard:
                 lease = held.enter_context(self._acquire(role="market-source", blocking=False, shared=True))
             with RealtimeActivity(self.path.parent / "realtime-activity.lock").turn():
                 yield lease
+
+    def snapshot_write_turn(self, *, quote_refresh: bool = False):
+        """Serialize local snapshot commits without waiting inside MySQL.
+
+        Quotes remain in their durable cache when a refresh skips this turn.
+        The main monitor can wait briefly for a commit already in progress.
+        """
+        return self._acquire(
+            role="snapshot-write", blocking=False, path=self.snapshot_writer,
+            wait_seconds=0 if quote_refresh else 15,
+        )
 
     @contextmanager
     def maintenance_turn(self, wait_seconds: float = 0) -> Iterator[MySQLWorkloadLease]:

@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from time import monotonic
 
-from digital_twin.modules.portfolio.contracts import account_snapshot_from_monitor_state, MonitoringCycleRecorder
+from digital_twin.modules.portfolio.contracts import account_snapshot_from_monitor_state, MonitoringCycleRecorder, MonitorSnapshotWriteBusy
 from digital_twin.modules.reasoning.contracts import VERIFIED_MONITOR_SNAPSHOT_QUEUED
 from ..domain.data_freshness import parse_datetime
 from ..domain.market_source_refresh import merge_market_position, revalue_market_snapshot
@@ -74,10 +74,13 @@ class MarketSourceRefreshService:
             snapshot.metadata.setdefault("ontology", {})["projection"] = {"saved": False, "status": VERIFIED_MONITOR_SNAPSHOT_QUEUED}
             revalue_market_snapshot(snapshot)
             events = self.monitor.apply_cadence(self.monitor.events_for_snapshot(snapshot, state), self.state_store)
-            result = self.recorder.record_cycle(
-                [account.account_id], [snapshot], events,
-                expected_previous={account.account_id: base}, required_deployment_id=self.deployment_id,
-            )
+            try:
+                result = self.recorder.record_cycle(
+                    [account.account_id], [snapshot], events,
+                    expected_previous={account.account_id: base}, required_deployment_id=self.deployment_id,
+                )
+            except MonitorSnapshotWriteBusy:
+                return {"status": "snapshot-write-busy"}
             return {"status": "committed", "generatedAt": stamp, "symbols": sorted(set(changed)),
                     "accountBasisGeneratedAt": basis, "elapsedMs": round((monotonic() - started) * 1000),
                     "queuedNotifications": result.queued_count if hasattr(result, "queued_count") else 0}

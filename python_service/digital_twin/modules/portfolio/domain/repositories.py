@@ -170,6 +170,10 @@ class MonitoringCycleRecordResult:
     details: Dict[str, object] = field(default_factory=dict)
 
 
+class MonitorSnapshotWriteBusy(RuntimeError):
+    """A local writer already owns snapshot commit admission."""
+
+
 class MonitoringCycleRecorder(Protocol):
     def record_cycle(
         self,

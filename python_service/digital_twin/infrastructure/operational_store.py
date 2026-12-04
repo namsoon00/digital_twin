@@ -173,6 +173,8 @@ def monitoring_cycle_recorder(
     monitor_store_instance=None,
     market_time_series_store_instance=None,
 ):
+    from digital_twin.infrastructure.mysql_realtime_workload_guard import MySQLRealtimeWorkloadGuard
+    from digital_twin.infrastructure.settings import data_dir
     from digital_twin.infrastructure.transactions.monitoring import MySQLMonitoringCycleRecorder
 
     configured = configured_settings(settings)
@@ -180,6 +182,7 @@ def monitoring_cycle_recorder(
         configured,
         monitor_store=monitor_store_instance,
         market_time_series_store=market_time_series_store_instance,
+        snapshot_write_turn=MySQLRealtimeWorkloadGuard(data_dir() / "mysql-realtime-workload.lock").snapshot_write_turn,
     )
 
 

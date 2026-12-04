@@ -254,3 +254,30 @@ class MarketSourceRefreshStorageTests(StabilizationDatabaseCase):
         self.assertEqual(2200, state["positions"]["AAPL"]["mark_to_market_value"])
         self.assertEqual(account_at, state["metadata"]["accountBasisGeneratedAt"])
         self.assertNotIn("marketSourceRefresh", state["metadata"])
+
+    def test_quote_refresh_yields_before_mysql_and_rebuilds_on_the_new_account_basis(self):
+        from digital_twin.infrastructure.operational_store import monitoring_cycle_recorder
+
+        state_dir = Path(self.temp.name)
+        guard = MySQLRealtimeWorkloadGuard(state_dir / "mysql-realtime-workload.lock")
+        with patch("digital_twin.infrastructure.settings.data_dir", return_value=state_dir):
+            self.recorder = monitoring_cycle_recorder(self.config, self.store)
+        service = self.refresh_service(replace(self.base.positions[0], current_price=110, source_as_of=stamp(-1)))
+        account_update = snapshot(self.deployment, stamp(-10))
+        account_update.positions[0].quantity = 20
+        with guard.snapshot_write_turn() as writer:
+            self.assertTrue(writer.acquired)
+            with patch.object(self.recorder, "transaction", wraps=self.recorder.transaction) as transaction:
+                self.assertEqual("snapshot-write-busy", service.run_once()["status"])
+                transaction.assert_not_called()
+            self.assertEqual(self.original, self.store.latest_account_state(self.deployment))
+
+        self.recorder.record_cycle([self.deployment], [account_update], [])
+        service.next_check = 0
+        self.assertEqual("committed", service.run_once()["status"])
+        state = self.store.latest_account_state(self.deployment)
+        self.assertEqual(account_update.generated_at, state["metadata"]["marketSourceRefresh"]["baseGeneratedAt"])
+        self.assertEqual(20, state["positions"]["AAPL"]["quantity"])
+        self.assertEqual(110, state["positions"]["AAPL"]["current_price"])
+        service.next_check = 0
+        self.assertEqual("unchanged", service.run_once()["status"])

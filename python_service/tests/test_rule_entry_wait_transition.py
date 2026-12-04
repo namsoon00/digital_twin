@@ -161,6 +161,15 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         text = str(compact_rulebox_summary(stored)["sections"])
         self.assertIn("종합 판단의 검토 후보: 신규 매수.", text)
         self.assertIn("이번에 매수나 매도를 결정하지 않았습니다.", text)
+        before = deepcopy(current)
+        before.update(receiptJobId="prior", deliveredAt=FIRST)
+        before["sourceAboxSnapshotId"] = before["decisionBrief"]["sourceAboxSnapshotId"] = "prior-abox"
+        stored["previous"] = before
+        prior_state = {**deepcopy(stored["customerEvents"][0]["entryWaitState"]), "sourceAboxSnapshotId": "prior-abox"}
+        stored["customerEvents"][0]["previousEntryWaitState"] = prior_state
+        self.assertIn("직전과 같은 검토 후보: 신규 매수.", str(compact_rulebox_summary(stored)["sections"]))
+        prior_state["sourceAboxSnapshotId"] = "different-abox"
+        self.assertNotIn("직전과 같은 검토 후보", str(compact_rulebox_summary(stored)["sections"]))
         current["decisionBrief"]["worldId"] = "other"
         text = str(compact_rulebox_summary(stored)["sections"])
         self.assertNotIn("종합 판단의 검토 후보", text)
@@ -194,7 +203,7 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         })
         NotificationRenderingService.apply_investment_presentation_contract(job)
         body = job.context["readableMessage"]
-        self.assertIn("이동평균 매수 대기 조건 해제", body.splitlines()[0])
+        self.assertIn("현재가, 20일 대기 범위 하단 아래", body.splitlines()[0])
         self.assertIn("어느 한 이동평균의 범위 안에 있으면 대기하고, 모든 범위를 벗어나면 해제", body)
         self.assertIn("평균 대비 -1% ~ +1.5%", body)
         self.assertIn("고평가·저평가를 판단하지 않습니다", body)

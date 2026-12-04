@@ -56,7 +56,7 @@ def _blocks(packet):
             if (any(state.get(k) != cur[k] for k in SCOPE) or
                     (prior and any(prior.get(k) != cur[k] for k in ("accountId", "symbol", "worldId")))):
                 raise ValueError("entry-wait-evidence-scope")
-            display = entry_wait_presentation(event, cur)
+            display = entry_wait_presentation(event, cur, packet.get("previous"))
             yield [*display["rows"], display["lead"], display["impact"]], False
             continue
         single = {**packet, "customerEvents": [event]}

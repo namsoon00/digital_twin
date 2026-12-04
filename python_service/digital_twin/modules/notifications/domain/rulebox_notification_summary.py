@@ -466,7 +466,7 @@ def compact_rulebox_summary(packet):
             summary = {**summary, "ruleDecisionStory": {**story, "reason": story["evidenceReason"]}}
         return {**summary, "decisionChange": change, "title": change["title"],
                 "lead": change["lead"], "sections": sections}
-    display = entry_wait_presentation(entry, packet.get("current"))
+    display = entry_wait_presentation(entry, packet.get("current"), packet.get("previous"))
     remaining = [e for e in events if e is not entry]
     if remaining:
         combined = _compact_rulebox_summary({**packet, "customerEvents": remaining})

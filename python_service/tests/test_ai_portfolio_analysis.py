@@ -205,6 +205,13 @@ class PortfolioAnalysisTests(unittest.TestCase):
         self.assertIn("계좌 자료 기준", body)
         self.assertIn("종합 판단 보류 · 시장·산업 / 다음 확인", body)
         self.assertNotIn("추가 시장 근거가 필요합니다.", body)
+        legacy = deepcopy(report)
+        legacy.pop("synthesisVersion", None)
+        legacy["overall"] = {k: c.missing_claim("검증할 근거 부족") for k in legacy["overall"]}
+        legacy["contentHash"] = c.digest({k: v for k, v in legacy.items() if k != "contentHash"})
+        body = report_summary(legacy)["body"]
+        self.assertEqual(1, body.count("종합 판단 보류"))
+        self.assertNotIn("미확인: 검증할 근거 부족", body)
 
     def test_cached_response_and_completed_transition_are_not_called_again(self):
         worker, runs, model, job = fake_worker(1)

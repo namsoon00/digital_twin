@@ -10,7 +10,7 @@ from digital_twin.modules.notifications.domain.rule_entry_wait_presentation impo
 from digital_twin.modules.notifications.domain.rulebox_decision_presentation import decision_brief_presentation, threshold
 
 
-PRESENTATION_VERSION = "readable-relation-change-v38"
+PRESENTATION_VERSION = "readable-relation-change-v39"
 
 CHANGE = {
     "observed": "조건이 새로 확인됐습니다.",

@@ -77,12 +77,23 @@ def _performance(rule, current):
     return row
 
 
+def _excluded_support(rule_id, brief, quantity):
+    if any(row.get("ruleId") == rule_id and row.get("decisionEffect") == "support"
+           for row in brief.get("candidates") or []):
+        return []
+    return list(dict.fromkeys(row["action"] for row in brief.get("unavailableCandidates") or []
+                if row.get("ruleId") == rule_id and row.get("decisionEffect") == "support"
+                and row.get("action") in ACTION_LABELS and (quantity != 0 or row["action"] != "HOLD")
+                and row.get("exclusionReasons") == ["outside-allowed-actions"]))
+
+
 def _role(rule_id, brief, changes, quantity):
     if not changes or all(row["state"] in CONFIRMATIONS for row in changes):
         if any(row.get("ruleId") == rule_id and row.get("decisionEffect") == "defer" for row in brief.get("checks") or []):
             return "매수 대기 조건" if rule_id == BUY_WAIT_RULE else "추가 확인 조건"
-        actions = [row["action"] for key in ("candidates", "unavailableCandidates")
-                 for row in brief.get(key) or [] if row.get("ruleId") == rule_id
+        if excluded := _excluded_support(rule_id, brief, quantity):
+            return "·".join(ACTION_LABELS[a] for a in excluded) + " 후보에는 미반영"
+        actions = [row["action"] for row in brief.get("candidates") or [] if row.get("ruleId") == rule_id
                  and row.get("decisionEffect") == "support"
                  and row.get("action") in ACTION_LABELS
                  and row.get("exclusionReasons") in (None, [], ["outside-allowed-actions"])]
@@ -311,6 +322,8 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         if observation:
             observations.append(observation)
         title = "금리와 주가 비교" if observation else rule_display_name(rule, change[0]["label"] if change else "추가 확인 조건")
+        if role.endswith("후보에는 미반영"):
+            title = "확인된 시장 조건"
         if (change and all(row["state"] == "처음 확인" for row in change) and values and selections):
             times = {clock((s["measurement"].get("provenance") or {}).get("sourceAsOf")) for s in selections}
             if len(times) == 1 and "기준 시각 미확인" not in times:

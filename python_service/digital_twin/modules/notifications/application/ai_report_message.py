@@ -83,17 +83,19 @@ def analysis_summary(report):
     deferred = []
     for key, title in (("overview", "전체 판단"), ("market", "시장·산업"), ("portfolio", "보유 구조와 위험"), ("priorities", "다음 확인")):
         claim = report["overall"][key]
-        if new_synthesis and claim.get("reviewStatus") != "approved":
+        if claim.get("reviewStatus") == "not-approved" or (new_synthesis and claim.get("reviewStatus") != "approved"):
             deferred.append(title)
             continue
         lines += [title, claim["text"]]
         if claim["missing"]:
-            missing = [text for text in claim["missing"] if text != claim["text"]] if new_synthesis else claim["missing"]
+            missing = [text for text in claim["missing"] if text != claim["text"]]
             if missing:
                 lines.append(("미확인 · " if new_synthesis else "미확인: ") + " / ".join(missing))
         lines.append("")
     if deferred:
         lines += ["종합 판단 보류 · " + " / ".join(deferred), ""]
+        if len(deferred) == 4:
+            lines[-1:] = ["종목별로 검토한 내용은 있지만, 계좌 전체의 결론을 낼 만큼 검증된 근거는 없습니다.", ""]
     lines += ["모든 종목의 분석·반대 근거·원문은 함께 보내는 전문 HTML 파일에서 확인할 수 있습니다.",
               "확보한 자료 범위의 설명이며 매매 지시가 아닙니다.", "보고서 번호 " + report["reportId"][:12]]
     document = render_portfolio_report_document(report)

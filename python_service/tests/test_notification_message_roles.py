@@ -25,6 +25,15 @@ def price_job(event):
 
 
 class NotificationMessageRoleTests(unittest.TestCase):
+    def test_excluded_support_does_not_read_as_a_current_candidate(self):
+        from digital_twin.modules.notifications.domain.rule_notice_checks import _role
+
+        row = {"ruleId": "flow", "action": "BUY", "decisionEffect": "support"}
+        brief = {"unavailableCandidates": [{**row, "exclusionReasons": ["outside-allowed-actions"]}]}
+        self.assertEqual("신규 매수 후보에는 미반영", _role("flow", brief, [], 0))
+        brief["candidates"] = [row]
+        self.assertEqual("신규 매수 검토 근거", _role("flow", brief, [], 0))
+
     def test_frozen_decision_delta_survives_final_heading_without_changing_evidence(self):
         from digital_twin.modules.notifications.application.notification.presentation import notification_heading
         from digital_twin.modules.notifications.domain.investment_notice_change import investment_notice_change

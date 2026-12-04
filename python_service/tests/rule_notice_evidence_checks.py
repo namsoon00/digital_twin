@@ -53,7 +53,8 @@ def render_at_boundary(packet, *, document=None, text='cached body', extra=None)
     context = {'relationChangeEvidence': deepcopy(packet), **(extra or {})}
     if document is not None:
         context['customerInvestmentDocument'] = deepcopy(document)
-    job = NotificationJob.create(text, message_type='investmentInsight', context=context)
+    job = NotificationJob.create(text, account_id=packet['current']['accountId'],
+                                 message_type='investmentInsight', context=context)
     # Exercise the last boundary even when the earlier formatter/cache claims
     # to have done its job. No DB, provider or model is involved.
     with patch.object(NotificationRenderingService, 'apply_investment_presentation_contract'):

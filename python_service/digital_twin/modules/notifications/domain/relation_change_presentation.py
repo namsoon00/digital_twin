@@ -10,7 +10,7 @@ from digital_twin.modules.notifications.domain.rule_entry_wait_presentation impo
 from digital_twin.modules.notifications.domain.rulebox_decision_presentation import decision_brief_presentation, threshold
 
 
-PRESENTATION_VERSION = "readable-relation-change-v40"
+PRESENTATION_VERSION = "readable-relation-change-v41"
 
 CHANGE = {
     "observed": "조건이 새로 확인됐습니다.",
@@ -455,7 +455,7 @@ def readable_relation_change(packet):
     from .rule_event_presentation import customer_event_summary
     events = packet.get("customerEvents") or []
     wait = next((e for e in events if e.get("entryWaitState")), None)
-    entry = entry_wait_presentation(wait) if wait else {}
+    entry = entry_wait_presentation(wait, current) if wait else {}
     other_events = [e for e in events if e is not wait]
     event_summary = customer_event_summary(other_events, current.get("decisionBrief"), current=current) if other_events else {}
     policy_only = bool(events) and all(e.get("purpose") in {"management-policy", "execution-constraint"} for e in events)

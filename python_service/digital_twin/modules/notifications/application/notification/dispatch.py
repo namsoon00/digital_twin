@@ -80,6 +80,14 @@ class NotificationDispatchService:
         resumable = getattr(notifier, "supports_delivery_checkpoints", False) is True
         persist_progress = getattr(self.queue, "save_delivery_progress", None) or getattr(self.queue, "update", None)
         progress = dict(context.get("transportDelivery") or {})
+        quality = context.get("finalRuleEvidenceQuality") or {}
+        if (not progress.get("message") and not context.get("notificationReplayPreserveOriginal")
+                and (context.get("ruleEvidenceRequired") or (context.get("relationChangeEvidence") or {}).get("customerEvents"))
+                and quality.get("textSha256") != hashlib.sha256(message.encode()).hexdigest()):
+            from .final_rule_evidence import ensure_final_rule_evidence
+            message = ensure_final_rule_evidence(message, context, job.account_id)
+            context["finalRuleEvidenceQuality"]["textSha256"] = hashlib.sha256(message.encode()).hexdigest()
+            job.text = message
         if resumable:
             # Freeze the exact artifact before the first external side effect.
             # Later render-time clocks or enrichment cannot change chunk offsets.
@@ -110,6 +118,8 @@ class NotificationDispatchService:
             "deliveryBaseline": context.get("investmentInsightDeliveryHistory") or {}}
         if context.get("notificationConversation"):
             rendered_audit["notificationConversation"] = context["notificationConversation"]
+        if context.get("finalRuleEvidenceQuality"):
+            rendered_audit["finalRuleEvidenceQuality"] = dict(context["finalRuleEvidenceQuality"])
         if delivered_subject(job):
             rendered_audit["notificationSubject"] = delivered_subject(job)
         relation_change = context.get("relationChangeEvidence") or {}

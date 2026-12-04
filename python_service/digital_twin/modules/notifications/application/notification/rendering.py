@@ -53,7 +53,13 @@ class NotificationRenderingService:
             return job.text
         rendered = self._render(job)
         if not (job.context or {}).get("notificationReplayPreserveOriginal"):
+            from .final_rule_evidence import ensure_final_rule_evidence
+            rendered = ensure_final_rule_evidence(rendered, job.context, job.account_id)
             rendered = notification_times_kst(rendered)
+            if job.context.get("finalRuleEvidenceQuality"):
+                job.context["finalRuleEvidenceQuality"]["textSha256"] = hashlib.sha256(rendered.encode()).hexdigest()
+                job.context["telegramMessage"] = rendered
+                job.context["readableMessage"] = html.unescape(re.sub(r"<[^>]+>", "", rendered))
             job.context["notificationDisplayTimezone"] = "Asia/Seoul"
             audit = job.context.get("notificationPresentationAudit")
             if audit:

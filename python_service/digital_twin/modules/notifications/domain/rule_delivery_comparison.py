@@ -34,5 +34,5 @@ def rule_delivery_comparison(context, baseline=None, *, stage="admission", requi
              'unverifiedPreviousPolicyRuleIds': packet['policyLifecycle']['unverifiedPreviousRuleIds'],
              'managementDecisionImpact': packet['policyLifecycle']['decisionImpact'],
              "sourceRuleIds": sorted({rid for e in events for rid in e.get("sourceRuleIds", [])})}
-    return {"relationChangeEvidence": packet, "ontologyRelationDiff": diff,
+    return {"relationChangeEvidence": packet, "ruleEvidenceRequired": bool(events), "ontologyRelationDiff": diff,
             "decisionTransition": diff["decisionTransition"], "ruleNotificationComparison": audit}

@@ -94,6 +94,78 @@ def received(first):
 
 
 class RuleEntryWaitTransitionTests(unittest.TestCase):
+    def test_final_text_contract_is_independent_of_template_and_preserves_checkpoints(self):
+        source = packet(captured_state(101, FIRST))
+        service = NotificationRenderingService(template_renderer=lambda _: "새 양식 본문")
+        job = NotificationJob.create("새 양식 본문", account_id="acct", message_type="futureRuleNotice",
+                                     context={"symbol": "PLTR", "relationChangeEvidence": source})
+        text = service.render(job)
+        for phrase in ("이동평균 근처 매수 대기", "모든 범위를 벗어나면 해제", "현재가 $101",
+                       "20일 평균 기준", "범위 안", "고평가·저평가를 판단하지 않습니다"):
+            self.assertIn(phrase, text)
+        self.assertEqual(1, job.context["finalRuleEvidenceQuality"]["supplemented"])
+        job.context["transportDelivery"] = {"message": text}
+        self.assertEqual(text, service.render(job))
+        del job.context["transportDelivery"]
+        job.context["relationChangeEvidence"]["current"]["worldId"] = "another"
+        self.assertNotIn("$101", service.render(job))
+        self.assertEqual("unverified", job.context["finalRuleEvidenceQuality"]["status"])
+        del job.context["relationChangeEvidence"]
+        job.context["ruleEvidenceRequired"] = True
+        self.assertIn("실제 비교값이 전달되지 않아", service.render(job))
+        self.assertEqual("source-missing", job.context["finalRuleEvidenceQuality"]["reason"])
+
+    def test_every_trigger_keeps_its_own_threshold_even_when_the_value_is_shared(self):
+        from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
+        stored = packet(captured_state(101, FIRST))
+        current = stored["current"]
+        current["rules"] = [{"id": str(i), "label": "검토 기준 " + str(i), "conditions": [
+            {"field": "tradeStrength", "operator": ">=", "observedValue": 120,
+             "resolvedThreshold": {"value": 90 + i}}]} for i in range(5)]
+        stored["customerEvents"] = [{"eventId": r["id"], "sourceRuleIds": [r["id"]], "changeKind": "observed"}
+                                    for r in current["rules"]]
+        stored["customerEvents"].append({"eventId": "missing", "sourceRuleIds": ["missing"]})
+        context = {"relationChangeEvidence": stored}
+        body = ensure_final_rule_evidence("본문", context, "acct")
+        for i in range(5):
+            self.assertIn("검토 기준 " + str(i), body)
+            self.assertIn(str(90 + i) + " 이상 / 확인값 120", body)
+        self.assertIn("실제 비교값과 기준을 확인할 수 없습니다", body)
+        self.assertEqual("partial", context["finalRuleEvidenceQuality"]["status"])
+        self.assertEqual(body, ensure_final_rule_evidence(body, context, "acct"))
+
+    def test_channel_gets_checked_bytes_even_if_caller_overwrites_the_rendered_message(self):
+        from digital_twin.modules.notifications.application.notification.dispatch import NotificationDispatchService
+        from unittest.mock import Mock
+        source = packet(captured_state(101, FIRST))
+        job = NotificationJob.create("원래 양식", account_id="acct", message_type="futureRuleNotice",
+                                     context={"symbol": "PLTR", "relationChangeEvidence": source})
+        NotificationRenderingService().render(job)
+        notifier, queue = Mock(), Mock()
+        notifier.send.return_value = SimpleNamespace(delivered=True, metadata={})
+        service = NotificationDispatchService(queue, lambda _: notifier)
+        service.deliver(job, {"acct": object()}, "변경된 양식")
+        actual = notifier.send.call_args.args[0]
+        receipt = queue.complete_delivery_attempt.call_args.kwargs["metadata"]
+        self.assertIn("20일 평균 기준", actual)
+        self.assertEqual(actual, receipt["renderedMessage"])
+        self.assertEqual(receipt["messageSha256"], receipt["finalRuleEvidenceQuality"]["textSha256"])
+
+    def test_wait_rule_does_not_erase_a_separate_candidate_or_invent_a_final_action(self):
+        stored = packet(captured_state(101, FIRST))
+        current = stored["current"]
+        current["facts"] = [r for r in current["facts"] if r["id"] != "quantity"] + [{"id": "quantity", "value": 0}]
+        brief = {k: current[k] for k in ("accountId", "worldId", "symbol", "sourceAboxSnapshotId", "inferenceGenerationId")}
+        current["decisionBrief"] = {**brief, "authority": "typedb-materialized-decision-effects",
+                                    "candidateActions": ["BUY", "HOLD"], "finalActionSelected": False, "action": "NO_ACTION"}
+        text = str(compact_rulebox_summary(stored)["sections"])
+        self.assertIn("종합 판단의 검토 후보: 신규 매수.", text)
+        self.assertIn("이번에 매수나 매도를 결정하지 않았습니다.", text)
+        current["decisionBrief"]["worldId"] = "other"
+        text = str(compact_rulebox_summary(stored)["sections"])
+        self.assertNotIn("종합 판단의 검토 후보", text)
+        self.assertNotIn("이번에 매수나 매도를 결정하지 않았습니다.", text)
+
     def test_wait_and_release_work_through_receipt_comparison_and_rendering(self):
         first_context = captured_state(101, FIRST)
         self.assertEqual("NO_ACTION", typedb_context_observation_contract(first_context)["action"])

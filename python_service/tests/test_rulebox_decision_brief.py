@@ -265,7 +265,8 @@ class RuleBoxDecisionBriefTests(unittest.TestCase):
                                                  "latestObservedAt": "2026-10-02T01:10:00Z"}}}}]})
         text = message(context)
         doc = context["customerInvestmentDetailDocument"]
-        self.assertIn("뒷받침하는 근거가 추가", doc["lead"])
+        self.assertIn("일부 축소 가능성을 검토 중", doc["lead"])
+        self.assertIn("매수나 매도를 결정하지 않았습니다", doc["lead"])
         cause = next(s for s in doc["sections"] if s["key"] == "delivery-cause")
         self.assertIn("‘장중 하락 속도가 빨라짐’ 규칙이 가설의 지지 근거에 추가", str(cause))
         self.assertNotIn("평가 수익률", str(cause))
@@ -336,7 +337,7 @@ class RuleBoxDecisionBriefTests(unittest.TestCase):
         from digital_twin.modules.notifications.domain.notifications import NotificationJob
         from digital_twin.modules.notifications.domain.notification_templates import NotificationTemplate, render_notification
         from digital_twin.modules.notifications.domain.notification.presentation import presentation_metadata
-        job = NotificationJob.create("preview", message_type="investmentInsight", context=deepcopy(context))
+        job = NotificationJob.create("preview", account_id=packet["current"]["accountId"], message_type="investmentInsight", context=deepcopy(context))
         renderer = NotificationRenderingService(template_renderer=lambda j: render_notification(NotificationTemplate.default("investmentInsight"), j.context))
         delivered = renderer.render(job)
         self.assertTrue(delivered.startswith("<b>🔗 관리 기준 점검"), "the final template must keep the admitted policy purpose")
@@ -587,7 +588,7 @@ class CompactRuleBoxJudgmentTests(unittest.TestCase):
         self.assertNotIn('-2% → -18%', body)
         self.assertIn('가격 8,200원', body)
         self.assertNotIn('보유 수익률 -18%', body)
-        self.assertLessEqual(len([line for line in body.splitlines() if line]), 13)
+        self.assertEqual(body.count('이전 알림 -16%'), 1)
         self.assertLess(len(body), 850)
         self.assertEqual('passed', ctx['customerInvestmentDocumentQuality']['status'])
         for value in ('외국인: 순매도 500주', '체결강도 120', '매수 대기 500주', '살펴볼 가설'):
@@ -604,13 +605,15 @@ class CompactRuleBoxJudgmentTests(unittest.TestCase):
         ctx['customerInvestmentDocumentRelationRevision'] = 'readable-relation-change-v13'
         ctx['notifyLinkUrl'] = 'https://example.test/'
         template = Mock(return_value='legacy template with long debug sections')
-        job = NotificationJob.create('old queued long body', message_type='investmentInsight', context=ctx)
+        job = NotificationJob.create('old queued long body', account_id=ctx['relationChangeEvidence']['current']['accountId'],
+                                     message_type='investmentInsight', context=ctx)
         renderer = NotificationRenderingService(template_renderer=template)
         body = renderer.render(job)
         template.assert_not_called()
         self.assertNotIn('old queued long body', body)
         self.assertNotIn('관계 판단', body)
-        self.assertLessEqual(len([line for line in body.splitlines() if line]), 15)
+        self.assertLessEqual(len([line for line in body.split('규칙별 판단 근거')[0].splitlines() if line.strip()]), 15)
+        self.assertGreater(job.context['finalRuleEvidenceQuality']['ruleChecks'], 0)
         self.assertIn('전체 판단 근거·현재 데이터 보기', body)
         job.context['transportDelivery'] = {'message': body, 'relationChangeEvidence': deepcopy(job.context['relationChangeEvidence'])}
         job.context['ontologyRelationContext']['facts']['currentPrice'] = 999
@@ -843,7 +846,8 @@ class ManagementObservationFlowChecks(unittest.TestCase):
         body = NotificationRenderingService().render(queue.job)
         for phrase in ('78.45%', '45%', '알림 이유', '판단에 쓰인 수치', '달라진 규칙', '다음 확인'):
             self.assertIn(phrase, body)
-        self.assertLessEqual(len([line for line in body.splitlines() if line.strip()]), 15)
+        self.assertLessEqual(len([line for line in body.split('규칙별 판단 근거')[0].splitlines() if line.strip()]), 15)
+        self.assertGreater(queue.job.context['finalRuleEvidenceQuality']['ruleChecks'], 0)
         self.assertTrue(queue.job.context['relationChangeEvidence']['eligible'])
         damaged = deepcopy(queue.job.context)
         damaged['investmentSubjectDecisionCase']['managementDecision']['responses'][0]['targetValue'] = 40

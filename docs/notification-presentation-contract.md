@@ -4,6 +4,22 @@ The notification module owns templates and delivery, not investment analysis.
 TypeDB and AI own the upstream facts, interpretation and final action. A missing
 decision does not mean HOLD. Writing prose with AI does not grant action authority.
 
+## Final rule evidence
+
+Every new rule-based notification type must set `context.ruleEvidenceRequired`
+to true and include the frozen `relationChangeEvidence.customerEvents` used for
+that delivery. The shared renderer checks such packets independently of the
+message type or layout. Each triggering rule must be identifiable alongside its
+criterion, observed comparison and result; a threshold crossing or a released
+restriction is not a buy/sell decision. Never fill a missing witness from a
+different rule, a different account, or a newer quote.
+
+The renderer supplements incomplete text before transport and records
+`finalRuleEvidenceQuality`. A partial record identifies unavailable comparisons;
+a missing required packet or mismatched scope must not produce an actionable
+explanation. Archived replays and partial delivery retries keep their original
+bytes. Price-only and operational messages without rules need no rule packet.
+
 ## Price and relationship message roles (2026-10-27)
 
 - Price changes carry `price-current-snapshot-v1`: an allowlisted, frozen copy of

@@ -47,6 +47,14 @@ and local date identify the request across restarts and retries. An ongoing
 analysis defers the daily request, and missed earlier dates are skipped.
 Provider, evidence and budget waits can delay completion and delivery.
 
+Newly started synthesis and its independent review use analysis input v4.
+These stages retain the original cited metric names, periods, units and
+reviewed research qualifications within the existing context budget. The
+writer's citation IDs belong in the citation field. Trailing citations are
+moved to that field only if all IDs were issued for that input and fit the
+review limit. Already frozen synthesis inputs keep their recorded protocol.
+Report summaries group unapproved synthesis sections and link to subject details.
+
 The separate **고객 채널로 요약 받기** button requests customer delivery once per report.
 The report row lock and notification outbox insertion commit together. The
 `aiReport` type uses the selected account's notification bot and recipient, as

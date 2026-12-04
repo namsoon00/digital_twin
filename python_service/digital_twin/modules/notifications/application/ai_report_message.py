@@ -70,7 +70,9 @@ def render_ai_report(value):
 def analysis_summary(report):
     from digital_twin.modules.ai_orchestration.contracts import render_portfolio_report_document
     c = report["coverage"]
+    new_synthesis = bool(report.get("synthesisVersion"))
     lines = [NOTIFICATION_KINDS["ai-report"].icon + " 보유·관심 전체 AI 분석", "", "분석 완료 " + date_label(report["createdAt"]),
+        *(["계좌 자료 기준 " + date_label(report["snapshotAt"])] if new_synthesis else []),
         f"전체 {c['subjects']}종목 · 보유 {c['holdings']} · 관심 {c['watchlist']}",
         f"검토된 설명 {c['withReviewedAnalysis']}종목 · 부족 항목이 남은 종목 {c['withGaps']}개", ""]
     briefs = report.get("holdingBriefs", [])
@@ -78,12 +80,20 @@ def analysis_summary(report):
         weight = f" · 계좌 비중 {brief['weightPct']}%" if brief["weightPct"] is not None else " · 계좌 비중 미확인"
         lines += ["보유 · " + brief["name"] + weight, "이전 판단에서 달라진 점 · " + brief["change"],
                   "다시 확인할 조건 · " + brief["nextCheck"], ""]
+    deferred = []
     for key, title in (("overview", "전체 판단"), ("market", "시장·산업"), ("portfolio", "보유 구조와 위험"), ("priorities", "다음 확인")):
         claim = report["overall"][key]
+        if new_synthesis and claim.get("reviewStatus") != "approved":
+            deferred.append(title)
+            continue
         lines += [title, claim["text"]]
         if claim["missing"]:
-            lines.append("미확인: " + " / ".join(claim["missing"]))
+            missing = [text for text in claim["missing"] if text != claim["text"]] if new_synthesis else claim["missing"]
+            if missing:
+                lines.append(("미확인 · " if new_synthesis else "미확인: ") + " / ".join(missing))
         lines.append("")
+    if deferred:
+        lines += ["종합 판단 보류 · " + " / ".join(deferred), ""]
     lines += ["모든 종목의 분석·반대 근거·원문은 함께 보내는 전문 HTML 파일에서 확인할 수 있습니다.",
               "확보한 자료 범위의 설명이며 매매 지시가 아닙니다.", "보고서 번호 " + report["reportId"][:12]]
     document = render_portfolio_report_document(report)

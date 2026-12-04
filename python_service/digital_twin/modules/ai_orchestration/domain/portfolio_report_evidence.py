@@ -75,6 +75,17 @@ def context(data, path):
     return details
 
 
+def synthesis_witness(record, reference):
+    path = reference["field"]
+    detail = context(record["data"], path)
+    if record["kind"] == "reviewed-research":
+        impact = record["data"].get("judgmentImpact", {})
+        if impact:
+            detail["judgmentImpact"] = impact
+    label = next((label for key, label, _ in citation_fields(record) if key == path), path)
+    return {**reference, "label": label, "context": detail}
+
+
 def citation_catalog(data):
     evidence, references = [], {}
     for source_id, record in sorted(data["selectedSources"].items()):

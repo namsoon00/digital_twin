@@ -64,9 +64,10 @@ class PortfolioAnalysisWorker:
                 "sourceMetadata": batch["metadata"], "selectedSources": batch["selected"],
                 "unreadCount": len(batch["records"]) - len(batch["selected"]), "readTrace": batch["trace"]}
 
-    def _call(self, job, run, phase, data):
+    def _call(self, job, run, phase, data, version=None):
+        version = version or run["version"]
         if not run.get("work"):
-            envelope = contract.freeze(job, phase, data, run["version"])
+            envelope = contract.freeze(job, phase, data, version)
             input_id = self.control.save_execution_input(job, envelope)
             if not input_id:
                 raise RuntimeError("portfolio-report-lease-lost")
@@ -80,7 +81,7 @@ class PortfolioAnalysisWorker:
             if (work.get("attempt") != job.get("attempts", 0)
                     or work["envelope"]["current"]["taskId"] != job["taskId"]):
                 previous = work["inputId"]
-                envelope = contract.freeze(job, phase, work["envelope"]["data"], run["version"])
+                envelope = contract.freeze(job, phase, work["envelope"]["data"], version)
                 input_id = self.control.save_execution_input(job, envelope)
                 if not input_id:
                     raise RuntimeError("portfolio-report-lease-lost")
@@ -164,10 +165,15 @@ class PortfolioAnalysisWorker:
             response = self._call(job, run, "review", data)
             self._batch_done(run, contract.reviewed(data["draft"], response, contract.DIMENSIONS))
         elif phase == "synthesis":
+            # Runs that have not frozen their synthesis can adopt this
+            # contract without rewriting their completed subject reviews.
+            if run["version"] == contract.CITED_VERSION and not run.get("work"):
+                run.setdefault("synthesisVersion", contract.SYNTHESIS_VERSION)
+            version = run.get("synthesisVersion", run["version"])
             data = contract.synthesis_data(run)
-            response = self._call(job, run, "synthesis", data)
+            response = self._call(job, run, "synthesis", data, version)
             try:
-                run["overallDraft"] = contract.admit_draft(response, data, synthesis=True, version=run["version"])
+                run["overallDraft"] = contract.admit_draft(response, data, synthesis=True, version=version)
                 run["phase"] = "synthesis-review"
             except (ValueError, TypeError):
                 run["overallDraft"] = {"portfolio": {d: contract.missing_claim("전체 종합의 근거 검증을 통과하지 못했습니다. 종목별 결과를 확인해 주세요.") for d in contract.GLOBAL_DIMENSIONS}}
@@ -176,7 +182,7 @@ class PortfolioAnalysisWorker:
             data = contract.synthesis_data(run)
             run["overallDraft"] = self._review_draft(run, data, run["overallDraft"], synthesis=True)
             data = self._review_data(run, data, run["overallDraft"])
-            response = self._call(job, run, "review", data)
+            response = self._call(job, run, "review", data, run.get("synthesisVersion"))
             overall = contract.reviewed(data["draft"], response, contract.GLOBAL_DIMENSIONS)["portfolio"]
             self._finalize(run, overall)
         elif phase == "deliver":
@@ -199,10 +205,11 @@ class PortfolioAnalysisWorker:
             return draft
         previous = run["execution"][-1]
         expected = "synthesis" if synthesis else "write"
-        if (previous["phase"] != expected or previous["promptVersion"] != run["version"] + "-" + expected
+        version = run.get("synthesisVersion", run["version"]) if synthesis else run["version"]
+        if (previous["phase"] != expected or previous["promptVersion"] != version + "-" + expected
                 or contract.digest(previous["response"]) != previous["responseHash"]):
             raise ValueError("portfolio-report-author-response-mismatch")
-        return contract.admit_draft(previous["response"], data, synthesis=synthesis, version=run["version"])
+        return contract.admit_draft(previous["response"], data, synthesis=synthesis, version=version)
 
     @staticmethod
     def _review_data(run, data, draft):

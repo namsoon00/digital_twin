@@ -67,6 +67,45 @@ def completed_fixture(count=4, version=c.VERSION):
 
 
 class PortfolioAnalysisTests(unittest.TestCase):
+    def test_synthesis_keeps_original_metric_context_and_recovers_issued_citations(self):
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import review_data
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_evidence import citation_catalog
+
+        run = run_fixture(1)
+        run.update(version=c.CITED_VERSION, synthesisVersion=c.SYNTHESIS_VERSION)
+        subject = completed_fixture(1)["subjects"][0]
+        period = "2026-09-30"
+        filing = c.source_record("S0", "company-report:recentFinancials", "filing", {"period": period,
+            "metrics": [{"key": "operatingCashFlow", "label": "영업현금흐름", "value": 50,
+                         "currency": "KRW", "unit": "백만원", "sourceDocumentId": "filing"}]},
+            "2026-11-01T00:00:00Z")
+        key = filing["sourceId"]
+        subject["sources"][key] = filing
+        subject["claims"]["business"] = {"text": "영업활동에서 현금이 유입됐습니다.", "status": "partial",
+            "reviewStatus": "approved", "missing": ["지속 가능성의 근거"], "refs": [{"sourceId": key, "field": "metrics.0.value"}]}
+        run["results"] = [subject]
+        data = c.synthesis_data(run)
+        ids = citation_catalog(data)[1]
+        evidence_id = next(key for key, ref in ids.items() if ref["field"] == "claims.business.text")
+        claim = {"text": f"영업활동에서 현금이 유입됐습니다. ({evidence_id})", "status": "partial",
+                 "refs": [evidence_id], "missing": ["지속 가능성의 근거"]}
+        raw = {"portfolio": {name: {**claim} for name in c.GLOBAL_DIMENSIONS}}
+        draft = c.admit_draft(raw, data, synthesis=True, version=c.SYNTHESIS_VERSION)
+        self.assertEqual("영업활동에서 현금이 유입됐습니다.", draft["portfolio"]["overview"]["text"])
+        frozen = review_data(data, draft, prioritize=True)
+        cited = frozen["citedSources"][ids[evidence_id]["sourceId"]]["fields"]["claims.business.text"]["context"]
+        self.assertEqual("영업현금흐름", cited["evidence"][0]["label"])
+        self.assertEqual({"period": period, "currency": "KRW", "unit": "백만원", "sourceDocumentId": "filing"},
+                         cited["evidence"][0]["context"])
+        self.assertEqual("unknown", c.admit_draft(raw, data, synthesis=True, version=c.CITED_VERSION)["portfolio"]["overview"]["status"])
+        position_id = next(key for key, ref in ids.items() if ref["field"] == "position.quantity")
+        raw["portfolio"]["overview"]["text"] = f"영업현금이 유입됐습니다. ({position_id})"
+        recovered = c.admit_draft(raw, data, synthesis=True, version=c.SYNTHESIS_VERSION)["portfolio"]["overview"]
+        self.assertEqual([ids[evidence_id], ids[position_id]], recovered["refs"])
+        for invalid in (f"영업현금이 999억원입니다. ({evidence_id})", "영업현금이 유입됐습니다. (F99999)"):
+            raw["portfolio"]["overview"]["text"] = invalid
+            self.assertEqual("unknown", c.admit_draft(raw, data, synthesis=True, version=c.SYNTHESIS_VERSION)["portfolio"]["overview"]["status"])
+
     def test_quality_review_requires_scoped_dated_evidence_and_reviewed_impact(self):
         from digital_twin.modules.ai_orchestration.domain.portfolio_report_quality import review_new_report
 
@@ -151,10 +190,21 @@ class PortfolioAnalysisTests(unittest.TestCase):
                     self.assertTrue(all(r["fields"]["quantity"]["value"] == 10 for r in env["data"]["citedSources"].values()))
         cited_report = completed_fixture(13, c.CITED_VERSION)
         self.assertEqual(6, len(cited_report["execution"]))
+        self.assertEqual(c.SYNTHESIS_VERSION, cited_report["synthesisVersion"])
+        self.assertEqual([c.SYNTHESIS_VERSION + "-synthesis", c.SYNTHESIS_VERSION + "-review"],
+                         [row["promptVersion"] for row in cited_report["execution"][-2:]])
         self.assertEqual(13, cited_report["coverage"]["subjects"])
         html = render_document(cited_report)
         self.assertLess(html.index("보유 종목부터 확인"), html.index("전체 종합"))
         self.assertIn("다시 확인할 조건", report_summary(cited_report)["body"])
+        deferred_report = deepcopy(cited_report)
+        deferred_report["overall"]["market"] = c.missing_claim("추가 시장 근거가 필요합니다.")
+        deferred_report["overall"]["priorities"] = c.missing_claim("추가 확인 기준 검토를 보류했습니다.")
+        deferred_report["contentHash"] = c.digest({key: value for key, value in deferred_report.items() if key != "contentHash"})
+        body = report_summary(deferred_report)["body"]
+        self.assertIn("계좌 자료 기준", body)
+        self.assertIn("종합 판단 보류 · 시장·산업 / 다음 확인", body)
+        self.assertNotIn("추가 시장 근거가 필요합니다.", body)
 
     def test_cached_response_and_completed_transition_are_not_called_again(self):
         worker, runs, model, job = fake_worker(1)

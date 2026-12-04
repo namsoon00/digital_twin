@@ -138,17 +138,28 @@ def review_data(data, draft, *, prioritize=False):
         "draft": draft, "citedSources": cited}
 
 
-def synthesis_claims(claims, budget):
+def synthesis_claims(claims, budget, *, preserve_sources=False):
     result = {key: {k: claim[k] for k in ("status", "reviewStatus")} for key, claim in claims.items()}
     used = len(encoded(result).encode())
+    remaining = {}
     for key, claim in claims.items():
         if claim["status"] == "unknown" or claim["reviewStatus"] != "approved":
             continue
-        evidence = [ref for ref in claim["evidence"][:1]
-                    if not isinstance(ref["value"], str) or len(ref["value"]) <= 240]
-        detail = {"text": claim["text"], "evidence": evidence}
+        evidence = [ref for ref in (claim["evidence"] if preserve_sources else claim["evidence"][:1])
+                    if not isinstance(ref["value"], str) or len(ref["value"]) <= (500 if preserve_sources else 240)]
+        if preserve_sources and not evidence:
+            continue
+        detail = {"text": claim["text"], "evidence": evidence[:1]}
         size = len(encoded(detail).encode())
         if used + size <= budget:
             result[key].update(detail)
             used += size
+            if preserve_sources:
+                remaining[key] = evidence[1:]
+    for key, witnesses in remaining.items():
+        for witness in witnesses:
+            size = len(encoded(witness).encode()) + 1
+            if used + size <= budget:
+                result[key]["evidence"].append(witness)
+                used += size
     return result

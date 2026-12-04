@@ -12,7 +12,9 @@ from .insight_schema import obj, array, choice
 VERSION = "ai-portfolio-analysis-v1"
 BATCHED_VERSION = "ai-portfolio-analysis-v2"
 CITED_VERSION = "ai-portfolio-analysis-v3"
-COMPACT_VERSIONS = {BATCHED_VERSION, CITED_VERSION}
+SYNTHESIS_VERSION = "ai-portfolio-analysis-v4"
+CITED_VERSIONS = {CITED_VERSION, SYNTHESIS_VERSION}
+COMPACT_VERSIONS = {BATCHED_VERSION, *CITED_VERSIONS}
 VERSIONS = {VERSION, *COMPACT_VERSIONS}
 REPORT_VERSION = "ai-portfolio-report-v2"
 CAPABILITY = "portfolio-report"
@@ -57,7 +59,7 @@ def schema(phase, data, version=VERSION):
         limit = sum(len(claims) for claims in data["draft"].values()) if version in COMPACT_VERSIONS else 30
         return obj({"approved": array({"type": "string"}), "issues": {**array(obj({"key": TEXT, "reason": TEXT})), "maxItems": limit}})
     compact = version in COMPACT_VERSIONS
-    reference = {"type": "string"} if version == CITED_VERSION else obj({"sourceId": {"type": "string"}, "field": {"type": "string", "minLength": 1, "maxLength": 200}})
+    reference = {"type": "string"} if version in CITED_VERSIONS else obj({"sourceId": {"type": "string"}, "field": {"type": "string", "minLength": 1, "maxLength": 200}})
     claim = obj({"text": {**TEXT, "maxLength": 280} if compact else TEXT, "status": choice(["supported", "partial", "unknown"]),
                  "refs": {**array(reference), "maxItems": 3 if compact else 6},
                  "missing": {**array(TEXT), "maxItems": 2 if compact else 5}})
@@ -78,7 +80,7 @@ def prompt(phase, data, version=VERSION):
             "공용 시장 자료는 company 노출을 직접 증명하지 않는다. 근거 검토 단계의 citedSources에는 "
             "초안에서 인용한 원문 값, 자료 시각, 공개 시각 및 사용 제한이 있다. 함께 제공된 근거가 부족하면 보류한다.")
     rules = RULES
-    if version == CITED_VERSION and phase in {"write", "synthesis"}:
+    if version in CITED_VERSIONS and phase in {"write", "synthesis"}:
         from .portfolio_report_evidence import citation_catalog
         rules = rules.replace("sourceId와 field", "근거 ID")
         instruction = ("refs에는 제공된 근거 ID 문자열만 넣는다. 배열 경로나 필드 이름은 작성하지 않는다. "
@@ -88,6 +90,15 @@ def prompt(phase, data, version=VERSION):
             "전체 종합에서는 검토를 통과한 종목별 설명과 실제 보유 비중을 우선 반영한다. "
             "근거가 없으면 확인할 자료를 구체적으로 밝히고 판단을 보류한다.")
         data = {k: v for k, v in data.items() if k != "selectedSources"} | {"evidence": citation_catalog(data)[0]}
+    if version == SYNTHESIS_VERSION and phase == "synthesis":
+        instruction += ("\n본문 text에는 근거 ID를 쓰지 않는다. 끝에 괄호로 붙이는 인용도 refs에만 넣는다. "
+            "refs에는 주장을 실제로 지지하는 최대 세 개의 핵심 근거를 고른다. 보유 구조는 계좌 스냅샷의 비중으로 설명하고, "
+            "사업·현금흐름·시장 노출의 근거 부족은 해당 판단에 남긴다. 근거가 있는 부분과 함께 missing에 구체적인 한계를 적는다.")
+    if version == SYNTHESIS_VERSION and phase == "review":
+        instruction += ("\n이번 검토 대상은 종목별 검토를 거친 결과에서 작성한 네 종합 항목이다. "
+            "citedSources의 evidence에는 인용한 종목 설명의 원천 지표와 자료 시점·기간·단위가 들어 있다. "
+            "subjects의 전체 대상 목록과 인용한 판단의 근거 범위를 구분한다. 계좌에 확인된 보유 구성을 "
+            "기업별 공통 위험과 분리해 검토하고 부분 답변의 한계를 보존한다.")
     return rules + "\n" + instruction + "\n" + encoded(data)
 
 
@@ -131,7 +142,7 @@ def missing_claim(reason):
     return {"text": reason, "status": "unknown", "refs": [], "missing": [reason], "reviewStatus": "not-approved"}
 
 
-def validate_draft(value, data, *, synthesis=False):
+def validate_draft(value, data, *, synthesis=False, reference_limit=6):
     expected = ["portfolio"] if synthesis else [s["symbol"] for s in data["subjects"]]
     dims = GLOBAL_DIMENSIONS if synthesis else DIMENSIONS
     if not isinstance(value, dict) or set(value) != set(expected):
@@ -146,7 +157,7 @@ def validate_draft(value, data, *, synthesis=False):
                     or claim["status"] not in {"supported", "partial", "unknown"}
                     or not isinstance(claim["missing"], list) or len(claim["missing"]) > 5
                     or any(not isinstance(v, str) or not 1 <= len(v) <= 500 for v in claim["missing"])
-                    or not isinstance(claim["refs"], list) or len(claim["refs"]) > 6
+                    or not isinstance(claim["refs"], list) or len(claim["refs"]) > reference_limit
                     or (claim["status"] != "supported" and not claim["missing"])
                     or (claim["status"] != "unknown" and not claim["refs"])
                     or narrative_presentation_errors("NO_ACTION", [claim["text"], *claim["missing"]])):
@@ -171,6 +182,9 @@ def validate_draft(value, data, *, synthesis=False):
 
 
 
+_TRAILING_CITATIONS = re.compile(r"\s*\((F[1-9]\d*(?:\s*,\s*F[1-9]\d*)*)\)\s*([.!?]?)$")
+
+
 def admit_draft(value, data, *, synthesis=False, version=VERSION):
     expected = ["portfolio"] if synthesis else [s["symbol"] for s in data["subjects"]]
     dims = GLOBAL_DIMENSIONS if synthesis else DIMENSIONS
@@ -178,7 +192,8 @@ def admit_draft(value, data, *, synthesis=False, version=VERSION):
         raise ValueError("report subject coverage mismatch")
     result = {symbol: {d: {"text": "이 항목은 아직 검증되지 않았습니다.", "status": "unknown", "refs": [], "missing": ["인용·범위 검증"]} for d in dims} for symbol in expected}
     references = {}
-    if version == CITED_VERSION:
+    reference_limit = 16 if synthesis and version == SYNTHESIS_VERSION else 6
+    if version in CITED_VERSIONS:
         from .portfolio_report_evidence import citation_catalog
         references = citation_catalog(data)[1]
     for symbol in expected:
@@ -187,10 +202,20 @@ def admit_draft(value, data, *, synthesis=False, version=VERSION):
         for dim in dims:
             candidate = deepcopy(result)
             claim = deepcopy(value[symbol].get(dim))
-            if version == CITED_VERSION and isinstance(claim, dict) and isinstance(claim.get("refs"), list):
+            if version in CITED_VERSIONS and isinstance(claim, dict) and isinstance(claim.get("refs"), list):
                 ids = claim["refs"]
                 if any(not isinstance(key, str) or key not in references for key in ids):
                     continue
+                if synthesis and version == SYNTHESIS_VERSION and isinstance(claim.get("text"), str):
+                    # Keep every attached citation in the structured evidence.
+                    mark = _TRAILING_CITATIONS.search(claim["text"])
+                    if mark:
+                        attached = re.findall(r"F\d+", mark[1])
+                        combined = list(dict.fromkeys([*ids, *attached]))
+                        if len(combined) <= reference_limit and all(key in references for key in attached):
+                            ids = combined
+                            prose = claim["text"][:mark.start()].rstrip()
+                            claim["text"] = prose if prose.endswith((".", "!", "?")) else prose + mark[2]
                 claim["refs"] = [references[key] for key in dict.fromkeys(ids)]
             if version == BATCHED_VERSION and isinstance(claim, dict) and isinstance(claim.get("refs"), list):
                 for ref in claim["refs"]:
@@ -210,8 +235,8 @@ def admit_draft(value, data, *, synthesis=False, version=VERSION):
                         ref["field"] = ref["field"][5:]
             candidate[symbol][dim] = claim
             try:
-                validate_draft(candidate, data, synthesis=synthesis)
-                if version == CITED_VERSION and not synthesis:
+                validate_draft(candidate, data, synthesis=synthesis, reference_limit=reference_limit)
+                if version in CITED_VERSIONS and not synthesis:
                     from .portfolio_report_evidence import validate_priority_citations
                     validate_priority_citations(symbol, dim, claim, data)
                 result[symbol][dim] = candidate[symbol][dim]
@@ -327,6 +352,7 @@ def select_sources(records, selected, response):
 
 def synthesis_data(run):
     sources = {}
+    preserve_sources = run.get("synthesisVersion") == SYNTHESIS_VERSION
     for result in run["results"]:
         # Every symbol remains in the aggregate, including wholly missing ones.
         # Claims carry exact original scalar evidence so synthesis is auditable.
@@ -336,12 +362,17 @@ def synthesis_data(run):
                 "value": field(result["sources"][ref["sourceId"]]["data"], ref["field"]),
                 "asOf": result["sources"][ref["sourceId"]]["asOf"],
                 "kind": result["sources"][ref["sourceId"]]["kind"]} for ref in claim["refs"]]
+            if preserve_sources:
+                from .portfolio_report_evidence import synthesis_witness
+                claim["evidence"] = [synthesis_witness(result["sources"][ref["sourceId"]], ref)
+                                     for ref in claim["evidence"]]
         coverage = result["sourceCoverage"]
         position = result.get("position", {})
         if run["version"] in COMPACT_VERSIONS:
             coverage = {k: coverage[k] for k in ("available", "read", "unread", "graphLimitation") if k in coverage}
             from .portfolio_report_batch import synthesis_claims
-            claims = synthesis_claims(claims, max(350, 95_000 // len(run["results"]) - len(encoded(position).encode()) - 550))
+            claims = synthesis_claims(claims, max(350, 95_000 // len(run["results"]) - len(encoded(position).encode()) - 550),
+                                     preserve_sources=preserve_sources)
         item = source_record(result["symbol"], "reviewed-report-section", result["symbol"],
                              {"claims": claims, "position": position, "sourceCoverage": coverage}, result["analyzedAt"])
         sources[item["sourceId"]] = item
@@ -367,6 +398,8 @@ def build_analysis_report(run, overall, now):
               "boundary": "모든 보유·관심 종목을 검토했습니다. 확보한 자료 범위의 분석이며 전 세계 정보의 완전한 수집을 뜻하지 않습니다. 자료별 기준 시각이 다르고 부족 항목은 보류했습니다. 매매 지시가 아닙니다.",
               "coverage": coverage, "subjects": results, "overall": overall,
               "overallSources": synthesis_data(run)["selectedSources"], "execution": [{k: deepcopy(v) for k, v in step.items() if k != "response"} for step in run["execution"]]}
+    if run.get("synthesisVersion") == SYNTHESIS_VERSION:
+        report["synthesisVersion"] = SYNTHESIS_VERSION
     if run["version"] == CITED_VERSION:
         from .portfolio_report_evidence import briefing
         report["holdingBriefs"] = [briefing(row) for row in results if row["scope"] == "holding"]

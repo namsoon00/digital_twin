@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orbit Alpha 시스템 구조</title>
+  <style>
+    :root { color-scheme: light; --ink:#192a26; --muted:#50615c; --line:#cedbd5; --paper:#f7faf8; --white:#fff; --green:#00614d; --mint:#e3f4eb; --blue:#245a83; --sky:#eaf3fa; --rust:#864519; --sand:#f9eee4; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.65 system-ui,-apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif; }
+    a { color:var(--green); text-underline-offset:3px; }
+    a:hover { text-decoration-thickness:2px; }
+    :focus-visible { outline:2px solid var(--blue); outline-offset:4px; }
+    .wrap { width:min(1168px,calc(100% - 48px)); margin-inline:auto; }
+    header { background:#122f28; color:#fff; padding:34px 0 32px; }
+    .brand { font-size:14px; font-weight:700; color:#a9e5ca; }
+    h1 { font-size:40px; line-height:1.15; margin:7px 0 10px; }
+    header p { margin:0; color:#d1e7dc; }
+    .edition { font-size:13px; margin-top:15px; }
+    nav { background:var(--white); border-bottom:1px solid var(--line); }
+    nav .wrap { display:flex; flex-wrap:wrap; gap:4px 22px; padding-block:9px; }
+    nav a { font-size:14px; padding:5px 0; text-decoration:none; font-weight:650; }
+    nav a:hover { text-decoration:underline; }
+    main { padding-bottom:50px; }
+    section { padding:32px 0; border-bottom:1px solid var(--line); scroll-margin-top:14px; }
+    h2 { font-size:26px; line-height:1.3; margin:0 0 8px; }
+    h3 { font-size:17px; margin:0 0 7px; }
+    p { margin:0 0 12px; }
+    .sub { color:var(--muted); margin-bottom:18px; }
+    .map { display:grid; grid-template-columns:minmax(0,1fr) 24px minmax(0,1fr) 24px minmax(0,1fr) 24px minmax(0,1fr); gap:7px; align-items:stretch; margin:0; }
+    .stage { padding:14px; background:var(--white); border:1px solid var(--line); border-top:3px solid var(--green); border-radius:6px; }
+    .stage b { display:block; margin-bottom:6px; }
+    .stage a { display:block; font-size:14px; margin:4px 0; }
+    .arrow { display:grid; place-items:center; color:var(--green); font-size:22px; pointer-events:none; }
+    .rail { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:14px; }
+    .rail a { padding:10px 13px; background:var(--mint); border-radius:6px; font-size:14px; text-decoration:none; }
+    .rail a:nth-child(2) { color:var(--blue); background:var(--sky); }
+    .rail a:nth-child(3) { color:var(--rust); background:var(--sand); }
+    .rail strong { display:block; }
+    .tracks { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; }
+    .tracks a { border:1px solid var(--line); border-radius:6px; background:var(--white); padding:5px 10px; font-size:14px; text-decoration:none; }
+    .tracks a:hover { background:var(--mint); }
+    details { border-bottom:1px solid var(--line); background:var(--white); scroll-margin-top:12px; }
+    details:first-of-type { border-top:1px solid var(--line); }
+    details:target { box-shadow:inset 3px 0 var(--green); }
+    summary { display:flex; align-items:center; gap:10px; min-height:45px; padding:9px 14px; cursor:pointer; font-weight:700; list-style:none; }
+    summary::-webkit-details-marker { display:none; }
+    summary::before { content:"+"; color:var(--green); font-size:19px; line-height:1; width:14px; flex:none; }
+    details[open] > summary::before { content:"−"; }
+    details[open] > summary { background:#eef5f1; }
+    .body { padding:14px 16px 16px 38px; }
+    .flowsteps { margin:0 0 10px; padding-left:21px; }
+    .flowsteps li { padding:3px 0; }
+    .flowsteps li::marker { color:var(--green); font-weight:700; }
+    .note { padding:9px 12px; background:var(--sand); border-left:3px solid #b97642; font-size:14px; margin:10px 0; }
+    .refs { color:var(--muted); font-size:13px; margin:10px 0 0; }
+    .refs a { display:inline-block; margin-right:10px; }
+    .groups { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:20px; }
+    .groups h3 { margin:0 0 7px; }
+    .module summary { flex-wrap:wrap; gap:4px 8px; }
+    .module summary code { color:var(--muted); font-size:12px; font-weight:400; }
+    dl { margin:0; display:grid; grid-template-columns:56px minmax(0,1fr); gap:5px 9px; font-size:14px; }
+    dt { color:var(--green); font-weight:700; }
+    dd { margin:0; }
+    code { overflow-wrap:anywhere; font-family:ui-monospace,SFMono-Regular,Consolas,monospace; }
+    .matrix { background:var(--white); }
+    table { width:100%; border-collapse:collapse; font-size:14px; }
+    th,td { text-align:left; vertical-align:top; padding:10px 12px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+    th { background:#eef5f1; }
+    th:first-child { width:23%; }
+    .checks { padding-left:21px; margin:0; }
+    .checks li { padding:5px 0; }
+    footer { color:var(--muted); padding:18px 0 32px; font-size:13px; }
+    @media (max-width:760px) {
+      .wrap { width:calc(100% - 32px); }
+      .map { grid-template-columns:1fr; gap:4px; }
+      .arrow { height:22px; line-height:1; }
+      .arrow span { transform:rotate(90deg); }
+      .rail,.groups { grid-template-columns:1fr; }
+      h1 { font-size:32px; }
+      .body { padding-left:16px; }
+      th,td { padding:8px 6px; }
+    }
+    @media print {
+      body { background:#fff; color:#000; font-size:11pt; }
+      header { background:#fff; color:#000; padding:0 0 12px; }
+      header p,.brand { color:#000; }
+      nav,.tracks { display:none; }
+      .wrap { width:100%; }
+      .map { grid-template-columns:minmax(0,1fr) 20px minmax(0,1fr) 20px minmax(0,1fr) 20px minmax(0,1fr); }
+      .arrow { height:auto; }
+      .arrow span { transform:none; }
+      .groups { display:block; }
+      .groups > div { margin-bottom:14px; }
+      details, tr { break-inside:avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header><div class="wrap">
+    <div class="brand">Orbit Alpha</div>
+    <h1>시스템 구조와 데이터 흐름</h1>
+    <p>외부 관측값이 근거가 되고, 규칙과 AI가 이를 해석해 알림과 검증 기록으로 연결되는 구조</p>
+    <p class="edition">코드 기준 2026-12-05 · <code>89c3f6b46</code> · 정적 구조 문서</p>
+  </div></header>
+  <nav aria-label="문서 목차"><div class="wrap">
+    <a href="#overview">전체 구조</a><a href="#flows">데이터 흐름</a><a href="#modules">업무 모듈</a><a href="#stores">저장소와 추적 키</a><a href="#checks">문제 추적</a>
+  </div></nav>
+  <main class="wrap">
+    <section id="overview" aria-labelledby="overview-title">
+      <h2 id="overview-title">전체 구조</h2>
+      <p class="sub">Python 서비스 안의 14개 업무 모듈이 저장소와 이벤트 계약을 공유합니다. 수집, 추론, AI 실행, 발송처럼 재시도가 필요한 작업은 워커가 처리합니다.</p>
+      <figure class="map" aria-label="원천 수집에서 저장, 판단, 전달로 이어지는 데이터 흐름">
+        <div class="stage"><b>원천 수집</b><a href="#market-flow">계좌·시세·수급</a><a href="#news-flow">뉴스·공시·기업 IR</a><a href="#calendar-flow">금리·환율·일정·발표</a></div>
+        <div class="arrow" aria-hidden="true"><span>→</span></div>
+        <div class="stage"><b>정규화와 저장</b><a href="#data-flow">현재 사실·원천 개정</a><a href="#data-flow">계좌 스냅샷·원천 이벤트</a><a href="#stores">시계열·검증 근거</a></div>
+        <div class="arrow" aria-hidden="true"><span>→</span></div>
+        <div class="stage"><b>규칙과 AI</b><a href="#rule-flow">RuleBox 실행·조건 비교</a><a href="#ai-flow">독립 AI 해석·검토</a><a href="#research-flow">자료 보완·기업 리서치</a></div>
+        <div class="arrow" aria-hidden="true"><span>→</span></div>
+        <div class="stage"><b>전달과 검증</b><a href="#delivery-flow">웹·텔레그램·발송 영수증</a><a href="#feedback-flow">후속 조건·결과 관측</a><a href="#read-models">판단·검증·운영 화면</a></div>
+      </figure>
+      <div class="rail" aria-label="영속 데이터의 역할">
+        <a href="#mysql"><strong>MySQL</strong>업무 기록, 대기열, 계보</a>
+        <a href="#typedb"><strong>TypeDB</strong>온톨로지, 규칙 작성, 그래프 검증</a>
+        <a href="#questdb"><strong>QuestDB</strong>시계열 관측과 구간 특징</a>
+      </div>
+      <details id="runtime">
+        <summary>웹 요청과 백그라운드 워커</summary>
+        <div class="body">
+          <dl>
+            <dt>웹</dt><dd>브라우저 → Python HTTP 라우터 → 계좌·접근 권한 검사 → 업무 명령 또는 저장된 조회 모델. 무거운 작업은 저장된 상태를 조회해 진행 상황을 표시합니다.</dd>
+            <dt>수집</dt><dd><code>monitor</code>가 계좌를 동기화합니다. <code>market-data</code>, <code>kis-realtime</code>, <code>external-data</code>, <code>news</code>, <code>investment-calendar</code>가 각 담당 원천과 주기로 수집합니다.</dd>
+            <dt>처리</dt><dd><code>news-analysis</code>와 <code>investment-research</code>가 자료를 보강합니다. 추론 워커는 승인 버전을 실행하고, 중앙 AI와 근거 준비 워커는 별도의 분석 작업을 수행합니다.</dd>
+            <dt>운영</dt><dd>알림 워커가 외부 전송을 맡습니다. 시계열 복제, 결과 관측·재생, 저장소 유지보수는 각 관리 주기에 실행됩니다. 감독자는 구성된 프로세스의 시작·상태·복구를 관리합니다.</dd>
+          </dl>
+          <p class="refs"><a href="../python_service/digital_twin/service_manager.py">워커 정의 및 감독 코드</a><a href="python-service.md">서비스 실행과 운영</a></p>
+        </div>
+      </details>
+    </section>
+
+    <section id="flows" aria-labelledby="flows-title">
+      <h2 id="flows-title">데이터 흐름과 처리 로직</h2>
+      <div class="tracks" aria-label="흐름 바로가기">
+        <a href="#market-flow">계좌·시세</a><a href="#news-flow">뉴스·공시</a><a href="#calendar-flow">캘린더·거시</a><a href="#data-flow">원천 저장</a><a href="#rule-flow">규칙</a><a href="#ai-flow">AI</a><a href="#research-flow">심층 조사</a><a href="#delivery-flow">발송</a><a href="#feedback-flow">사후 검증</a>
+      </div>
+      <details id="market-flow" open>
+        <summary>계좌·시세·수급에서 판단 입력까지</summary>
+        <div class="body">
+          <ol class="flowsteps">
+            <li><strong>수집.</strong> 토스 연결에서 잔고·평균단가·현금 등을 동기화합니다. 시세·체결·호가·수급은 토스 또는 KIS 등 해당 관측의 원천과 시장 상태를 따라 저장합니다.</li>
+            <li><strong>시간 정렬.</strong> 계좌 동기화, 현재가, 체결·호가, 투자자 수급은 각각의 기준시각을 보존합니다. 예를 들어 가격 갱신은 계좌 잔고나 당일 누적 외국인 수급의 시각을 갱신하지 않습니다.</li>
+            <li><strong>계산.</strong> 일봉으로 이동평균을, 체결량과 호가로 수급 지표를, 호환 통화·가격·수량으로 평가금액을 계산합니다. 원천 브로커 평가와 재계산 평가의 기준을 보존합니다.</li>
+            <li><strong>동결.</strong> 계좌와 종목 범위를 확정하고 입력을 저장합니다. 구성된 컴파일 경로는 저장된 새 시세에서 필요한 계좌의 최신 가격 입력을 다시 만들 수 있습니다.</li>
+          </ol>
+          <p class="refs"><a href="kis-realtime-integrity.md">KIS 관측 무결성</a><a href="compiled-rulebox-runtime.md#independent-quote-source-boundary-2026-11-14">독립 시세 갱신</a><a href="valuation-bounded-context.md">가치평가 계약</a></p>
+        </div>
+      </details>
+      <details id="news-flow">
+        <summary>뉴스·공시에서 인용 가능한 근거까지</summary>
+        <div class="body">
+          <ol class="flowsteps">
+            <li><strong>발견과 원문.</strong> RSS·검색·벤더 메타데이터로 기사를 발견하고 발행사의 원문을 확인합니다. SEC EDGAR, OpenDART, 기업 IR은 공식 문서 경로로 수집하며 접수번호·보고 기간·정정 관계를 보존합니다.</li>
+            <li><strong>대상과 사건 확인.</strong> 종목이 사건의 실제 주체인지 판별하고, 원문 URL과 사건 식별자를 이용해 재전재·동일 사건을 연결합니다. 정정·대체·철회는 기록된 출처 계보로 구분합니다.</li>
+            <li><strong>본문 정제와 분석.</strong> 탐색 메뉴와 관련기사 꼬리를 제거한 뒤 주요 문장에 식별자를 부여합니다. AI 요약·번역의 인용문과 숫자를 동일 원문과 대조합니다. 제목만 확보된 기사와 본문이 확인된 기사는 검증 상태가 다릅니다.</li>
+            <li><strong>대기열과 변경.</strong> 수집과 분석은 각각 진행합니다. 작업은 기사와 원문·분석 버전에 묶이며, 만료·철회 작업은 종료합니다. 최종 실패한 동일 버전은 후보에서 제외하고 원문이나 분석 계약이 바뀌면 다시 평가합니다.</li>
+            <li><strong>사용 경계.</strong> 저장, 알림, 판단 프롬프트에는 각각 관련성·신선도·검증 기준을 적용합니다. 공식 원문 확인, 요약의 원문 일치, 복수 독립 출처 확인은 서로 다른 기록입니다.</li>
+          </ol>
+          <p class="refs"><a href="news-source-contract.md">본문·요약 계약</a><a href="company-event-integrity.md">기업 사건과 정정</a><a href="information-reliability.md">근거 품질</a><a href="../python_service/digital_twin/modules/news_intelligence/application/news_analysis_enrichment_service.py">분석 후보와 대기열 코드</a></p>
+        </div>
+      </details>
+      <details id="calendar-flow">
+        <summary>캘린더·금리·환율에서 발표 결과와 후속 관찰까지</summary>
+        <div class="body">
+          <ol class="flowsteps">
+            <li><strong>일정 등록.</strong> 공식 발표 일정과 종목 이벤트를 수집합니다. 웹에서는 출처, 확인 상태, 확정 시각, 예상 날짜와 후보를 구분합니다.</li>
+            <li><strong>결과 연결.</strong> 실제 발표값은 같은 지표와 기준 기간의 사건에 연결합니다. 이전값·개정값·예상값은 실제 발표값과 별도 필드로 보존합니다. 누락 값과 실제 0도 구분합니다.</li>
+            <li><strong>맥락과 영향.</strong> 금리와 환율은 별개 시계열로 저장합니다. 주가·시장 반응은 사건 전후의 관측 구간을 통해 비교하고, 기업에 전달되는 영향은 출처가 연결된 경로와 조건으로 표현합니다.</li>
+            <li><strong>후속 갱신.</strong> 등록된 관찰은 발표·원문·가격의 후속 자료를 확인합니다. 확인된 변화는 별도의 사건 이력으로 남습니다.</li>
+          </ol>
+          <p class="refs"><a href="world-information-reliability.md">월드와 사건 이력</a><a href="information-reliability.md">일정·발표 검증</a><a href="../python_service/digital_twin/infrastructure/composition/information_followups.py">후속 관찰 연결 코드</a></p>
+        </div>
+      </details>
+      <details id="data-flow">
+        <summary>원천 사실·이벤트에서 재현 가능한 입력까지</summary>
+        <div class="body">
+          <ol class="flowsteps">
+            <li><strong>공급자 작업 선점.</strong> 외부 데이터 워커는 데이터셋과 종목·시장 파티션별로 기한이 된 작업을 선점합니다. 공급자 간격·요청 예산·회로 차단을 확인한 뒤 네트워크를 호출합니다.</li>
+            <li><strong>짧은 트랜잭션.</strong> 응답을 정규화하고 현재 사실과 필요한 개정 이력을 저장합니다. 계좌 모니터링 경로는 원천 스냅샷·이벤트·추론 접수를 연계하여 기록합니다.</li>
+            <li><strong>변화 감지와 병합.</strong> 반복 폴링과 의미 있는 변경을 구분합니다. 추론 큐에서 최신 작업으로 병합할 때도 이전 원천 이벤트 연결을 보존합니다.</li>
+            <li><strong>시점 복원.</strong> 추론과 재생은 요청에 묶인 원본 스냅샷, 계좌·종목 범위, 시계열 특징, 적용 배포 버전을 사용합니다. 원본을 읽지 못하면 사유를 남깁니다.</li>
+          </ol>
+          <p class="refs"><a href="external-data-platform.md">외부 수집 플랫폼</a><a href="point-in-time-decision-replay.md">시점 고정 재생</a><a href="reasoning-integrity-contracts.md">추론 무결성</a></p>
+        </div>
+      </details>
+      <details id="rule-flow" open>
+        <summary>규칙 추론에서 판단 후보까지</summary>
+        <div class="body">
+          <ol class="flowsteps">
+            <li><strong>TBox와 ABox.</strong> TBox는 개념·관계·용어를 정의합니다. ABox는 해당 시점의 실제 가격·수급·재무·보유·정책과 출처를 담습니다. 시장, 기업 지식, 계좌 맥락은 각각의 범위를 가집니다.</li>
+            <li><strong>RuleBox와 모델.</strong> 통계 모델이 관측값에서 가설 근거를 산출합니다. 승인된 RuleBox가 규칙별 조건, 예외, 독립 근거 조합과 계좌 정책을 평가합니다. 예측 규칙은 검증할 결과 조건이 붙은 가설 계약을 가집니다.</li>
+            <li><strong>배포에 따른 실행.</strong> 컴파일 배포는 TypeDB에서 작성·검증한 고정 RuleBox를 동결 입력에 실행하고 <code>compiledExecutionProof</code>를 남깁니다. 네이티브 배포는 TypeQL로 평가하고 활성 ABox와 InferenceBox의 세대·완료 증명을 확인합니다.</li>
+            <li><strong>종목별 결과.</strong> 성립 관계, 실제 측정값, 반대 근거, 무효화 조건, 허용 범위와 후보 비교를 저장합니다. 관찰·자료 부족·보류 상태에도 사유를 붙여 웹에서 추적할 수 있게 합니다.</li>
+            <li><strong>발송 권한.</strong> 발송 배포만 현재 권한을 확인해 알림을 요청합니다. 후보 배포는 동일한 동결 입력으로 비교하고 검증 후 전환합니다.</li>
+          </ol>
+          <p class="refs"><a href="compiled-rulebox-runtime.md">컴파일 실행과 배포</a><a href="compiled-rulebox-runtime.md#approved-rulebox-changes">승인·전환</a><a href="reasoning-integrity-contracts.md">사례와 실행 권한</a><a href="../python_service/digital_twin/modules/reasoning/application/independent_reasoning_engine.py">추론 실행 코드</a></p>
+        </div>
+      </details>
+      <details id="ai-flow" open>
+        <summary>독립 AI 해석에서 검토된 설명까지</summary>
+        <div class="body">
+          <ol class="flowsteps">
+            <li><strong>분석 접수.</strong> 중앙 AI는 관측 스케줄과 기록된 자료 변화에 따라 작업을 접수합니다. 시작 전 계좌·종목·시점에 맞는 사실, 이전 의견, 마지막 성공 발송, 자료 공백을 선택해 입력을 동결합니다.</li>
+            <li><strong>해석.</strong> 주요 변화가 왜 중요한지, 어떤 사실이 반대 방향을 가리키는지, 다음에 무엇을 관측할지 작성합니다. 실행 대기와 비용은 작업별 예산·토큰·동시성 정책으로 관리합니다.</li>
+            <li><strong>검토와 요청.</strong> 출처 키, 숫자, 시간, 계좌·종목 범위, 행동 권한과 변경의 실질성을 검증합니다. 독립 검토를 통과한 새 해석이 발송을 요청하면 <code>aiObservation</code>으로 연결됩니다.</li>
+            <li><strong>기억과 추적.</strong> 내부 분석 이력과 실제 발송 이력을 별도로 읽습니다. 등록 가능한 후속 조건은 저장한 뒤 새 관측값으로 다시 평가합니다.</li>
+          </ol>
+          <p class="note">규칙 결과 한 건이 있었다는 사실만으로 AI 해석이 생성되지는 않습니다. 두 경로의 실행 입력, 판단 기준과 발송 이력은 각각 확인할 수 있습니다.</p>
+          <p class="refs"><a href="ai-control.md#independent-observation-notifications">중앙 AI 관측과 발송</a><a href="observation-evidence-protocol.md">동결 근거 계약</a><a href="ai-follow-up-tracking.md">자동 후속 조건</a></p>
+        </div>
+      </details>
+      <details id="research-flow">
+        <summary>자료 공백에서 리서치와 포트폴리오 보고서까지</summary>
+        <div class="body">
+          <ol class="flowsteps">
+            <li>질문의 종목·기간·필요 근거를 고정하고 저장된 공시, 공식 재무, IR과 검증 기록을 먼저 확인합니다.</li>
+            <li>부족한 원문은 제한된 조사 작업으로 요청합니다. 확보한 문단, 단위, 기간과 출처를 연결하고 답변 상태를 부분·완료·대기 등으로 관리합니다.</li>
+            <li>기업 보고서는 공식 자료와 비교 근거에서 도출한 변화를 제공합니다. 포트폴리오 보고서는 선택한 계좌의 회사별 근거·검토된 설명·열린 질문을 동결해 저장합니다. 요청형 열람 보고서와 별도 전체 AI 분석 작업을 구분합니다.</li>
+          </ol>
+          <p class="refs"><a href="business-research-loop.md">질문과 지식 갱신</a><a href="company-reports.md">기업 근거 보고서</a><a href="ai-portfolio-reports.md">계좌 보고서</a></p>
+        </div>
+      </details>
+      <details id="delivery-flow" open>
+        <summary>알림 요청에서 실제 채널 영수증까지</summary>
+        <div class="body">
+          <ol class="flowsteps">
+            <li><strong>요청.</strong> 규칙 관측(<code>investmentInsight</code>), 독립 AI 해석(<code>aiObservation</code>), 시세, 뉴스·공시, 일정, 보고서 및 운영 알림은 서로 다른 트리거와 정책을 가집니다.</li>
+            <li><strong>저장과 검증.</strong> 알림 요청에 원천 이벤트·종목·계좌·중복 키를 붙여 <code>notification_jobs</code>에 저장합니다. 해당 경로가 요구하는 권한, 변경 내용, 수신 설정, 반복·쿨다운 조건을 확인합니다.</li>
+            <li><strong>렌더링과 수신 채널.</strong> 발송 이유와 판단 근거를 구분하고 메시지를 동결합니다. 계좌·구독·메시지 유형에 따라 웹 기록과 외부 채널을 적용합니다.</li>
+            <li><strong>실제 전송.</strong> 발송 시도와 채널 확인 응답을 기록합니다. Telegram 분할 전송은 확인된 조각 이후부터 재개할 수 있습니다. 채널이 받았지만 확인을 저장하기 전에 프로세스가 종료되면 결과가 불명확할 수 있습니다.</li>
+            <li><strong>완료.</strong> 성공 영수증은 발송 확인과 다음 알림의 비교에 사용합니다. 웹에서도 접수, 보류, 재시도, 발송된 상태를 구별합니다.</li>
+          </ol>
+          <p class="refs"><a href="notification-architecture.md">발송 흐름과 영수증</a><a href="relationship-change-notifications.md">규칙 변화 알림</a><a href="smart-price-notifications.md">시세 알림</a><a href="notification-presentation-contract.md">고객 메시지 검증</a></p>
+        </div>
+      </details>
+      <details id="feedback-flow">
+        <summary>후속 조건, 결과 검증과 규칙 개선</summary>
+        <div class="body">
+          <ol class="flowsteps">
+            <li>추적할 수 있는 조건은 지표·비교 연산·기준값·시점·대상과 함께 저장합니다. 자료가 들어올 때 재평가하고, 설명에만 남은 추가 확인 과제는 별도로 표시합니다.</li>
+            <li>예측 가설은 판단 당시 기준값, 관측 구간, 비교 대상, 결과 인정 조건을 먼저 저장합니다. 후속 관측은 해당 구간의 실제 값에 연결합니다. 지연·자료 누락·검증 제외는 별도 상태입니다.</li>
+            <li>계약별 실증 결과를 누적해 검증 상태를 갱신합니다. 새 가설과 기존 규칙 수정안은 실험·재생·검토·배포 승인을 거칩니다. 과거 재생에서는 원래 관측 시점에 알 수 있었던 정보로 범위를 고정합니다.</li>
+          </ol>
+          <p class="refs"><a href="hypothesis-closed-loop.md">가설 검증</a><a href="rule-notification-timing-validation.md">발송 후 가격 관찰</a><a href="ontology-evolution.md">규칙 후보와 진화</a></p>
+        </div>
+      </details>
+      <details id="example-flow">
+        <summary>흐름 예시 · 정정 공시가 들어오면</summary>
+        <div class="body">
+          <ol class="flowsteps">
+            <li>수집기가 정정 문서의 접수번호와 보고 기간을 확인하고 원문을 저장합니다. 기존 문서와의 정정 관계를 기록합니다.</li>
+            <li>근거 처리기가 이전과 달라진 값, 단위, 비교 기간을 확인합니다. 원문이 확보되지 않았거나 대상이 다르면 해당 품질 상태가 남습니다.</li>
+            <li>중요한 근거 변경은 원천 이벤트로 남습니다. 다음 규칙 입력에는 적격 근거와 해당 버전이, 독립 AI 입력에는 관측 목적에 맞춰 선택한 근거와 공백이 들어갈 수 있습니다.</li>
+            <li>공시 알림, 규칙 알림, AI 해석은 각자 새로 알릴 조건을 확인합니다. 웹에서 원문 버전과 실행 기록을 대조하고, 발송된 경우 채널 영수증까지 연결해 볼 수 있습니다.</li>
+          </ol>
+          <p class="refs"><a href="company-event-integrity.md">정정 공시 근거 계보</a><a href="financial-evidence-integrity.md">기간·단위·비교 기준</a></p>
+        </div>
+      </details>
+    </section>
+
+    <section id="modules" aria-labelledby="modules-title">
+      <h2 id="modules-title">14개 업무 모듈</h2>
+      <p class="sub">각 모듈이 받는 자료, 처리 로직, 다음 작업에 넘기는 결과입니다. 모듈 간 계약은 <code>public.py</code>와 <code>contracts.py</code>에서 정의합니다.</p>
+      <div class="groups">
+        <div>
+          <h3>계좌와 원천 자료</h3>
+          <details class="module" id="accounts"><summary>계좌·연결 설정 <code>accounts</code></summary><div class="body"><dl><dt>입력</dt><dd>계좌 식별자, 브로커 연결 설정, 수신 경로</dd><dt>로직</dt><dd>등록·수정·조회와 계좌 범위 검사. 연결 정보는 서버에서 사용하고 화면에는 마스킹된 설정과 상태를 제공</dd><dt>출력</dt><dd>계좌별 수집·조회·발송에 사용할 설정과 변경 이벤트</dd></dl></div></details>
+          <details class="module" id="instruments"><summary>종목·관심 목록 <code>instruments</code></summary><div class="body"><dl><dt>입력</dt><dd>시장 종목 카탈로그, 검색어, 계좌 관심 목록 편집</dd><dt>로직</dt><dd>종목코드·시장 정규화, 종목 검색, 계좌별 목록 갱신과 대상 범위 관리</dd><dt>출력</dt><dd>종목 식별 정보와 시세·뉴스·공시·일정의 수집 대상</dd></dl></div></details>
+          <details class="module" id="portfolio"><summary>보유·원장·운용 정책 <code>portfolio</code></summary><div class="body"><dl><dt>입력</dt><dd>브로커 잔고, 현금, 거래·원장 기록, 계좌 정책, 시세·환율</dd><dt>로직</dt><dd>수량·평균단가·손익·노출을 정합화하고 브로커 평가와 시가 환산의 기준을 보존. 운용 의도와 실행 이력을 구분</dd><dt>출력</dt><dd>계좌 스냅샷, 보유·노출 변화, 추론에 사용할 계좌 정책</dd></dl></div></details>
+          <details class="module" id="market-data"><summary>시세·수급·외부 데이터 <code>market_data</code></summary><div class="body"><dl><dt>입력</dt><dd>가격·일봉·체결·호가·수급, 거시와 환율, 공급자별 외부 데이터</dd><dt>로직</dt><dd>파티션 스케줄과 공급자 예산 관리, 필드별 기준시각 유지, 단위 정규화, 이동평균·거래량·수급 특징 산출</dd><dt>출력</dt><dd>현재 사실, 물리 시계열 저장 대상, <code>TemporalFeatureSnapshot</code>과 변경 이벤트</dd></dl></div></details>
+          <details class="module" id="news"><summary>뉴스·공시·증거 <code>news_intelligence</code></summary><div class="body"><dl><dt>입력</dt><dd>발행 기사, 공식 공시, 기업 IR, 조사 질문</dd><dt>로직</dt><dd>종목·사건 식별, 동일 기사와 전재 연결, 원문·요약·번역 검증, 작업 버전 관리, 정정·철회·만료와 판단 입장 심사</dd><dt>출력</dt><dd>원문 출처와 주장·문단을 가진 근거, 품질 상태, 중요한 근거 변화</dd></dl></div></details>
+          <details class="module" id="calendar"><summary>시장 캘린더 <code>investment_calendar</code></summary><div class="body"><dl><dt>입력</dt><dd>공식 발표 일정·결과, 기업 이벤트, 사용자 일정, 문서에서 찾은 후보</dd><dt>로직</dt><dd>등록·갱신·후보 심사, 출처별 시간과 확정도, 같은 사건의 발표 결과·개정 연결</dd><dt>출력</dt><dd>예정 일정, 발표값, 사건 근거, 정책에 맞는 알림 및 후속 관찰 자료</dd></dl></div></details>
+        </div>
+        <div>
+          <h3>해석·전달·검증</h3>
+          <details class="module" id="model-registry"><summary>모델·규칙 승인 <code>model_registry</code></summary><div class="body"><dl><dt>입력</dt><dd>TBox 정의, RuleBox 편집, 모델 정의와 가설 검토 기록</dd><dt>로직</dt><dd>규칙과 가설 계약 연결, 배포 검증·버전 관리, 통계 모델과 언어 정의 관리, 후보 검토</dd><dt>출력</dt><dd>승인된 규칙·모델 계약, 실험 후보, 버전과 검증 이력</dd></dl></div></details>
+          <details class="module" id="reasoning"><summary>규칙 평가·추론 <code>reasoning</code></summary><div class="body"><dl><dt>입력</dt><dd>저장된 원천 이벤트, 동결된 계좌·종목 특징과 배포 계약</dd><dt>로직</dt><dd>추론 큐 선점, ABox 입력 조립, 버전별 실행, 관계·조건값·완료 증명 기록, 발송 배포 확인</dd><dt>출력</dt><dd>InferenceBox, 조건 성립 및 반대 근거, 종목별 결과와 알림 후보</dd></dl></div></details>
+          <details class="module" id="decisions"><summary>판단·증거 범위 <code>decisions</code></summary><div class="body"><dl><dt>입력</dt><dd>추론 관계와 근거, 계좌·종목·세대, 이전 판단과 후속 기록</dd><dt>로직</dt><dd>후보 스냅샷과 판단 사례 고정, 가설·행동 범위 계약, 증거 확인, 판단과 보류 기록 및 과거 판단 계보</dd><dt>출력</dt><dd>종목 판단 사례, 근거가 연결된 비교 결과·게시 기록·판단 에피소드</dd></dl></div></details>
+          <details class="module" id="ai"><summary>중앙 AI <code>ai_orchestration</code></summary><div class="body"><dl><dt>입력</dt><dd>관측 스케줄, 현재 사실, 리서치 질문, 과거 분석과 발송 확인</dd><dt>로직</dt><dd>목적별 작업 계획, 입력 동결, 모델 호출 예산과 재시도, 독립 검토, 후속 관찰 연계, AI 보고서 작업 관리</dd><dt>출력</dt><dd>검토된 해석, 작업·호출 기록, 발송 요청, 후속 조건과 조사 요청</dd></dl></div></details>
+          <details class="module" id="knowledge"><summary>리서치 지식 <code>research_knowledge</code></summary><div class="body"><dl><dt>입력</dt><dd>조사 방법, 기업 설명, 문서 및 반대 근거, 확인된 관측</dd><dt>로직</dt><dd>근거·기준 시점을 연결하고 개정 계보를 유지. 질문 범위에서 당시 이용 가능한 지식을 조회</dd><dt>출력</dt><dd>재사용 가능한 회사별 설명, 출처가 연결된 조사 맥락과 개정 이력</dd></dl></div></details>
+          <details class="module" id="notifications"><summary>알림·수신 이력 <code>notifications</code></summary><div class="body"><dl><dt>입력</dt><dd>원천·계좌·종목·렌더링 근거가 지정된 알림 요청</dd><dt>로직</dt><dd>수신 정책·중복·반복 확인, 메시지 검증, 채널 선택, 발송 시도·재시도와 영수증 기록</dd><dt>출력</dt><dd>웹 알림함, 실제 발송 본문과 상태, 다음 발송의 비교 기준</dd></dl></div></details>
+          <details class="module" id="outcomes"><summary>사후 관측·가설 검증 <code>outcomes</code></summary><div class="body"><dl><dt>입력</dt><dd>저장된 판단, 관측 구간과 비교 조건, 수집된 후속 가격·시장 자료</dd><dt>로직</dt><dd>기준값과 실제 결과 대조, 지연 자료 복구, 동일 판단 중복 집계 방지, 시점 고정 리플레이와 검증 결과 누적</dd><dt>출력</dt><dd>관측 결과, 검증 상태, 규칙 개선 검토에 쓸 근거</dd></dl></div></details>
+          <details class="module" id="read-models"><summary>웹 조회·운영 화면 <code>read_models</code></summary><div class="body"><dl><dt>입력</dt><dd>계좌 스냅샷, 현재 사실·이벤트, 추론·AI·발송·검증 기록</dd><dt>로직</dt><dd>계좌 권한과 조회 범위를 적용하고 가격, 근거, 후보 비교, 발송, 검증 상태를 화면별로 구성. 캐시에는 기준시각과 갱신 상태를 표시</dd><dt>출력</dt><dd>오늘·시장·판단·알림·검증·운영 등 웹 조회 응답</dd></dl></div></details>
+        </div>
+      </div>
+      <p class="refs"><a href="module-architecture.md">모듈 소유권과 의존성</a><a href="web-router-separation.md">웹 라우터 경계</a><a href="../python_service/digital_twin/service_manager.py">워커 관리 코드</a></p>
+    </section>
+
+    <section id="stores" aria-labelledby="stores-title">
+      <h2 id="stores-title">저장소와 추적 키</h2>
+      <table class="matrix">
+        <thead><tr><th scope="col">저장소</th><th scope="col">보존 내용</th><th scope="col">추적할 식별자</th></tr></thead>
+        <tbody>
+          <tr id="mysql"><th scope="row">MySQL</th><td>계좌와 설정, 원천 스냅샷, 현재 사실·개정, 업무 이벤트, 작업 선점 상태, 근거, 판단·발송·검증 이력</td><td><code>accountId</code>, <code>symbol</code>, 원천 <code>eventId</code>, <code>generatedAt</code>, <code>evidenceId</code> 및 원문 버전</td></tr>
+          <tr id="typedb"><th scope="row">TypeDB</th><td>TBox, 승인 RuleBox, 시장·기업 지식·계좌 월드와 배포에 따라 물리화되는 ABox·InferenceBox</td><td>월드, 범위, ABox 세대, 추론 세대, 규칙 ID, 배포·실행 증명</td></tr>
+          <tr id="questdb"><th scope="row">QuestDB</th><td>배포에 연결된 시계열 저장 경로. 가격·수급 등 관측을 기준 시점과 구간으로 읽어 추론에 필요한 특징을 제공</td><td>저장소 연결 ID, 종목, 관측시각, 피처 스냅샷 식별자</td></tr>
+          <tr><th scope="row">알림과 검증의 연결</th><td>원천 이벤트에서 판단 사례·알림 경로·발송 시도로 이어지는 기록. 후속 관측은 기존 조건·결과 계약에 연결</td><td>사례 ID, 추론 세대, AI 입력 지문, <code>jobId</code>, 중복 키, 발송 영수증, 검증 대상 ID</td></tr>
+        </tbody>
+      </table>
+      <p class="refs"><a href="data-contract-inventory.md">데이터 계약 목록</a><a href="versioned-reasoning-and-time-series.md">시계열 배포 연결</a><a href="ontology-storage-lifecycle.md">그래프 저장 수명주기</a></p>
+    </section>
+
+    <section id="checks" aria-labelledby="checks-title">
+      <h2 id="checks-title">증상별 추적 순서</h2>
+      <ul class="checks">
+        <li><strong>뉴스를 못 받았을 때.</strong> 공급자 호출 결과 → 종목 검색 대상 → 신규 저장·중복·제외 이유 → 본문과 검증 상태 → 분석 작업과 원문 버전 → 알림 입장 결과를 봅니다.</li>
+        <li><strong>시세 알림만 왔을 때.</strong> 원천 스냅샷과 섞인 시각이 없는지 확인하고, 규칙과 AI는 각각 작업 접수·실행 결과·변화 비교·발송 정책·영수증을 따라갑니다.</li>
+        <li><strong>발표 결과가 빈 경우.</strong> 일정 확인 단계, 대상 지표와 기준 기간, 발표 경로의 수집 상태와 실제값 저장 여부를 확인합니다.</li>
+        <li><strong>반복 알림이 왔을 때.</strong> 동일 사건·근거·계좌인지 확인한 뒤 메시지 유형, 중복 키, 마지막 성공 영수증과 이번 변화의 기준을 대조합니다.</li>
+        <li><strong>다음 확인을 시스템이 수행하는지 궁금할 때.</strong> 추적 조건의 저장 ID, 최근 관측값, 다음 확인 시각과 재분석 작업을 확인합니다.</li>
+      </ul>
+    </section>
+  </main>
+  <footer class="wrap">Orbit Alpha 기술 문서 · 위 흐름은 코드와 저장 계약을 설명합니다. 현재 워커와 공급자의 상태는 운영 진단에서 확인할 수 있습니다.</footer>
+  <script>
+    function revealTarget() {
+      const target = document.getElementById(location.hash.slice(1));
+      if (target instanceof HTMLDetailsElement && !target.open) {
+        target.open = true;
+        target.scrollIntoView();
+      }
+    }
+    window.addEventListener('hashchange', revealTarget);
+    revealTarget();
+
+    let printClosed = [];
+    window.addEventListener('beforeprint', () => {
+      printClosed = [...document.querySelectorAll('details:not([open])')];
+      printClosed.forEach(detail => { detail.open = true; });
+    });
+    window.addEventListener('afterprint', () => {
+      printClosed.forEach(detail => { detail.open = false; });
+      printClosed = [];
+    });
+  </script>
+</body>
+</html>

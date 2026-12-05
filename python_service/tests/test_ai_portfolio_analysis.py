@@ -23,7 +23,9 @@ def response(envelope, input_id):
     if phase == "read": return {"sourceIds": [], "reason": "제공된 계좌 사실 외에는 자료가 없습니다."}
     if phase == "review": return {"approved": [s + "." + d for s in data["draft"] for d in data["draft"][s]], "issues": []}
     if phase == "synthesis":
-        return {"portfolio": {d: {"text": "보유 구조는 확인했지만 사업과 공통 외부 요인은 아직 확인할 수 없습니다.", "status": "unknown", "refs": [], "missing": ["실적 및 외부 요인 근거"]} for d in c.GLOBAL_DIMENSIONS}}
+        return {key: {d: {"text": "보유 구조는 확인했지만 사업과 공통 외부 요인은 아직 확인할 수 없습니다.", "status": "unknown", "refs": [],
+                         "missing": ["실적 및 외부 요인 근거"]} for d in c.GLOBAL_DIMENSIONS}
+                for key in c.synthesis_keys(envelope["protocolVersion"])}
     result = {}
     for subject in data["subjects"]:
         key = next(k for k, r in data["selectedSources"].items() if r["symbol"] == subject["symbol"])
@@ -67,6 +69,42 @@ def completed_fixture(count=4, version=c.VERSION):
 
 
 class PortfolioAnalysisTests(unittest.TestCase):
+    def test_synthesis_publishes_independently_approved_scoped_claim_without_extra_call(self):
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_evidence import citation_catalog
+
+        worker, runs, model, job = fake_worker(1, c.CITED_VERSION)
+        def model_reply(envelope, input_id):
+            c.validate_input(envelope)
+            proposal = response(envelope, input_id)
+            if envelope["promptVersion"] == c.SCOPED_SYNTHESIS_VERSION + "-synthesis":
+                evidence_id = next(key for key, ref in citation_catalog(envelope["data"])[1].items()
+                                   if ref["field"] == "position.quantity")
+                checked = {"text": "계좌 스냅샷에서 이 기업의 보유 수량을 확인했습니다.", "status": "partial",
+                           "refs": [evidence_id], "missing": ["사업 위험에 미치는 영향"]}
+                proposal["scoped"]["portfolio"] = checked
+                proposal["scoped"]["overview"] = checked
+                proposal["portfolio"]["portfolio"] = {**checked, "text": "수량으로 공통 위험까지 확인했습니다."}
+            if envelope["promptVersion"] == c.SCOPED_SYNTHESIS_VERSION + "-review":
+                return {"approved": ["scoped.portfolio"],
+                        "issues": [{"key": "portfolio.portfolio", "reason": "공통 위험을 확인할 수 없습니다."}]}
+            return proposal
+        model.side_effect = model_reply
+        while True:
+            _, children = worker(job)
+            if not children:
+                break
+            job = children[0]
+            runs.state["taskId"] = job["taskId"]
+        report = runs.state["report"]
+        self.assertEqual(4, model.call_count)
+        self.assertEqual({"synthesis": 0, "scoped": 1, "withheld": 3}, report["synthesisCoverage"])
+        self.assertEqual("cited-subset", report["overall"]["portfolio"]["scope"])
+        self.assertEqual("unknown", report["overall"]["overview"]["status"])
+        body = report_summary(report)["body"]
+        self.assertIn("범위 한정 1 · 보류 3", body)
+        self.assertIn("보유 구조와 위험 · 확인된 범위", body)
+        self.assertIn("<small>확인된 범위</small>", render_document(report))
+
     def test_synthesis_keeps_original_metric_context_and_recovers_issued_citations(self):
         from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import review_data
         from digital_twin.modules.ai_orchestration.domain.portfolio_report_evidence import citation_catalog
@@ -190,8 +228,8 @@ class PortfolioAnalysisTests(unittest.TestCase):
                     self.assertTrue(all(r["fields"]["quantity"]["value"] == 10 for r in env["data"]["citedSources"].values()))
         cited_report = completed_fixture(13, c.CITED_VERSION)
         self.assertEqual(6, len(cited_report["execution"]))
-        self.assertEqual(c.SYNTHESIS_VERSION, cited_report["synthesisVersion"])
-        self.assertEqual([c.SYNTHESIS_VERSION + "-synthesis", c.SYNTHESIS_VERSION + "-review"],
+        self.assertEqual(c.SCOPED_SYNTHESIS_VERSION, cited_report["synthesisVersion"])
+        self.assertEqual([c.SCOPED_SYNTHESIS_VERSION + "-synthesis", c.SCOPED_SYNTHESIS_VERSION + "-review"],
                          [row["promptVersion"] for row in cited_report["execution"][-2:]])
         self.assertEqual(13, cited_report["coverage"]["subjects"])
         html = render_document(cited_report)
@@ -203,7 +241,7 @@ class PortfolioAnalysisTests(unittest.TestCase):
         deferred_report["contentHash"] = c.digest({key: value for key, value in deferred_report.items() if key != "contentHash"})
         body = report_summary(deferred_report)["body"]
         self.assertIn("계좌 자료 기준", body)
-        self.assertIn("종합 판단 보류 · 시장·산업 / 다음 확인", body)
+        self.assertIn("종합 판단 보류 · 전체 판단 / 시장·산업 / 보유 구조와 위험 / 다음 확인", body)
         self.assertNotIn("추가 시장 근거가 필요합니다.", body)
         legacy = deepcopy(report)
         legacy.pop("synthesisVersion", None)

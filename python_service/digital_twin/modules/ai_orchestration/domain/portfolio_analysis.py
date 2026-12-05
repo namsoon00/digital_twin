@@ -13,7 +13,9 @@ VERSION = "ai-portfolio-analysis-v1"
 BATCHED_VERSION = "ai-portfolio-analysis-v2"
 CITED_VERSION = "ai-portfolio-analysis-v3"
 SYNTHESIS_VERSION = "ai-portfolio-analysis-v4"
-CITED_VERSIONS = {CITED_VERSION, SYNTHESIS_VERSION}
+SCOPED_SYNTHESIS_VERSION = "ai-portfolio-analysis-v5"
+SYNTHESIS_VERSIONS = {SYNTHESIS_VERSION, SCOPED_SYNTHESIS_VERSION}
+CITED_VERSIONS = {CITED_VERSION, *SYNTHESIS_VERSIONS}
 COMPACT_VERSIONS = {BATCHED_VERSION, *CITED_VERSIONS}
 VERSIONS = {VERSION, *COMPACT_VERSIONS}
 REPORT_VERSION = "ai-portfolio-report-v2"
@@ -52,6 +54,10 @@ def task(run, step):
             "analysisId": run["analysisId"], "step": step, "priority": 30, "question": "보유·관심 전체 보고서"}
 
 
+def synthesis_keys(version):
+    return ("portfolio", "scoped") if version == SCOPED_SYNTHESIS_VERSION else ("portfolio",)
+
+
 def schema(phase, data, version=VERSION):
     if phase == "read":
         return obj({"sourceIds": {**array({"type": "string"}), "maxItems": 24}, "reason": TEXT})
@@ -64,8 +70,14 @@ def schema(phase, data, version=VERSION):
                  "refs": {**array(reference), "maxItems": 3 if compact else 6},
                  "missing": {**array(TEXT), "maxItems": 2 if compact else 5}})
     dims = GLOBAL_DIMENSIONS if phase == "synthesis" else DIMENSIONS
-    keys = ["portfolio"] if phase == "synthesis" else [s["symbol"] for s in data["subjects"]]
-    return obj({key: obj({dim: deepcopy(claim) for dim in dims}) for key in keys})
+    keys = synthesis_keys(version) if phase == "synthesis" else [s["symbol"] for s in data["subjects"]]
+    result = {key: obj({dim: deepcopy(claim) for dim in dims}) for key in keys}
+    if version == SCOPED_SYNTHESIS_VERSION and phase == "synthesis":
+        for limited in result["scoped"]["properties"].values():
+            limited["properties"]["status"] = choice(["partial", "unknown"])
+            limited["properties"]["text"]["maxLength"] = 160
+            limited["properties"]["refs"]["maxItems"] = 2
+    return obj(result)
 
 
 def prompt(phase, data, version=VERSION):
@@ -90,15 +102,24 @@ def prompt(phase, data, version=VERSION):
             "전체 종합에서는 검토를 통과한 종목별 설명과 실제 보유 비중을 우선 반영한다. "
             "근거가 없으면 확인할 자료를 구체적으로 밝히고 판단을 보류한다.")
         data = {k: v for k, v in data.items() if k != "selectedSources"} | {"evidence": citation_catalog(data)[0]}
-    if version == SYNTHESIS_VERSION and phase == "synthesis":
+    if version in SYNTHESIS_VERSIONS and phase == "synthesis":
         instruction += ("\n본문 text에는 근거 ID를 쓰지 않는다. 끝에 괄호로 붙이는 인용도 refs에만 넣는다. "
             "refs에는 주장을 실제로 지지하는 최대 세 개의 핵심 근거를 고른다. 보유 구조는 계좌 스냅샷의 비중으로 설명하고, "
             "사업·현금흐름·시장 노출의 근거 부족은 해당 판단에 남긴다. 근거가 있는 부분과 함께 missing에 구체적인 한계를 적는다.")
-    if version == SYNTHESIS_VERSION and phase == "review":
+    if version in SYNTHESIS_VERSIONS and phase == "review":
         instruction += ("\n이번 검토 대상은 종목별 검토를 거친 결과에서 작성한 네 종합 항목이다. "
             "citedSources의 evidence에는 인용한 종목 설명의 원천 지표와 자료 시점·기간·단위가 들어 있다. "
             "subjects의 전체 대상 목록과 인용한 판단의 근거 범위를 구분한다. 계좌에 확인된 보유 구성을 "
             "기업별 공통 위험과 분리해 검토하고 부분 답변의 한계를 보존한다.")
+    if version == SCOPED_SYNTHESIS_VERSION and phase == "synthesis":
+        instruction += ("\nportfolio에는 전체 종합을 쓴다. scoped에는 항목별로 인용 근거가 직접 증명하는 좁은 범위의 설명을 별도로 쓴다. "
+            "scoped는 종목·자료 시점·확인 범위를 명시한 짧은 주장 하나다. 미확인 해석과 추가 질문은 missing에 둔다. "
+            "예를 들어 보유 구조는 확인된 비중만 설명하고, 기업의 실적·가격·시장 노출과 결합하지 않는다. "
+            "시장 공통 근거가 부족하면 해당 항목의 좁은 설명도 unknown으로 둔다.")
+    if version == SCOPED_SYNTHESIS_VERSION and phase == "review":
+        instruction += ("\nportfolio.항목과 scoped.항목은 각각 독립적으로 승인한다. 전체 종합의 한 해석이 탈락해도 "
+            "scoped의 한 문장이 인용 범위에서 온전히 뒷받침되면 해당 키를 approved에 넣는다. 좁은 설명이 "
+            "종목·자료 시점·확인 범위를 구분하지 않거나 확인된 사실에서 확대 해석하면 보류한다.")
     return rules + "\n" + instruction + "\n" + encoded(data)
 
 
@@ -142,22 +163,24 @@ def missing_claim(reason):
     return {"text": reason, "status": "unknown", "refs": [], "missing": [reason], "reviewStatus": "not-approved"}
 
 
-def validate_draft(value, data, *, synthesis=False, reference_limit=6):
-    expected = ["portfolio"] if synthesis else [s["symbol"] for s in data["subjects"]]
+def validate_draft(value, data, *, synthesis=False, reference_limit=6, version=VERSION):
+    expected = synthesis_keys(version) if synthesis else [s["symbol"] for s in data["subjects"]]
     dims = GLOBAL_DIMENSIONS if synthesis else DIMENSIONS
     if not isinstance(value, dict) or set(value) != set(expected):
         raise ValueError("report subject coverage mismatch")
     records = data["selectedSources"]
     for symbol, claims in value.items():
+        limited = synthesis and version == SCOPED_SYNTHESIS_VERSION and symbol == "scoped"
         if not isinstance(claims, dict) or set(claims) != set(dims):
             raise ValueError("report dimension coverage mismatch")
         for claim in claims.values():
             if (not isinstance(claim, dict) or set(claim) != {"text", "status", "refs", "missing"}
-                    or not isinstance(claim["text"], str) or not 1 <= len(claim["text"]) <= 500
+                    or not isinstance(claim["text"], str) or not 1 <= len(claim["text"]) <= (160 if limited else 500)
                     or claim["status"] not in {"supported", "partial", "unknown"}
+                    or (limited and claim["status"] == "supported")
                     or not isinstance(claim["missing"], list) or len(claim["missing"]) > 5
                     or any(not isinstance(v, str) or not 1 <= len(v) <= 500 for v in claim["missing"])
-                    or not isinstance(claim["refs"], list) or len(claim["refs"]) > reference_limit
+                    or not isinstance(claim["refs"], list) or len(claim["refs"]) > (2 if limited else reference_limit)
                     or (claim["status"] != "supported" and not claim["missing"])
                     or (claim["status"] != "unknown" and not claim["refs"])
                     or narrative_presentation_errors("NO_ACTION", [claim["text"], *claim["missing"]])):
@@ -186,13 +209,13 @@ _TRAILING_CITATIONS = re.compile(r"\s*\((F[1-9]\d*(?:\s*,\s*F[1-9]\d*)*)\)\s*([.
 
 
 def admit_draft(value, data, *, synthesis=False, version=VERSION):
-    expected = ["portfolio"] if synthesis else [s["symbol"] for s in data["subjects"]]
+    expected = synthesis_keys(version) if synthesis else [s["symbol"] for s in data["subjects"]]
     dims = GLOBAL_DIMENSIONS if synthesis else DIMENSIONS
     if not isinstance(value, dict) or set(value) != set(expected):
         raise ValueError("report subject coverage mismatch")
     result = {symbol: {d: {"text": "이 항목은 아직 검증되지 않았습니다.", "status": "unknown", "refs": [], "missing": ["인용·범위 검증"]} for d in dims} for symbol in expected}
     references = {}
-    reference_limit = 16 if synthesis and version == SYNTHESIS_VERSION else 6
+    reference_limit = 16 if synthesis and version in SYNTHESIS_VERSIONS else 6
     if version in CITED_VERSIONS:
         from .portfolio_report_evidence import citation_catalog
         references = citation_catalog(data)[1]
@@ -206,7 +229,7 @@ def admit_draft(value, data, *, synthesis=False, version=VERSION):
                 ids = claim["refs"]
                 if any(not isinstance(key, str) or key not in references for key in ids):
                     continue
-                if synthesis and version == SYNTHESIS_VERSION and isinstance(claim.get("text"), str):
+                if synthesis and version in SYNTHESIS_VERSIONS and isinstance(claim.get("text"), str):
                     # Keep every attached citation in the structured evidence.
                     mark = _TRAILING_CITATIONS.search(claim["text"])
                     if mark:
@@ -235,7 +258,7 @@ def admit_draft(value, data, *, synthesis=False, version=VERSION):
                         ref["field"] = ref["field"][5:]
             candidate[symbol][dim] = claim
             try:
-                validate_draft(candidate, data, synthesis=synthesis, reference_limit=reference_limit)
+                validate_draft(candidate, data, synthesis=synthesis, reference_limit=reference_limit, version=version)
                 if version in CITED_VERSIONS and not synthesis:
                     from .portfolio_report_evidence import validate_priority_citations
                     validate_priority_citations(symbol, dim, claim, data)
@@ -261,6 +284,17 @@ def reviewed(draft, review, dims):
             else:
                 result[symbol][dim]["reviewStatus"] = "approved"
     return result
+
+
+def reviewed_synthesis(draft, review):
+    result = reviewed(draft, review, GLOBAL_DIMENSIONS)
+    overall = result["portfolio"]
+    for dim, scoped in result.get("scoped", {}).items():
+        claim = overall[dim]
+        if ((claim["reviewStatus"] != "approved" or claim["status"] == "unknown")
+                and scoped["reviewStatus"] == "approved" and scoped["status"] == "partial"):
+            overall[dim] = {**scoped, "scope": "cited-subset"}
+    return overall
 
 
 def source_record(symbol, kind, original_id, data, at=""):
@@ -352,7 +386,7 @@ def select_sources(records, selected, response):
 
 def synthesis_data(run):
     sources = {}
-    preserve_sources = run.get("synthesisVersion") == SYNTHESIS_VERSION
+    preserve_sources = run.get("synthesisVersion") in SYNTHESIS_VERSIONS
     for result in run["results"]:
         # Every symbol remains in the aggregate, including wholly missing ones.
         # Claims carry exact original scalar evidence so synthesis is auditable.
@@ -398,8 +432,15 @@ def build_analysis_report(run, overall, now):
               "boundary": "모든 보유·관심 종목을 검토했습니다. 확보한 자료 범위의 분석이며 전 세계 정보의 완전한 수집을 뜻하지 않습니다. 자료별 기준 시각이 다르고 부족 항목은 보류했습니다. 매매 지시가 아닙니다.",
               "coverage": coverage, "subjects": results, "overall": overall,
               "overallSources": synthesis_data(run)["selectedSources"], "execution": [{k: deepcopy(v) for k, v in step.items() if k != "response"} for step in run["execution"]]}
-    if run.get("synthesisVersion") == SYNTHESIS_VERSION:
-        report["synthesisVersion"] = SYNTHESIS_VERSION
+    synthesis_version = run.get("synthesisVersion")
+    if synthesis_version in SYNTHESIS_VERSIONS:
+        report["synthesisVersion"] = synthesis_version
+    if synthesis_version == SCOPED_SYNTHESIS_VERSION:
+        supported = [claim for claim in overall.values()
+                     if claim["reviewStatus"] == "approved" and claim["status"] != "unknown"]
+        scoped_count = sum(claim.get("scope") == "cited-subset" for claim in supported)
+        report["synthesisCoverage"] = {"synthesis": len(supported) - scoped_count, "scoped": scoped_count,
+                                       "withheld": len(overall) - len(supported)}
     if run["version"] == CITED_VERSION:
         from .portfolio_report_evidence import briefing
         report["holdingBriefs"] = [briefing(row) for row in results if row["scope"] == "holding"]

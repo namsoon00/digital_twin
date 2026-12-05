@@ -168,7 +168,7 @@ class PortfolioAnalysisWorker:
             # Runs that have not frozen their synthesis can adopt this
             # contract without rewriting their completed subject reviews.
             if run["version"] == contract.CITED_VERSION and not run.get("work"):
-                run.setdefault("synthesisVersion", contract.SYNTHESIS_VERSION)
+                run.setdefault("synthesisVersion", contract.SCOPED_SYNTHESIS_VERSION)
             version = run.get("synthesisVersion", run["version"])
             data = contract.synthesis_data(run)
             response = self._call(job, run, "synthesis", data, version)
@@ -183,7 +183,7 @@ class PortfolioAnalysisWorker:
             run["overallDraft"] = self._review_draft(run, data, run["overallDraft"], synthesis=True)
             data = self._review_data(run, data, run["overallDraft"])
             response = self._call(job, run, "review", data, run.get("synthesisVersion"))
-            overall = contract.reviewed(data["draft"], response, contract.GLOBAL_DIMENSIONS)["portfolio"]
+            overall = contract.reviewed_synthesis(data["draft"], response)
             self._finalize(run, overall)
         elif phase == "deliver":
             report = self.runs.reports.get(run["accountId"], run["reportId"])

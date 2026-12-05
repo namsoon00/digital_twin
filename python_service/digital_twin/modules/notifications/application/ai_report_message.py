@@ -71,10 +71,16 @@ def analysis_summary(report):
     from digital_twin.modules.ai_orchestration.contracts import render_portfolio_report_document
     c = report["coverage"]
     new_synthesis = bool(report.get("synthesisVersion"))
+    review_coverage = report.get("synthesisCoverage")
+    if review_coverage is None:
+        coverage_lines = [f"검토된 설명 {c['withReviewedAnalysis']}종목 · 부족 항목이 남은 종목 {c['withGaps']}개"]
+    else:
+        coverage_lines = [f"일부라도 근거를 확인한 종목 {c['withReviewedAnalysis']}/{c['subjects']}",
+                          f"종합 검토 · 종합 설명 {review_coverage['synthesis']} · 범위 한정 {review_coverage['scoped']} · 보류 {review_coverage['withheld']}"]
     lines = [NOTIFICATION_KINDS["ai-report"].icon + " 보유·관심 전체 AI 분석", "", "분석 완료 " + date_label(report["createdAt"]),
         *(["계좌 자료 기준 " + date_label(report["snapshotAt"])] if new_synthesis else []),
         f"전체 {c['subjects']}종목 · 보유 {c['holdings']} · 관심 {c['watchlist']}",
-        f"검토된 설명 {c['withReviewedAnalysis']}종목 · 부족 항목이 남은 종목 {c['withGaps']}개", ""]
+        *coverage_lines, ""]
     briefs = report.get("holdingBriefs", [])
     for brief in briefs[:2]:
         weight = f" · 계좌 비중 {brief['weightPct']}%" if brief["weightPct"] is not None else " · 계좌 비중 미확인"
@@ -83,9 +89,12 @@ def analysis_summary(report):
     deferred = []
     for key, title in (("overview", "전체 판단"), ("market", "시장·산업"), ("portfolio", "보유 구조와 위험"), ("priorities", "다음 확인")):
         claim = report["overall"][key]
-        if claim.get("reviewStatus") == "not-approved" or (new_synthesis and claim.get("reviewStatus") != "approved"):
+        if (claim.get("reviewStatus") == "not-approved" or (new_synthesis and claim.get("reviewStatus") != "approved")
+                or (review_coverage is not None and claim["status"] == "unknown")):
             deferred.append(title)
             continue
+        if claim.get("scope") == "cited-subset":
+            title += " · 확인된 범위"
         lines += [title, claim["text"]]
         if claim["missing"]:
             missing = [text for text in claim["missing"] if text != claim["text"]]
@@ -94,7 +103,7 @@ def analysis_summary(report):
         lines.append("")
     if deferred:
         lines += ["종합 판단 보류 · " + " / ".join(deferred), ""]
-        if len(deferred) == 4:
+        if len(deferred) == 4 and review_coverage is None:
             lines[-1:] = ["종목별로 검토한 내용은 있지만, 계좌 전체의 결론을 낼 만큼 검증된 근거는 없습니다.", ""]
     lines += ["모든 종목의 분석·반대 근거·원문은 함께 보내는 전문 HTML 파일에서 확인할 수 있습니다.",
               "확보한 자료 범위의 설명이며 매매 지시가 아닙니다.", "보고서 번호 " + report["reportId"][:12]]

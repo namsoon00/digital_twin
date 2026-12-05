@@ -58,6 +58,13 @@ moved to that field only if all IDs were issued for that input and fit the
 review limit. Already frozen synthesis inputs keep their recorded protocol.
 Report summaries group unapproved synthesis sections and link to subject details.
 
+Input v5 drafts a narrow alternative for each synthesis section alongside its
+broader analysis. The same independent review approves each alternative or
+broader claim under its own key. Publication uses the narrow version only
+when it has independent approval and the broader analysis is unavailable.
+The Telegram summary counts subject coverage, synthesis and limited findings
+separately. No additional model step is scheduled for these alternatives.
+
 The separate **고객 채널로 요약 받기** button requests customer delivery once per report.
 The report row lock and notification outbox insertion commit together. The
 `aiReport` type uses the selected account's notification bot and recipient, as

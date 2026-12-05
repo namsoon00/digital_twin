@@ -12,7 +12,8 @@ def render_document(report):
         rows = []
         for key, label in labels.items():
             claim = values[key]
-            status = {"supported": "근거 확인", "partial": "일부 근거", "unknown": "판단 보류"}[claim["status"]]
+            status = ("확인된 범위" if claim.get("scope") == "cited-subset"
+                      else {"supported": "근거 확인", "partial": "일부 근거", "unknown": "판단 보류"}[claim["status"]])
             rows.append(f'<h3>{escape(label)} <small>{status}</small></h3><p>{escape(claim["text"])}</p>')
             if claim["missing"]:
                 rows.append('<p class="gap">추가 확인: ' + escape(" / ".join(claim["missing"])) + '</p>')
@@ -27,12 +28,17 @@ def render_document(report):
                     rows.append('<details><summary>인용 근거 · ' + title + '</summary><p>' + escape(ref["field"]) + ': ' + escape(str(value)) + '</p><p>자료 시각 ' + escape(record["asOf"] or "미확인") + '</p></details>')
         return ''.join(rows)
     c = report["coverage"]
+    subject_coverage = f'검토된 설명 {c["withReviewedAnalysis"]}종목 · 부족 항목 {c["withGaps"]}종목'
+    synthesis = report.get("synthesisCoverage")
+    if synthesis is not None:
+        subject_coverage = (f'일부라도 근거를 확인한 종목 {c["withReviewedAnalysis"]}/{c["subjects"]}<br>'
+                            f'종합 검토 · 종합 설명 {synthesis["synthesis"]} · 범위 한정 {synthesis["scoped"]} · 보류 {synthesis["withheld"]}')
     parts = ['<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
         '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">',
         '<title>' + escape(report["title"]) + '</title><style>body{font:16px/1.75 system-ui,sans-serif;color:#173043;background:#f6f8fa;max-width:960px;margin:auto;padding:32px}section{padding:24px;background:white;border:1px solid #dce4e8;border-radius:12px;margin:24px 0}h1,h2,h3{line-height:1.4}small,.meta{font-size:13px;color:#546675}.gap{background:#fff4df;padding:10px}details{margin:8px 0}a{color:#146b8c}p{white-space:pre-wrap;overflow-wrap:anywhere}@media print{body{background:white;padding:0}section{break-inside:avoid}}</style><body>',
         '<h1>' + escape(report["title"]) + '</h1><p>' + escape(report["boundary"]) + '</p>',
         '<p class="meta">분석 시작 ' + escape(report["analysisStartedAt"]) + '<br>완료 ' + escape(report["createdAt"]) + '<br>계좌 기준 ' + escape(report["snapshotAt"]) + '</p>',
-        f'<p>전체 {c["subjects"]}종목 · 보유 {c["holdings"]} · 관심 {c["watchlist"]} · 검토된 설명 {c["withReviewedAnalysis"]}종목 · 부족 항목 {c["withGaps"]}종목<br>확보 자료 {c["sourcesAvailable"]}건 중 본문 확인 {c["sourcesRead"]}건</p>',
+        f'<p>전체 {c["subjects"]}종목 · 보유 {c["holdings"]} · 관심 {c["watchlist"]} · {subject_coverage}<br>확보 자료 {c["sourcesAvailable"]}건 중 본문 확인 {c["sourcesRead"]}건</p>',
         '<section><h2>전체 종합</h2>' + claims(report["overall"], GLOBAL_DIMENSIONS, report["overallSources"]) + '</section>']
     briefs = report.get("holdingBriefs") or []
     if briefs:

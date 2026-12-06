@@ -1,9 +1,11 @@
 """Quote-driven source commits preserve accounts, clocks, rules and delivery."""
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -165,6 +167,39 @@ class MarketSourceRefreshTests(TestCase):
                 self.assertTrue(cleanup.acquired)
                 with guard.market_source_turn() as source:
                     self.assertFalse(source.acquired)
+
+    def test_waiting_monitor_reserves_the_next_snapshot_write(self):
+        with TemporaryDirectory() as root, ThreadPoolExecutor(max_workers=1) as executor:
+            path = Path(root) / "work.lock"
+            monitor = MySQLRealtimeWorkloadGuard(path)
+            refresh = MySQLRealtimeWorkloadGuard(path)
+            waiting, proceed = Event(), Event()
+            acquire = monitor._acquire
+
+            def pause_before_writer(**kwargs):
+                if kwargs["path"] == monitor.snapshot_writer:
+                    waiting.set()
+                    self.assertTrue(proceed.wait(5))
+                return acquire(**kwargs)
+
+            def monitor_commit():
+                with monitor.snapshot_write_turn() as lease:
+                    return lease.acquired
+
+            with patch.object(monitor, "_acquire", side_effect=pause_before_writer):
+                try:
+                    with refresh.snapshot_write_turn(quote_refresh=True) as ongoing:
+                        self.assertTrue(ongoing.acquired)
+                        result = executor.submit(monitor_commit)
+                        self.assertTrue(waiting.wait(5))
+                    # The current refresh has finished and the write lock is free.
+                    with refresh.snapshot_write_turn(quote_refresh=True) as later:
+                        self.assertFalse(later.acquired)
+                finally:
+                    proceed.set()
+                self.assertTrue(result.result(timeout=5))
+            with refresh.snapshot_write_turn(quote_refresh=True) as later:
+                self.assertTrue(later.acquired)
 
 
 class MarketSourceRefreshStorageTests(StabilizationDatabaseCase):

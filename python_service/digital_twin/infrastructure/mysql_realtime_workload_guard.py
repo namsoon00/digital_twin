@@ -33,6 +33,7 @@ class MySQLRealtimeWorkloadGuard:
         self.turnstile = self.path.with_name(self.path.name + ".admission")
         self.monitor_demand = self.path.with_name(self.path.name + ".monitor-demand")
         self.snapshot_writer = self.path.with_name(self.path.name + ".snapshot-writer")
+        self.snapshot_demand = self.path.with_name(self.path.name + ".snapshot-demand")
 
     @contextmanager
     def monitor_cycle(self) -> Iterator[MySQLWorkloadLease]:
@@ -60,16 +61,32 @@ class MySQLRealtimeWorkloadGuard:
             with RealtimeActivity(self.path.parent / "realtime-activity.lock").turn():
                 yield lease
 
-    def snapshot_write_turn(self, *, quote_refresh: bool = False):
+    @contextmanager
+    def snapshot_write_turn(self, *, quote_refresh: bool = False) -> Iterator[MySQLWorkloadLease]:
         """Serialize local snapshot commits without waiting inside MySQL.
 
-        Quotes remain in their durable cache when a refresh skips this turn.
-        The main monitor can wait briefly for a commit already in progress.
+        A refresh skips the write when the monitor is waiting for its turn.
+        Its quotes remain in the durable cache for the next attempt.
         """
-        return self._acquire(
-            role="snapshot-write", blocking=False, path=self.snapshot_writer,
-            wait_seconds=0 if quote_refresh else 15,
-        )
+        if quote_refresh:
+            with ExitStack() as held:
+                with self._acquire(role="snapshot-demand", blocking=False, path=self.snapshot_demand, shared=True) as demand:
+                    lease = MySQLWorkloadLease(False, "snapshot-write")
+                    if demand.acquired:
+                        lease = held.enter_context(self._acquire(
+                            role="snapshot-write", blocking=False, path=self.snapshot_writer,
+                        ))
+                yield lease
+            return
+
+        deadline = time.monotonic() + 30
+        with self._acquire(role="snapshot-demand", blocking=False, path=self.snapshot_demand, wait_seconds=30) as demand:
+            if not demand.acquired:
+                yield MySQLWorkloadLease(False, "snapshot-write", demand.waited_seconds)
+                return
+            with self._acquire(role="snapshot-write", blocking=False, path=self.snapshot_writer,
+                               wait_seconds=max(0, deadline - time.monotonic())) as lease:
+                yield lease
 
     @contextmanager
     def maintenance_turn(self, wait_seconds: float = 0) -> Iterator[MySQLWorkloadLease]:

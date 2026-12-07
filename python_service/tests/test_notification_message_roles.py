@@ -205,15 +205,27 @@ class NotificationMessageRoleTests(unittest.TestCase):
             self.assertIsNone(price_current_content(wrong, job.account_id, job.context["symbol"]))
 
     def test_legacy_cumulative_path_also_captures_current_data_without_changing_trigger(self):
-        old = snapshot(0, 100).to_monitor_state()
-        snap = snapshot(1, 104, trade_strength=120)
+        from digital_twin.modules.market_data.domain.market_observations import apply_market_observation_outbox_baselines
+
         monitor = RealtimeMonitor(settings={**SETTINGS, "marketObservationSmartEnabled": "0"})
-        events = monitor.market_observation_events(snap, old)
+        predecessor = snapshot(1, 61.41, market="US", currency="USD")
+        quiet = snapshot(0, 64.4, market="US", currency="USD")
+        accepted = monitor.market_observation_events(predecessor, quiet.to_monitor_state())
+        self.assertEqual(1, len(accepted))
+        old = apply_market_observation_outbox_baselines(predecessor.to_monitor_state(), accepted)
+        latest = snapshot(2, 67.83, market="US", currency="USD", change_rate=5.3260869565, price_change_usable=True)
+        events = monitor.market_observation_events(latest, old)
         self.assertEqual(1, len(events))
         event = events[0]
         self.assertFalse(event.metadata["deliveryDeferred"])
-        self.assertAlmostEqual(4, event.metadata["marketObservation"]["changePct"])
-        self.assertIn("체결강도 120", NotificationRenderingService().render(price_job(event)))
+        self.assertAlmostEqual(10.4543, event.metadata["marketObservation"]["changePct"])
+        self.assertEqual(predecessor.generated_at, event.metadata["marketObservation"]["baselineObservedAt"])
+        job = price_job(event)
+        text = NotificationRenderingService().render(job)
+        content = job.context["notificationContent"]
+        self.assertEqual("가격 $67.83 · 전일 대비 +5.33%", content["summary"])
+        self.assertIn("직전 시세 알림에 기록한 가격 (10/15 10:01 KST) 61.41 USD → 67.83 USD (+10.45%)", text)
+        self.assertEqual(1, text.count("+5.33%"))
 
     def test_relation_uses_only_selected_rule_values_and_preserves_full_market_detail(self):
         context = fixture()

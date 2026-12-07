@@ -861,6 +861,14 @@ class RealtimeMonitor(MonitoringSampleDataMixin, MonitoringPositionContextMixin,
                     else "previous-snapshot"
                 )
                 change_pct = reasoning_change_pct
+            baseline_witness = baseline.get("quoteWitness") or {}
+            baseline_observed_at = (
+                baseline_witness.get("source_as_of")
+                if baseline_kind == "last-outbox-alert" and baseline_witness.get("symbol") == symbol
+                and baseline_witness.get("currency") == currency
+                and number(baseline_witness.get("current_price")) == baseline_price
+                else ""
+            )
             direction = "up" if change_pct > 0 else "down" if change_pct < 0 else "flat"
             source = str(item.quote_source or item.source or "시세 공급자").strip()
             baseline_label = {
@@ -915,6 +923,7 @@ class RealtimeMonitor(MonitoringSampleDataMixin, MonitoringPositionContextMixin,
                         "previousPrice": previous_price,
                         "baselinePrice": baseline_price,
                         "baselineKind": baseline_kind,
+                        **({"baselineObservedAt": baseline_observed_at} if baseline_observed_at else {}),
                         "currentPrice": current_price,
                         "changePct": round(change_pct, 4),
                         "reasoningBaselinePrice": reasoning_baseline_price,

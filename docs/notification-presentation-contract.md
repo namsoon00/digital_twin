@@ -27,6 +27,9 @@ bytes. Price-only and operational messages without rules need no rule packet.
   flows, executions/order book, volume pace and moving-average distances. Each
   source retains its own observation time and missing/unsupported status. The
   final transport renders this copy, even when a saved template is brief.
+- The headline of a cumulative quote alert shows the selected quote's price
+  and daily change. The alert reason shows the price change since the stored
+  notification anchor and includes that quote's timestamp when preserved.
 - Relationship changes carry `relation-notice-focus-v1`: selected changed rules,
   their original measurements, before/after values and thresholds, the saved
   combined judgment and continuing restrictions. Unchanged market data remains

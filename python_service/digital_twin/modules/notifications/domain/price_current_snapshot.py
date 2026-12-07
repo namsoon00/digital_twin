@@ -7,6 +7,7 @@ from .price_movement_presentation import amount_text, price_context_lines, price
 
 
 VERSION = "price-current-snapshot-v1"
+PRESENTATION_VERSION = "price-current-presentation-v2"
 FIELDS = {
     "current_price": "currentPrice", "trade_strength": "tradeStrength", "volume": "volume",
     "trading_value": "tradingValue", "volume_ratio": "volumeRatio",
@@ -79,12 +80,16 @@ def price_current_content(context, account_id, symbol, *, detail=False):
     movement = context.get("priceMovement") or {}
     change = numeric(observation.get("changePct"))
     baseline = numeric(observation.get("baselinePrice"))
-    summary = price_movement_headline(movement) if movement else "기준 시세 대비 " + decimal(change, signed=True) + "% 변동"
+    summary = price_movement_headline(movement) if movement else ""
     cause = []
     if baseline and baseline > 0:
-        label = {"price-movement-start": "이번 변동 시작", "last-outbox-alert": "직전 알림 접수 기준",
+        label = {"price-movement-start": "이번 변동 시작", "last-outbox-alert": "직전 시세 알림에 기록한 가격",
                  "initial-observation": "초기 관측 기준", "last-reasoning-candidate": "직전 분석 요청 기준"}.get(
                      observation.get("baselineKind"), "직전 저장 기준")
+        if observation.get("baselineObservedAt"):
+            baseline_clock = clock(observation["baselineObservedAt"])
+            if baseline_clock != "기준 시각 미확인":
+                label += " (" + baseline_clock + ")"
         cause.append(label + " " + amount_text(baseline, currency) + " → "
                      + amount_text(facts["currentPrice"], currency) + " (" + decimal(change, signed=True) + "%)")
     effect = movement.get("positionEffect") or context.get("positionPriceEffect") or {}
@@ -95,8 +100,13 @@ def price_current_content(context, account_id, symbol, *, detail=False):
     for key, title, rows in market_snapshot_sections(snapshot):
         if key == "current-price":
             title = "현재 시세"
+            if not movement:
+                summary, *rows = rows
             if "priceChangeRate" not in facts:
-                rows.append("전일 대비 미확인")
+                if movement:
+                    rows.append("전일 대비 미확인")
+                else:
+                    summary += " · 전일 대비 미확인"
             rows += price_context_lines(context.get("priceContext") or {}, currency, include_comparisons=detail)
             if snapshot.get("source"):
                 rows.append("시세 출처 " + snapshot["source"])
@@ -123,4 +133,4 @@ def price_current_content(context, account_id, symbol, *, detail=False):
     sections.sort(key=lambda row: order[row["key"]])
     sections.append({"key": "scope", "title": "읽는 기준", "lines": [
         "각 자료는 표시된 시각의 관측값입니다. 규칙에 따른 판단 변화는 관계 변화 알림에서 안내합니다."]})
-    return {"kind": "price-change", "version": VERSION, "summary": summary, "sections": sections}
+    return {"kind": "price-change", "version": PRESENTATION_VERSION, "summary": summary, "sections": sections}

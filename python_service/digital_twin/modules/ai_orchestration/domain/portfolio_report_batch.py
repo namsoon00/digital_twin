@@ -40,11 +40,18 @@ def quote_excerpt(fact):
     return {key: fact[key] for key in QUOTE_FIELDS if key in fact}
 
 
-def financial_excerpt(entry):
+def financial_excerpt(entry, *, include_operating_adjustments=False):
     """Keep whole reported values with their scope, periods and source identity."""
     candidates = {row.get("key"): row for row in entry.get("metrics", []) if isinstance(row, dict)}
     metrics = []
-    for key in FINANCIAL_METRICS:
+    keys = FINANCIAL_METRICS
+    adjustment = candidates.get("cryptoAssetUnrealizedGainLossOperating") or {}
+    include_adjustment = (include_operating_adjustments and adjustment.get("value") is not None
+                          and adjustment.get("official") is True
+                          and bool(adjustment.get("sourceDocumentId") or adjustment.get("sourceUrl")))
+    if include_adjustment:
+        keys = (*keys[:2], "cryptoAssetUnrealizedGainLossOperating", *keys[2:])
+    for key in keys:
         row = candidates.get(key) or {}
         if row.get("value") is None:
             continue
@@ -56,7 +63,7 @@ def financial_excerpt(entry):
             metric["comparison"] = {key: comparison[key] for key in ("basis", "previousPeriod", "previousValue",
                 "currentPeriod", "currentValue", "changePct", "previousSource", "source") if key in comparison}
         metrics.append(metric)
-        if len(metrics) == 5:
+        if len(metrics) == (6 if include_adjustment else 5):
             break
     return {key: entry[key] for key in ("observationId", "period", "frequency", "publishedAt") if key in entry} | {"metrics": metrics}
 
@@ -67,6 +74,41 @@ def shared_market(record):
             and str(data.get("sourceWorldId") or "").startswith("market:")):
         return record["originalId"], encoded(data)
     return None
+
+
+def recent_financial_record(candidates, remaining):
+    """Choose by reporting period and attributable official figures within the subject budget."""
+    def order(record):
+        data = record["data"]
+        metrics = data["metrics"]
+        attributable = sum(m.get("official") is True and bool(m.get("sourceDocumentId") or m.get("sourceUrl"))
+                           for m in metrics)
+        return data["period"], attributable, data.get("publishedAt") or "", record["asOf"] or "", record["sourceId"]
+
+    def fits(record):
+        return len(encoded(record).encode()) + 100 <= remaining
+
+    def bounded(record):
+        if fits(record):
+            return record
+        # Keep whole measurements with their own dates, basis and source. A
+        # single large comparison should not evict every figure in a filing.
+        metrics = record["data"]["metrics"]
+        core = ("operatingIncome", "operatingCashFlow", "cryptoAssetUnrealizedGainLossOperating", "freeCashFlow")
+        ordered = sorted(metrics, key=lambda m: core.index(m["key"]) if m["key"] in core else len(core))
+        kept = []
+        for metric in ordered:
+            proposal = {**record, "data": {**record["data"], "metrics": [*kept, metric],
+                                            "omittedExcerptMetrics": len(metrics) - len(kept) - 1}}
+            if fits(proposal):
+                kept.append(metric)
+        if kept:
+            return {**record, "data": {**record["data"], "metrics": kept, "omittedExcerptMetrics": len(metrics) - len(kept)}}
+        return None
+
+    financials = (bounded(r) for r in candidates if r["kind"] == "company-report:recentFinancials"
+                  and r["data"].get("period") and r["data"].get("metrics"))
+    return max((r for r in financials if r), key=order, default=None)
 
 
 def select(records, subjects, *, prioritize=False, focus=None):
@@ -87,7 +129,11 @@ def select(records, subjects, *, prioritize=False, focus=None):
             candidates.sort(key=lambda r: not (r["kind"] == "reviewed-research" and r["originalId"] == focus["caseId"]))
         remaining = SUBJECT_BYTES
         for group in groups:
-            for record in candidates:
+            group_candidates = candidates
+            if prioritize and group == ("company-report:recentFinancials",):
+                recent = recent_financial_record(candidates, remaining)
+                group_candidates = [recent] if recent else []
+            for record in group_candidates:
                 if record["kind"] not in group or (prioritize and not citation_fields(record)):
                     continue
                 identity = shared_market(record)
@@ -136,7 +182,7 @@ def review_data(data, draft, *, prioritize=False):
                     else:
                         node = node[int(part)]
                 paths[path] = {"value": field(record["data"], path), "context": context}
-    return {k: data[k] for k in ("subjects", "snapshotAt", "quoteUse", "boundary") if k in data} | {
+    return {k: data[k] for k in ("subjects", "snapshotAt", "quoteUse", "boundary", "financialPeriodPolicy") if k in data} | {
         "draft": draft, "citedSources": cited}
 
 

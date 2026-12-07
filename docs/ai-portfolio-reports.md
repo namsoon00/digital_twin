@@ -135,3 +135,14 @@ business or valuation findings with financial or valuation evidence. The
 customer summary includes their original text and remaining qualifications,
 even when account-wide conclusions are withheld. These examples do not qualify
 an account-wide conclusion. This rendering applies to new reports only.
+
+For newly prepared compact cited batches, recent financial candidates are
+ordered by report period. Within a period, preference goes to a statement with
+official metrics traceable to a document ID or source URL. When the statement
+exceeds the remaining per-company byte budget, the reader keeps whole metrics
+with their period basis, source and comparison details. Operating income and
+cash flow take priority in a shortened excerpt. Attributable unrealized
+crypto gains or losses included in operating income can be cited separately.
+The writer and reviewer receive the period-comparability instruction on these
+batches. Report coverage preserves the checkpoint reader's known wait reason
+when graph evidence is unavailable.

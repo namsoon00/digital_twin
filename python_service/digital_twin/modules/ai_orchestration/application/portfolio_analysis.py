@@ -28,11 +28,14 @@ class PortfolioAnalysisWorker:
         for subject in subjects:
             scope = active.get((run["accountId"], subject["symbol"], subject["worldId"]))
             session, limitation = None, ""
+            checkpoint_conditions = []
             if scope:
                 try:
                     session = self.evidence({**scope, "capability": contract.CAPABILITY})
                 except (EvidenceNotReady, EvidenceContractError) as error:
                     limitation = getattr(error, "code", "verified-graph-unavailable")
+                    checkpoint_conditions = [reason for reason in getattr(error, "conditions", [])
+                                             if reason in ("checkpoint-preparing", "checkpoint-expired", "newer-verified-evidence-pending")]
             else:
                 limitation = "subject-no-longer-active"
             packet = session.packet() if session else {}
@@ -42,11 +45,15 @@ class PortfolioAnalysisWorker:
             metadata[subject["symbol"]] = {"capturedAt": captured, "sourceSnapshots": packet.get("sourceSnapshots", {}),
                 "quoteAssessment": packet.get("quoteAssessment", {}), "coverage": packet.get("coverage", {}),
                 "graphLimitation": limitation, "memoryCoverage": subject["coverage"]}
+            if checkpoint_conditions:
+                metadata[subject["symbol"]]["checkpointConditions"] = checkpoint_conditions
             if compact:
                 metadata[subject["symbol"]]["quoteUse"] = quote_use_assessment(packet)
         batch = {"subjects": [{k: s[k] for k in ("symbol", "name", "scope")} for s in subjects],
                  "metadata": metadata, "trace": [], "draft": {}}
         if compact:
+            if prioritize:
+                batch["financialPeriodPolicy"] = "statement-period-v1"
             focus = run.get("researchFocus") or {}
             selected, read = batched.select(records, metadata, prioritize=prioritize, focus=focus)
             if focus.get("symbol") in metadata:
@@ -68,6 +75,8 @@ class PortfolioAnalysisWorker:
             focus = run.get("researchFocus") or {}
             hint = ({"holdingQuestion": {k: focus[k] for k in ("symbol", "caseId", "question", "need", "state")}}
                     if focus.get("symbol") in batch["metadata"] else {})
+            if "financialPeriodPolicy" in batch:
+                hint["financialPeriodPolicy"] = batch["financialPeriodPolicy"]
             return {**hint, **({"retainResearchFor": list(batch["retainedResearch"])} if batch.get("retainedResearch") else {}),
                     "subjects": batch["subjects"], "snapshotAt": run["source"]["snapshotAt"],
                     "selectedSources": {k: v for k, v in batch["selected"].items() if k not in batch.get("retainedSourceIds", ())}, "quoteUse": {s: m["quoteUse"] for s, m in batch["metadata"].items()},

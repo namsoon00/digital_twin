@@ -69,6 +69,56 @@ def completed_fixture(count=4, version=c.VERSION):
 
 
 class PortfolioAnalysisTests(unittest.TestCase):
+    def test_recent_financials_use_statement_period_and_traceable_metrics_within_budget(self):
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import recent_financial_record
+
+        def statement(name, period, captured, metrics):
+            return c.source_record("S0", "company-report:recentFinancials", name,
+                                   {"period": period, "metrics": metrics}, captured)
+
+        metric = {"key": "operatingCashFlow", "value": 83, "official": True, "sourceDocumentId": "Q3",
+                  "durationBasis": "year-to-date", "comparison": {"basis": "year-over-year", "previousValue": 20}}
+        vendor = statement("aggregate", "2026-06-30", "2026-12-07", [{"key": "revenue", "value": 8}])
+        filing = statement("filing", "2026-09-30", "2026-11-02",
+                           [{"key": "revenue", "value": 12, "sourceReferences": ["x" * 1400]}, metric])
+        original = deepcopy(filing)
+        chosen = recent_financial_record([vendor, filing], 850)
+        self.assertEqual("filing", chosen["originalId"])
+        self.assertEqual([metric], chosen["data"]["metrics"])
+        self.assertEqual(1, chosen["data"]["omittedExcerptMetrics"])
+        self.assertEqual(original, filing)
+        vendor["data"]["period"] = "2026-09-30"
+        self.assertEqual(chosen, recent_financial_record([filing, vendor], 850))
+        vendor["data"]["period"] = "2026-10-31"
+        self.assertEqual(vendor, recent_financial_record([filing, vendor], 850))
+        self.assertIsNone(recent_financial_record([filing, vendor], 60))
+
+    def test_attributable_operating_adjustment_and_cutoff_reach_only_new_cited_batches(self):
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import financial_excerpt, review_data
+        from digital_twin.modules.reasoning.domain.observation_checkpoint import CheckpointNotReady
+
+        adjustment = {"key": "cryptoAssetUnrealizedGainLossOperating", "value": -3, "official": True,
+                      "sourceDocumentId": "filing", "durationBasis": "quarterly"}
+        entry = {"period": "2026-09-30", "metrics": [adjustment]}
+        self.assertFalse(financial_excerpt(entry)["metrics"])
+        self.assertEqual([adjustment], financial_excerpt(entry, include_operating_adjustments=True)["metrics"])
+        untraced = {"metrics": [{**adjustment, "sourceDocumentId": ""}]}
+        self.assertFalse(financial_excerpt(untraced, include_operating_adjustments=True)["metrics"])
+        worker, runs, _, _ = fake_worker(1, c.CITED_VERSION)
+        worker.evidence = Mock(side_effect=CheckpointNotReady("checkpoint-expired"))
+        state = runs.state
+        state["source"]["subjects"][0]["companyReport"] = {"reportId": "filing", "sourceCutoffAt": "2026-11-01",
+            "evidence": {"recentFinancials": [entry, {**entry, "period": "2026-12-31"}]}}
+        state["batch"] = worker._prepare(state)
+        self.assertEqual(["checkpoint-expired"], state["batch"]["metadata"]["S0"]["checkpointConditions"])
+        data = worker._data(state)
+        selected = [r["data"] for r in data["selectedSources"].values() if r["kind"] == "company-report:recentFinancials"]
+        self.assertEqual([entry], selected)
+        for phase, packet in (("write", data), ("review", review_data(data, {}, prioritize=True))):
+            self.assertIn("단일 분기 손익", c.prompt(phase, packet, c.CITED_VERSION))
+            legacy = {k: v for k, v in packet.items() if k != "financialPeriodPolicy"}
+            self.assertNotIn("단일 분기 손익", c.prompt(phase, legacy, c.CITED_VERSION))
+
     def test_synthesis_publishes_independently_approved_scoped_claim_without_extra_call(self):
         from digital_twin.modules.ai_orchestration.domain.portfolio_report_evidence import citation_catalog
 

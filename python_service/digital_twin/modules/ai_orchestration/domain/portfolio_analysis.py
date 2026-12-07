@@ -144,6 +144,11 @@ def prompt(phase, data, version=VERSION):
         instruction += ("\nportfolio.항목과 scoped.항목은 각각 독립적으로 승인한다. 전체 종합의 한 해석이 탈락해도 "
             "scoped의 한 문장이 인용 범위에서 온전히 뒷받침되면 해당 키를 approved에 넣는다. 좁은 설명이 "
             "종목·자료 시점·확인 범위를 구분하지 않거나 확인된 사실에서 확대 해석하면 보류한다.")
+    if phase in {"write", "review"} and data.get("financialPeriodPolicy") == "statement-period-v1":
+        instruction += ("\n재무 수치마다 보고기간 시작·종료, durationBasis, 연결 범위와 통화·단위를 대조한다. "
+                        "단일 분기 손익과 연초 누적 현금흐름은 각각의 기간을 밝혀 설명한다. "
+                        "서로 다른 기간의 금액으로 이익의 현금 전환율이나 증감을 판단할 수 없다. "
+                        "공식 집계 수치와 원문에서 직접 확인한 사실을 구분한다.")
     if phase == "write" and data.get("holdingQuestion"):
         instruction += ("\nholdingQuestion은 우선 추적하는 기존 보유 종목 질문이다. question과 need는 조사 목표이며 사실 근거가 아니다. "
                         "해당 질문의 검토 답변과 부족분을 먼저 대조한다. retainResearchFor에 든 종목은 기존 검토가 보존되므로 research를 다시 작성하지 않는다.")
@@ -367,7 +372,9 @@ def inventory(subject, session, cutoff, *, snapshot_at="", include_company=False
                 for entry in (company.get("evidence") or {}).get(group, [])[:4]:
                     if not isinstance(entry, dict) or (entry.get("publishedAt") and not known(entry["publishedAt"], cutoff)):
                         continue
-                    excerpt = financial_excerpt(entry)
+                    if prioritize and not known(entry.get("period"), cutoff):
+                        continue
+                    excerpt = financial_excerpt(entry, include_operating_adjustments=prioritize)
                     if not excerpt["metrics"]:
                         continue
                     records.append(source_record(subject["symbol"], "company-report:" + group,

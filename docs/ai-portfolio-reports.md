@@ -102,3 +102,27 @@ viewer denial, customer/research routing, concurrent sends, transactional rollba
 explicit historical-route correction with the original receipt retained,
 receipt verification and escaped HTML. Production verification uses an actual
 requested report and its transport receipt, not a forced investment observation.
+
+Daily analyses follow one original research question on a holding. Selection
+continues the previous daily question in the same world and contract while it
+is open. A waiting question can yield to another with newly available original
+material and an eligible retry. Initial selection prefers a question cited by the last report on the largest
+holding with an eligible question. Source capture and prior report lookup
+remain account-scoped and bounded. The selected case is checked against the
+cached original material before admission to the existing research queue.
+A report request cannot reset the research attempt ceiling, source wait or
+retry clock. A pending planner can take the question first without creating
+another task. Collection, source assessment and independent review keep their
+existing authority. The report does not wait for a live provider or assume a
+completed search has answered the question.
+
+The report records the original case and contract, last reviewed answer and
+source citations, missing item, resolution since the previous daily report,
+and any strengthening, weakening or withdrawal recorded by the question review.
+A review update alone does not establish that a new document was read. When
+hashes of cited documents are unavailable the document comparison is unmeasured.
+Only an identical reviewed answer set and identical cited research records may
+carry forward a previously approved research paragraph. Its original report
+ID is retained, and that paragraph is left out of the day's writer and review
+requests. Financial, market and portfolio dimensions still receive review.
+Previously frozen reports and manual requests keep their existing behavior.

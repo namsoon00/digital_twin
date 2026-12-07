@@ -47,7 +47,16 @@ class PortfolioAnalysisWorker:
         batch = {"subjects": [{k: s[k] for k in ("symbol", "name", "scope")} for s in subjects],
                  "metadata": metadata, "trace": [], "draft": {}}
         if compact:
-            selected, read = batched.select(records, metadata, prioritize=prioritize)
+            focus = run.get("researchFocus") or {}
+            selected, read = batched.select(records, metadata, prioritize=prioritize, focus=focus)
+            if focus.get("symbol") in metadata:
+                from ..domain.portfolio_research_focus import reusable_claim
+                claim = reusable_claim(focus, run.get("priorResearch"), selected)
+                if claim:
+                    batch["retainedResearch"] = {focus["symbol"]: claim}
+                    batch["retainedSourceIds"] = sorted({r["sourceId"] for r in claim["refs"]})
+                    metadata[focus["symbol"]]["retainedResearchSources"] = len(batch["retainedSourceIds"])
+                    read[focus["symbol"]] -= len(batch["retainedSourceIds"])
             return {**batch, "selected": selected, "selectedCount": read,
                     "availableCount": dict(Counter(r["symbol"] for r in records.values()))}
         return {**batch, "records": records, "selected": contract.baseline(records)}
@@ -56,8 +65,12 @@ class PortfolioAnalysisWorker:
     def _data(run):
         batch = run["batch"]
         if run["version"] in contract.COMPACT_VERSIONS:
-            return {"subjects": batch["subjects"], "snapshotAt": run["source"]["snapshotAt"],
-                    "selectedSources": batch["selected"], "quoteUse": {s: m["quoteUse"] for s, m in batch["metadata"].items()},
+            focus = run.get("researchFocus") or {}
+            hint = ({"holdingQuestion": {k: focus[k] for k in ("symbol", "caseId", "question", "need", "state")}}
+                    if focus.get("symbol") in batch["metadata"] else {})
+            return {**hint, **({"retainResearchFor": list(batch["retainedResearch"])} if batch.get("retainedResearch") else {}),
+                    "subjects": batch["subjects"], "snapshotAt": run["source"]["snapshotAt"],
+                    "selectedSources": {k: v for k, v in batch["selected"].items() if k not in batch.get("retainedSourceIds", ())}, "quoteUse": {s: m["quoteUse"] for s, m in batch["metadata"].items()},
                     "unreadBySubject": {s: batch["availableCount"].get(s, 0) - batch["selectedCount"].get(s, 0)
                         for s in batch["metadata"]}}
         return {"subjects": batch["subjects"], "snapshotAt": run["source"]["snapshotAt"],
@@ -104,6 +117,8 @@ class PortfolioAnalysisWorker:
         batch = run["batch"]
         for subject in batch["subjects"]:
             symbol = subject["symbol"]
+            if symbol in batch.get("retainedResearch", {}):
+                claims[symbol]["research"] = deepcopy(batch["retainedResearch"][symbol])
             refs = {r["sourceId"] for c in claims[symbol].values() for r in c["refs"]}
             original = next(s for s in run["source"]["subjects"] if s["symbol"] == symbol)
             if run["version"] in contract.COMPACT_VERSIONS:
@@ -214,6 +229,9 @@ class PortfolioAnalysisWorker:
     @staticmethod
     def _review_data(run, data, draft):
         if run["version"] in contract.COMPACT_VERSIONS:
+            if data.get("retainResearchFor"):
+                draft = {s: {k: v for k, v in claims.items() if k != "research" or s not in data["retainResearchFor"]}
+                         for s, claims in draft.items()}
             return batched.review_data(data, draft, prioritize=run["version"] == contract.CITED_VERSION)
         return {**data, "draft": draft}
 

@@ -370,3 +370,65 @@ class PortfolioAnalysisTests(unittest.TestCase):
         portfolio_report_response(req, path, {}, factory)
         service.resume_analysis.assert_called_once_with("analysis-test", "a" * 64)
         self.assertEqual(202, req.send_payload.call_args.args[0])
+
+
+class HoldingResearchFocusTests(unittest.TestCase):
+    def test_daily_question_continuity_and_exact_evidence_reuse(self):
+        from digital_twin.modules.ai_orchestration.domain import portfolio_research_focus as f
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_evidence import compact_answer
+        worker, runs, model, job = fake_worker(1, c.CITED_VERSION)
+        raw = runs.state['source']; sub = raw['subjects'][0]
+        scope = dict(accountId='analysis-test', symbol='S0', worldId='w')
+        case = {**scope, 'caseId': 'case', 'capability': 'research', 'status': 'blocked',
+                'questionContract': {'target': '영업현금', 'period': '비교 분기', 'answerCriterion': '공시 원문 비교'},
+                'question': '영업현금 유입이 계속됐습니까?'}
+        answer = {'caseId': 'case', 'answerStatus': 'partial', 'question': case['question'],
+                  'answer': '영업현금 유입은 확인했고 반복 여부는 미확인입니다.', 'at': '2026-11-01T00:00:00Z',
+                  'missingRequirements': ['다음 분기 공시'], 'researchReviewInputId': 'original-review'}
+        sub['answers'] = [answer]
+        def baseline():
+            sub['focusCandidates'] = f.candidates([case, {**case,'accountId':'other'},
+                {**case,'worldId':'other'}], sub['answers'], *scope.values())
+            self.assertEqual(1, len(sub['focusCandidates']))
+            return f.select(raw, None)
+        first = baseline()
+        record = c.source_record('S0', 'reviewed-research', 'case', compact_answer(answer), answer['at'])
+        src = {record['sourceId']:record}
+        claim = {'status':'partial','text':answer['answer'],'refs':[{'sourceId':record['sourceId'],'field':'answer'}],
+                 'reviewStatus':'approved','missing':['다음 분기 공시']}
+        previous = {'reportId':'previous', 'researchFocus':first,'subjects':[{'symbol':'S0','scope':'holding',
+            'sources':src,'claims':{'research':claim}}]}
+        focus = f.select(raw, previous)
+        self.assertEqual('waiting', focus['state'])
+        other = {**sub['focusCandidates'][0], 'caseId': 'other', 'freshOpportunity': True}
+        alternatives = {'subjects': [{**sub, 'focusCandidates': [sub['focusCandidates'][0], other]}]}
+        self.assertEqual('other', f.select(alternatives, {**previous, 'researchFocus': focus})['caseId'])
+        self.assertEqual('case', f.select(raw, {**previous, 'researchFocus': focus})['caseId'])
+        self.assertIsNone(f.reusable_claim(focus,previous,{record['sourceId']:{**record,'asOf':'changed'}}))
+        runs.state.update(researchFocus=focus,priorResearch=previous)
+        def reply(env, input_id):
+            c.validate_input(env)
+            result = response(env,input_id)
+            if env['phase']=='write':
+                self.assertNotIn('research',env['outputSchema']['properties']['S0']['properties'])
+                self.assertNotIn(record['sourceId'],env['data']['selectedSources'])
+                result['S0'].pop('research')
+            if env['phase']=='review' and 'S0' in env['data']['draft']:
+                self.assertNotIn('research',env['data']['draft']['S0'])
+            return result
+        model.side_effect = reply
+        while True:
+            _, children = worker(job)
+            if not children: break
+            job=children[0];runs.state['taskId']=job['taskId']
+        report=runs.state['report']
+        self.assertTrue(report['researchFocus']['researchClaimReused'])
+        self.assertEqual({**claim,'reviewedInReport':'previous'},report['subjects'][0]['claims']['research'])
+        self.assertIn('새 검토 답변 대기',report_summary(report)['body'])
+        self.assertIn(case['question'],render_document(report))
+        answer.update(answerStatus='answered',missingRequirements=[],researchReviewInputId='next-review')
+        baseline()
+        resolved=f.select(raw,previous)
+        self.assertEqual('resolved',resolved['state'])
+        self.assertIsNone(f.reusable_claim(resolved,previous,src))
+        self.assertEqual({},f.select(raw,{**previous,'researchFocus':resolved}))

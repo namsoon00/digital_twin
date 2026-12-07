@@ -33,6 +33,7 @@ def unpack(row):
 class MySQLPortfolioAnalysisStore(MySQLOperationalConnection):
     def __init__(self, settings, *, initialize=False):
         super().__init__({**settings, "_skipOperationalSchemaBootstrap": "1"})
+        self.focus_work = None
         self.reports = MySQLPortfolioReportStore(settings, initialize=initialize)
         if initialize:
             with self.connect() as connection:
@@ -88,6 +89,19 @@ class MySQLPortfolioAnalysisStore(MySQLOperationalConnection):
                "worldId": source["subjects"][0]["worldId"], "createdAt": stamp(), "status": "pending",
                "phase": "write", "batchIndex": 0, "readRound": 0, "step": 0, "completedStep": -1,
                "results": [], "execution": [], "sendWhenReady": bool(send_when_ready)}
+        if any("focusCandidates" in s for s in source["subjects"]):
+            from ..domain.portfolio_research_focus import select
+            previous = self.reports.previous_daily(account, run["createdAt"])
+            focus = select(source, previous)
+            if focus:
+                run["researchFocus"] = focus
+                if previous and focus["state"] == "waiting":
+                    p = next((s for s in previous["subjects"] if s["symbol"] == focus["symbol"]), {})
+                    claim = p.get("claims", {}).get("research", {})
+                    run["priorResearch"] = {"reportId": previous["reportId"], "researchFocus": previous.get("researchFocus", {}),
+                        "subjects": [{**{k: p[k] for k in ("symbol", "scope")}, "claims": {"research": claim},
+                            "sources": {r["sourceId"]: p["sources"][r["sourceId"]] for r in claim.get("refs", [])}}]} if p else {}
+            run["source"] = {**source, "subjects": [{k: v for k, v in s.items() if k != "focusCandidates"} for s in source["subjects"]]}
         job = contract.task(run, 0)
         run["taskId"] = job["taskId"]
         with self.transaction() as connection:
@@ -96,6 +110,13 @@ class MySQLPortfolioAnalysisStore(MySQLOperationalConnection):
                 "VALUES (%s,%s,%s,%s,'pending',%s,%s,%s,%s)",
                 (run["analysisId"], account, request_id, account, job["taskId"], run["createdAt"], run["createdAt"], pack(run))).rowcount
             if inserted:
+                focus = run.get("researchFocus")
+                if focus and self.focus_work and focus["state"] != "resolved":
+                    subject = next(s for s in source["subjects"] if s["symbol"] == focus["symbol"])
+                    work_status = self.focus_work(connection, {"accountId": account, **{k: subject[k] for k in ("symbol", "name", "worldId")}},
+                                    focus, run["createdAt"])
+                    focus["workStatus"] = work_status
+                    connection.execute("UPDATE ai_portfolio_analyses SET state_gzip=%s WHERE analysis_id=%s", (pack(run), run["analysisId"]))
                 MySQLAIControlStore.insert(connection, job)
                 return run
             row = connection.execute("SELECT state_gzip FROM ai_portfolio_analyses WHERE account_id=%s AND request_id=%s", (account, request_id)).fetchone()

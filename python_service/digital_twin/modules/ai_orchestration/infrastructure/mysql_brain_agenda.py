@@ -89,6 +89,10 @@ class MySQLBrainAgendaStore(MySQLOperationalConnection):
         if progress:
             progress_writer(connection, progress)
 
+    def prioritize_holding_question(self, connection, subject, focus, now):
+        from .mysql_research_work import prioritize_holding_question
+        return prioritize_holding_question(self, connection, subject, focus, now)
+
     def refresh_research_material(self, case):
         reader = getattr(self, "research_source_reader", None)
         if reader:
@@ -525,7 +529,7 @@ class MySQLBrainAgendaStore(MySQLOperationalConnection):
         from .mysql_market_memory import market_memory
         return market_memory(self, account, symbol, world)
 
-    def memory(self, account, symbol, world=None, research_only=False, max_cases=5):
+    def memory(self, account, symbol, world=None, research_only=False, max_cases=5, preferred_ids=()):
         now = stamp()
         with self.connect() as connection:
             rows = connection.execute("SELECT payload_json FROM ai_brain_cases WHERE account_id=%s AND symbol=%s AND kind='question' "
@@ -534,11 +538,12 @@ class MySQLBrainAgendaStore(MySQLOperationalConnection):
                 + ("AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.capability'))='research' "
                    "AND (COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.answerResolution.status')),'')<>'answered' "
                    "OR JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.questionAssessment.status'))='partial') " if research_only else "")
-                + "ORDER BY (COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.answerResolution.status')),'')='answered') DESC,"
+                + ("ORDER BY case_id IN (" + ",".join(["%s"] * len(preferred_ids)) + ") DESC," if preferred_ids else "ORDER BY ")
+                + "(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.answerResolution.status')),'')='answered') DESC,"
                   "(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.capability')),'')='research') DESC,"
                 + ("(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.evidenceProgress.status'))='waiting' "
                    "AND JSON_EXTRACT(payload_json,'$.researchRepeat.gapRecovery.planned') IS NULL) DESC," if research_only else "")
-                + "next_check_at,created_at,case_id LIMIT %s", (account, symbol, world, world, max(1, min(12, int(max_cases))))).fetchall()
+                + "next_check_at,created_at,case_id LIMIT %s", (account, symbol, world, world, *preferred_ids, max(1, min(12, int(max_cases))))).fetchall()
             feedback = connection.execute("SELECT payload_json FROM ai_brain_cases WHERE account_id=%s AND symbol=%s AND kind='service-feedback' "
                 "ORDER BY updated_at DESC LIMIT 3", (account, symbol)).fetchall()
             from .mysql_business_research import business_memories

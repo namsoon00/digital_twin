@@ -22,7 +22,7 @@ class PortfolioReportSourceReader(MySQLOperationalConnection):
         return [{"accountId": a.account_id, "label": a.label or "계정"}
                 for a in self.account_reader() if a.enabled]
 
-    def capture(self, account_id, cutoff, *, full=False):
+    def capture(self, account_id, cutoff, *, full=False, daily=False):
         account = next((a for a in self.account_reader() if a.enabled and a.account_id == account_id), None)
         if account is None:
             raise ValueError("사용 가능한 계정을 선택해 주세요.")
@@ -74,7 +74,11 @@ class PortfolioReportSourceReader(MySQLOperationalConnection):
                             or not known(company.get("sourceCutoffAt"), cutoff)):
                 raise ValueError("기업 자료의 종목·계정·기준 시각이 일치하지 않습니다.")
             limit = 100 if full else 5
-            result.append({**subject, "worldId": world, "opinion": opinion, "answers": answers[:limit],
+            focus = {}
+            if daily and subject["scope"] == "holding":
+                from ..domain.portfolio_research_focus import candidates
+                focus["focusCandidates"] = candidates(cases, answers[:limit], account_id, symbol, world, cutoff)
+            result.append({**subject, **focus, "worldId": world, "opinion": opinion, "answers": answers[:limit],
                 "openQuestions": pending[:limit], "companyReport": company,
                 "coverage": {"caseReadLimitReached": limited, "reviewedAnswersFound": len(answers),
                     "omittedAnswers": max(0, len(answers) - limit), "omittedOpenQuestions": max(0, len(pending) - limit),

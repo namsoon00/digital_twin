@@ -15,6 +15,8 @@ def render_document(report):
             status = ("확인된 범위" if claim.get("scope") == "cited-subset"
                       else {"supported": "근거 확인", "partial": "일부 근거", "unknown": "판단 보류"}[claim["status"]])
             rows.append(f'<h3>{escape(label)} <small>{status}</small></h3><p>{escape(claim["text"])}</p>')
+            if claim.get("reviewedInReport"):
+                rows.append('<p class="meta">같은 근거로 앞서 검토한 설명을 유지했습니다.</p>')
             if claim["missing"]:
                 rows.append('<p class="gap">추가 확인: ' + escape(" / ".join(claim["missing"])) + '</p>')
             if sources:
@@ -40,6 +42,8 @@ def render_document(report):
         '<p class="meta">분석 시작 ' + escape(report["analysisStartedAt"]) + '<br>완료 ' + escape(report["createdAt"]) + '<br>계좌 기준 ' + escape(report["snapshotAt"]) + '</p>',
         f'<p>전체 {c["subjects"]}종목 · 보유 {c["holdings"]} · 관심 {c["watchlist"]} · {subject_coverage}<br>확보 자료 {c["sourcesAvailable"]}건 중 본문 확인 {c["sourcesRead"]}건</p>',
         '<section><h2>전체 종합</h2>' + claims(report["overall"], GLOBAL_DIMENSIONS, report["overallSources"]) + '</section>']
+    if focus := report.get("researchFocus"):
+        parts[-1:-1] = ['<section><h2>보유 종목 조사</h2><p>' + '<br>'.join(escape(s) for s in focus["lines"]) + '</p></section>']
     briefs = report.get("holdingBriefs") or []
     if briefs:
         overview = ['<section><h2>보유 종목부터 확인</h2>']

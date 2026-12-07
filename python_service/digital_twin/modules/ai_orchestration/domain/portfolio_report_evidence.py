@@ -109,6 +109,10 @@ def validate_priority_citations(symbol, dimension, claim, data):
     sources = data["selectedSources"]
     own = [src for src in sources.values() if src["symbol"] == symbol]
     cited = [(sources[ref["sourceId"]], ref["field"]) for ref in claim["refs"]]
+    focus = data.get("holdingQuestion") or {}
+    if dimension == "research" and focus.get("symbol") == symbol and not any(
+            src["kind"] == "reviewed-research" and src["originalId"] == focus["caseId"] for src, _ in cited):
+        raise ValueError("priority research requires this question's reviewed answer")
     if dimension == "research" and not any(src["kind"] == "reviewed-research" for src, _ in cited):
         raise ValueError("report research claim requires reviewed answer")
     if dimension in {"business", "value"} and any(src["kind"].startswith("company-report:") for src in own):

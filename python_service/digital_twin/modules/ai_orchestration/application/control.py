@@ -537,7 +537,9 @@ class AIControlService:
                     # readiness, narrative novelty or notification acceptance.
                     stage = "research-planning"
                     from ..domain.research_work import freeze, validate_plan as validate_research_plan, needs_research_plan
-                    memories = list(self.research_plan_memory(job["accountId"], job["symbol"], job["worldId"]))
+                    preferred = job.get("holdingResearchCaseId")
+                    memories = list(self.research_plan_memory(job["accountId"], job["symbol"], job["worldId"],
+                                    **({"preferred_ids": [preferred]} if preferred else {})))
                     cases = [row for row in memories if row.get("kind") == "brain-case" and needs_research_plan(row)]
                     for row in cases:
                         repeat.initialize(row)

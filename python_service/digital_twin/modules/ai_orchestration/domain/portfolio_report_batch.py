@@ -69,7 +69,7 @@ def shared_market(record):
     return None
 
 
-def select(records, subjects, *, prioritize=False):
+def select(records, subjects, *, prioritize=False, focus=None):
     chosen, common = {}, {}
     counts = Counter()
     by_subject = {symbol: [] for symbol in subjects}
@@ -83,6 +83,8 @@ def select(records, subjects, *, prioritize=False):
                     for group in SOURCE_GROUPS))
     for symbol, candidates in by_subject.items():
         candidates.sort(key=lambda r: r["asOf"] or "", reverse=True)
+        if focus and symbol == focus.get("symbol"):
+            candidates.sort(key=lambda r: not (r["kind"] == "reviewed-research" and r["originalId"] == focus["caseId"]))
         remaining = SUBJECT_BYTES
         for group in groups:
             for record in candidates:

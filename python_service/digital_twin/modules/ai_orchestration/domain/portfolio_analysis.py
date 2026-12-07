@@ -72,6 +72,10 @@ def schema(phase, data, version=VERSION):
     dims = GLOBAL_DIMENSIONS if phase == "synthesis" else DIMENSIONS
     keys = synthesis_keys(version) if phase == "synthesis" else [s["symbol"] for s in data["subjects"]]
     result = {key: obj({dim: deepcopy(claim) for dim in dims}) for key in keys}
+    if phase == "write":
+        for symbol in data.get("retainResearchFor", []):
+            result[symbol]["properties"].pop("research")
+            result[symbol]["required"].remove("research")
     if version == SCOPED_SYNTHESIS_VERSION and phase == "synthesis":
         for limited in result["scoped"]["properties"].values():
             limited["properties"]["status"] = choice(["partial", "unknown"])
@@ -120,6 +124,9 @@ def prompt(phase, data, version=VERSION):
         instruction += ("\nportfolio.항목과 scoped.항목은 각각 독립적으로 승인한다. 전체 종합의 한 해석이 탈락해도 "
             "scoped의 한 문장이 인용 범위에서 온전히 뒷받침되면 해당 키를 approved에 넣는다. 좁은 설명이 "
             "종목·자료 시점·확인 범위를 구분하지 않거나 확인된 사실에서 확대 해석하면 보류한다.")
+    if phase == "write" and data.get("holdingQuestion"):
+        instruction += ("\nholdingQuestion은 우선 추적하는 기존 보유 종목 질문이다. question과 need는 조사 목표이며 사실 근거가 아니다. "
+                        "해당 질문의 검토 답변과 부족분을 먼저 대조한다. retainResearchFor에 든 종목은 기존 검토가 보존되므로 research를 다시 작성하지 않는다.")
     return rules + "\n" + instruction + "\n" + encoded(data)
 
 
@@ -268,7 +275,7 @@ def admit_draft(value, data, *, synthesis=False, version=VERSION):
     return result
 
 def reviewed(draft, review, dims):
-    keys = {symbol + "." + dim for symbol in draft for dim in dims}
+    keys = {symbol + "." + dim for symbol in draft for dim in draft[symbol] if dim in dims}
     approved = review.get("approved", []) if isinstance(review, dict) else []
     issues = review.get("issues", []) if isinstance(review, dict) else []
     if (not isinstance(approved, list) or any(not isinstance(k, str) for k in approved) or len(approved) != len(set(approved)) or not set(approved) <= keys
@@ -278,6 +285,8 @@ def reviewed(draft, review, dims):
     result = deepcopy(draft)
     for symbol in result:
         for dim in dims:
+            if dim not in draft[symbol]:
+                continue
             key = symbol + "." + dim
             if key not in approved or key in rejected:
                 result[symbol][dim] = missing_claim("근거·시각 검토를 통과하지 못해 이 항목의 판단을 보류했습니다.")
@@ -441,6 +450,9 @@ def build_analysis_report(run, overall, now):
         scoped_count = sum(claim.get("scope") == "cited-subset" for claim in supported)
         report["synthesisCoverage"] = {"synthesis": len(supported) - scoped_count, "scoped": scoped_count,
                                        "withheld": len(overall) - len(supported)}
+    if run.get("researchFocus"):
+        from .portfolio_research_focus import report_progress
+        report["researchFocus"] = report_progress(run["researchFocus"], results)
     if run["version"] == CITED_VERSION:
         from .portfolio_report_evidence import briefing
         report["holdingBriefs"] = [briefing(row) for row in results if row["scope"] == "holding"]

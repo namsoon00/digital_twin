@@ -89,6 +89,28 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
         with self.control.connect() as db:
             self.assertEqual(1, db.execute("SELECT COUNT(*) n FROM ai_control_tasks WHERE capability='portfolio-report'").fetchone()["n"])
 
+    def test_daily_focus_work_and_report_admission_share_transaction(self):
+        from digital_twin.modules.ai_orchestration.domain.portfolio_research_focus import candidates
+        data = source()
+        subject = data["subjects"][0]
+        account, symbol, world = "analysis-test", subject["symbol"], subject["worldId"]
+        case = dict(accountId=account, symbol=symbol, worldId=world, caseId="original",
+                    question="영업현금이 다음 분기에도 유입됐습니까?", capability="research", status="open",
+                    questionContract=dict(target="영업현금", period="비교 분기", answerCriterion="분기 공시"))
+        subject["focusCandidates"] = candidates([case], [], account, symbol, world)
+        request = "portfolio-daily-2026-11-10"
+        self.runs.focus_work = Mock(side_effect=ValueError("rollback"))
+        with self.assertRaisesRegex(ValueError, "rollback"):
+            self.runs.create(account, request, data, True)
+        self.assertFalse(self.runs.has_request(account, request))
+        self.runs.focus_work = Mock(return_value="not-due")
+        first = self.runs.create(account, request, data, True)
+        second = self.runs.create(account, request, data, True)
+        self.runs.focus_work.assert_called_once()
+        self.assertEqual("original", first["researchFocus"]["caseId"])
+        self.assertEqual(first["researchFocus"], second["researchFocus"])
+        self.assertNotIn("focusCandidates", second["source"]["subjects"][0])
+
     def test_daily_report_uses_korea_clock_and_requests_delivery_once(self):
         clock = ["2026-11-10T00:04:59Z"]
         sources = Mock()
@@ -104,7 +126,7 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
         self.assertEqual({"status": "pending", "reportDayKst": "2026-11-10"},
                          service.schedule_daily("analysis-test"))
         self.assertIsNone(service.schedule_daily("analysis-test"))
-        sources.capture.assert_called_once_with("analysis-test", clock[0], full=True)
+        sources.capture.assert_called_once_with("analysis-test", clock[0], full=True, daily=True)
         clock[0] = "2026-11-11T00:05:00Z"
         self.assertEqual({"status": "waiting-for-active-analysis"}, service.schedule_daily("analysis-test"))
 

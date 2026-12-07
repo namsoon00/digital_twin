@@ -36,7 +36,7 @@ class PortfolioReportService:
         if account_id not in {account["accountId"] for account in self.accounts()}:
             return {"status": "account-unavailable"}
         try:
-            source = self.sources.capture(account_id, captured_at, full=True)
+            source = self.sources.capture(account_id, captured_at, full=True, daily=True)
         except ValueError:
             return {"status": "source-not-ready"}
         run = self.analyses.create(account_id, request_id, source, send_when_ready=True)

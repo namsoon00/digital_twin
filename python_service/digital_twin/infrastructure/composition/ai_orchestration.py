@@ -244,6 +244,7 @@ def build_ai_control_service(settings=None, *, store=None):
     report_runs = MySQLPortfolioAnalysisStore(configured, initialize=True)
     store.portfolio_report_writer, store.portfolio_report_failure = report_runs.complete, report_runs.failed
     report_worker = PortfolioAnalysisWorker(report_runs, store, evidence, subjects, planner, reports.publisher, reports.accounts)
+    reports.analyses.focus_work = agenda.prioritize_holding_question
     report_account = str(configured.get("aiPortfolioDailyReportAccountId") or "").strip()
     from digital_twin.infrastructure.mysql_operational_connection import mysql_failure_diagnostic
     return AIControlService(store, subjects, evidence, planner, researcher, research_memory, configured,
@@ -255,7 +256,7 @@ def build_ai_control_service(settings=None, *, store=None):
                             reviewer=planner, development_memory=development.memory,
                             brain_memory=lambda account, symbol, world: agenda.memory(account, symbol, world, max_cases=12 if knowledge else 5), brain_waker=wake_brain, read_planner=planner,
                             evidence_waker=evidence_wake.run_once, read_round_budget=store.retrieval_round_budget, company_memory=company_memory,
-                            research_plan_memory=lambda account, symbol, world: agenda.memory(account, symbol, world, research_only=True, max_cases=12 if knowledge else 5),
+                            research_plan_memory=lambda account, symbol, world, **kw: agenda.memory(account, symbol, world, research_only=True, max_cases=12 if knowledge else 5, **kw),
                             research_gate=agenda.research_admission,
                             knowledge_context=knowledge.context if knowledge else None,
                             knowledge_refresh=knowledge.refresh if knowledge else None, rulebox_feedback=rulebox_feedback,

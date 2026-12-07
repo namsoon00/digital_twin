@@ -201,3 +201,40 @@ def reconcile_and_schedule(store, connection, subjects):
         MySQLAIControlStore.insert(connection, task)
         counts["plansScheduled"] += 1
     return counts
+
+
+def prioritize_holding_question(store, connection, subject, focus, now):
+    """Daily report admission and the scoped source-work request commit together."""
+    from .mysql_control import MySQLAIControlStore
+    from ..domain.company_evidence_wait import existing_question_plan, PLAN_FIELD
+    scope = tuple(subject[k] for k in ("accountId", "symbol", "worldId"))
+    case = store.read(connection, focus["caseId"], *scope[:2], lock=True)
+    if (not case or case.get("worldId") != scope[2] or case.get("kind", "question") != "question"
+            or work.contract_key(case.get("questionContract") or {}) != focus["contractKey"]
+            or not work.needs_research_plan(case)):
+        return "case-changed"
+    before = deepcopy(case)
+    store.refresh_research_material(case)
+    if not repeat.planning_due(case, now):
+        return repeat.admission(case, "planned") or "not-due"
+    plan = existing_question_plan(subject, [{**case, "kind": "brain-case"}],
+                                  [{"question": case["question"], "source": focus["need"]}], now)
+    if not plan:
+        return "not-due"
+    if case != before:
+        store.save(connection, case, plan["taskId"], "research-material-ready", {"modelCalled": False})
+    row = connection.execute("SELECT task_id,status,attempts,payload_json FROM ai_control_tasks WHERE account_id=%s AND symbol=%s "
+        "AND capability='research-plan' AND status IN ('pending','processing') "
+        "AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.worldId'))=%s ORDER BY priority DESC,task_id LIMIT 1 FOR UPDATE", scope).fetchone()
+    priority = work.PRIORITY + 1
+    if row:
+        job = json.loads(row["payload_json"])
+        if (row["status"] == "pending" and not row["attempts"] and
+                (PLAN_FIELD not in job or case["caseId"] in job[PLAN_FIELD]["caseIds"])):
+            job["holdingResearchCaseId"] = case["caseId"]
+            connection.execute("UPDATE ai_control_tasks SET priority=GREATEST(priority,%s),payload_json=%s WHERE task_id=%s",
+                               (priority, json.dumps(job, ensure_ascii=False), row["task_id"]))
+            return "existing-plan-prioritized"
+        return "other-plan-active"
+    MySQLAIControlStore.insert(connection, {**plan, "holdingResearchCaseId": case["caseId"], "priority": priority})
+    return "plan-requested"

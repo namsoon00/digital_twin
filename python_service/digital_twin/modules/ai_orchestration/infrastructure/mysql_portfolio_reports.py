@@ -85,6 +85,15 @@ class MySQLPortfolioReportStore(MySQLOperationalConnection):
         return cls.decode(connection.execute("SELECT payload_json,content_hash FROM ai_portfolio_reports "
                 "WHERE account_id=%s AND request_id=%s", (report["accountId"], report["requestId"])).fetchone())
 
+    def previous_daily(self, account, before):
+        with self.connect() as connection:
+            rows = connection.execute("SELECT report_id,request_id,summary_json FROM ai_portfolio_reports WHERE account_id=%s "
+                "AND created_at<%s ORDER BY created_at DESC,report_id DESC LIMIT 20", (account, before)).fetchall()
+            item = next((r for r in rows if r["request_id"].startswith("portfolio-daily-") and
+                         json.loads(r["summary_json"]).get("creationMode") == "reviewed-portfolio-analysis"), None)
+            return self.decode(connection.execute("SELECT payload_json,content_hash FROM ai_portfolio_reports WHERE account_id=%s "
+                "AND report_id=%s", (account, item["report_id"])).fetchone()) if item else None
+
     def recent(self, account):
         try:
             with self.connect() as connection:

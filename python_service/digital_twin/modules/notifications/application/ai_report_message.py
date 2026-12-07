@@ -82,8 +82,14 @@ def analysis_summary(report):
         f"전체 {c['subjects']}종목 · 보유 {c['holdings']} · 관심 {c['watchlist']}",
         *coverage_lines, ""]
     briefs = report.get("holdingBriefs", [])
+    focus = report.get("researchFocus") or {}
+    if focus:
+        lines += [*focus["lines"], ""]
     for brief in briefs[:2]:
         weight = f" · 계좌 비중 {brief['weightPct']}%" if brief["weightPct"] is not None else " · 계좌 비중 미확인"
+        if brief["symbol"] == focus.get("symbol") and focus.get("state") == "waiting":
+            lines += ["보유 · " + brief["name"] + weight, ""]
+            continue
         lines += ["보유 · " + brief["name"] + weight, "이전 판단에서 달라진 점 · " + brief["change"],
                   "다시 확인할 조건 · " + brief["nextCheck"], ""]
     deferred = []

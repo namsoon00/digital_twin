@@ -323,6 +323,33 @@ class ResearchWorkStorageTests(unittest.TestCase):
         finally:
             fixture.tearDown()
 
+    def test_daily_holding_question_reuses_pending_queue_and_rechecks_original_scope(self):
+        from test_ai_brain_agenda import BrainAgendaStorageTests
+        f = BrainAgendaStorageTests(); f.setUp()
+        try:
+            job, result, children = f.observation()
+            f.control.complete(job, result, children)
+            research = f.control.claim()
+            f.control.complete(research, {"status":"completed","documentaryAnswer":answer(research["taskId"],"partial")}, [])
+            case = next(c for c in f.brain.status()["cases"] if c.get("capability")=="research")
+            focus = {"caseId":case["caseId"],"contractKey":work.contract_key(CONTRACT),"need":"공식 원문"}
+            with f.brain.transaction() as db:
+                case.update(questionContract=deepcopy(CONTRACT),nextCheckAt="2000-01-01T00:00:00Z")
+                f.brain.save(db,case,"fixture","fixture")
+                self.assertEqual("case-changed",f.brain.prioritize_holding_question(db,{**f.subject,"worldId":"other"},focus,stamp()))
+                self.assertEqual("plan-requested",f.brain.prioritize_holding_question(db,f.subject,focus,stamp()))
+                self.assertEqual("existing-plan-prioritized",f.brain.prioritize_holding_question(db,f.subject,focus,stamp()))
+            task=f.control.claim()
+            self.assertEqual("research-plan",task["capability"])
+            self.assertEqual(case["caseId"],task["holdingResearchCaseId"])
+            memory=f.brain.memory(*[f.subject[k] for k in ("accountId","symbol","worldId")],research_only=True,
+                                  max_cases=1,preferred_ids=[case["caseId"]])
+            self.assertIn(case["caseId"],[v.get("caseId") for v in memory])
+            with f.brain.transaction() as db:
+                self.assertEqual(1,db.execute("SELECT COUNT(*) AS n FROM ai_control_tasks WHERE capability='research-plan'").fetchone()["n"])
+        finally:
+            f.tearDown()
+
     def test_unchanged_plan_commits_without_new_calls_cases_or_notifications(self):
         from test_ai_brain_agenda import BrainAgendaStorageTests
         fixture = BrainAgendaStorageTests()

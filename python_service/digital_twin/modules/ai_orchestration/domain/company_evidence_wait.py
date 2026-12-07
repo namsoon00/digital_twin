@@ -40,12 +40,16 @@ def routing_waiting(previous, key):
 
 def handoff(subject, result, research, now):
     """Revisit only captured, due source questions; no future-source guessing."""
-    from .research_work import needs_research_plan, PRIORITY
     if not result.get("processingOutcome", {}).get("companyEvidenceWait"):
         return None
     needs = result["processingOutcome"].get("requiredEvidence", [])
     if not needs:
         return None
+    return existing_question_plan(subject, research, needs, now)
+
+
+def existing_question_plan(subject, research, needs, now):
+    from .research_work import needs_research_plan, PRIORITY
     cases, material_keys = {}, {}
     for row in research:
         case = row.get("body", {}) if row.get("kind") == "research-context" else row

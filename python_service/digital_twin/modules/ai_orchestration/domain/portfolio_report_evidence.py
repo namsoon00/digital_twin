@@ -149,3 +149,23 @@ def briefing(row):
                         if claims[key]["reviewStatus"] == "approved"), "공시의 실적·현금흐름과 기존 질문의 미확인 항목을 대조합니다."))
     return {"symbol": row["symbol"], "name": row["name"], "weightPct": row.get("position", {}).get("account_weight_pct"),
             "change": change, "nextCheck": next_check, "evidence": evidence}
+
+
+
+def company_highlights(subjects):
+    """A bounded index into approved company findings, never a portfolio conclusion."""
+    result = []
+    for subject in sorted(subjects, key=lambda s: s["scope"] != "holding"):
+        for dimension in ("business", "value"):
+            claim = subject["claims"][dimension]
+            if claim.get("reviewStatus") != "approved" or claim["status"] not in {"supported", "partial"}:
+                continue
+            refs = [subject["sources"][r["sourceId"]] for r in claim["refs"]]
+            if not any(r["symbol"] == subject["symbol"] and (r["kind"].startswith("company-report:")
+                       or r["kind"] in {"graph:valuation-input-bundle", "graph:valuation-assessment"}) for r in refs):
+                continue
+            result.append({"symbol": subject["symbol"], "dimension": dimension})
+            break
+        if len(result) == 3:
+            break
+    return result

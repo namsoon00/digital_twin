@@ -76,15 +76,15 @@ class PortfolioAnalysisTests(unittest.TestCase):
         def model_reply(envelope, input_id):
             c.validate_input(envelope)
             proposal = response(envelope, input_id)
-            if envelope["promptVersion"] == c.SCOPED_SYNTHESIS_VERSION + "-synthesis":
+            if envelope["promptVersion"] == c.NUMBERED_SYNTHESIS_VERSION + "-synthesis":
                 evidence_id = next(key for key, ref in citation_catalog(envelope["data"])[1].items()
                                    if ref["field"] == "position.quantity")
                 checked = {"text": "계좌 스냅샷에서 이 기업의 보유 수량을 확인했습니다.", "status": "partial",
-                           "refs": [evidence_id], "missing": ["사업 위험에 미치는 영향"]}
+                           "refs": [int(evidence_id[1:])], "missing": ["사업 위험에 미치는 영향"]}
                 proposal["scoped"]["portfolio"] = checked
                 proposal["scoped"]["overview"] = checked
                 proposal["portfolio"]["portfolio"] = {**checked, "text": "수량으로 공통 위험까지 확인했습니다."}
-            if envelope["promptVersion"] == c.SCOPED_SYNTHESIS_VERSION + "-review":
+            if envelope["promptVersion"] == c.NUMBERED_SYNTHESIS_VERSION + "-review":
                 return {"approved": ["scoped.portfolio"],
                         "issues": [{"key": "portfolio.portfolio", "reason": "공통 위험을 확인할 수 없습니다."}]}
             return proposal
@@ -104,6 +104,42 @@ class PortfolioAnalysisTests(unittest.TestCase):
         self.assertIn("범위 한정 1 · 보류 3", body)
         self.assertIn("보유 구조와 위험 · 확인된 범위", body)
         self.assertIn("<small>확인된 범위</small>", render_document(report))
+
+    def test_numbered_synthesis_rejects_internal_ids_and_highlights_keep_original_limits(self):
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_evidence import company_highlights
+        report = completed_fixture(2, c.CITED_VERSION)
+        subj = report["subjects"][0]
+        fact = c.source_record(subj["symbol"], "company-report:recentFinancials", "source",
+                               {"metrics": [{"key":"operatingCashFlow", "value": 12}]}, report["createdAt"])
+        subj["sources"][fact["sourceId"]] = fact
+        claim = {"status": "partial", "reviewStatus": "approved", "text": "영업현금 유입을 확인했습니다.",
+                 "missing": ["투자 지출 비교"], "refs": [{"sourceId": fact["sourceId"], "field": "metrics.0.value"}]}
+        subj["claims"]["business"] = claim
+        report["companyHighlights"] = company_highlights(report["subjects"])
+        self.assertEqual([{"symbol": subj["symbol"], "dimension": "business"}], report["companyHighlights"])
+        report["contentHash"] = c.digest({k:v for k,v in report.items() if k != "contentHash"})
+        body = report_summary(report)["body"]
+        self.assertIn(claim["text"], body)
+        self.assertIn("남은 확인 · 투자 지출 비교", body)
+        claim["reviewStatus"] = "not-approved"
+        self.assertEqual([], company_highlights(report["subjects"]))
+
+        run = run_fixture(1)
+        run.update(results=[subj], version=c.CITED_VERSION, synthesisVersion=c.NUMBERED_SYNTHESIS_VERSION)
+        data = c.synthesis_data(run)
+        old = c.freeze(c.task(run, 0), "synthesis", data, c.SCOPED_SYNTHESIS_VERSION)
+        c.validate_input(old)
+        new = c.freeze(c.task(run, 0), "synthesis", data, c.NUMBERED_SYNTHESIS_VERSION)
+        c.validate_input(new)
+        spec = new["outputSchema"]["properties"]["portfolio"]["properties"]["overview"]["properties"]["refs"]["items"]
+        self.assertEqual("integer", spec["type"])
+        draft = response(new, "input")
+        draft["portfolio"]["overview"] = {**draft["portfolio"]["overview"], "text":"보유 수량이 기록됐습니다.",
+                                           "status":"partial"}
+        for invalid in (fact["sourceId"], True, 0, spec["maximum"] + 1):
+            draft["portfolio"]["overview"]["refs"] = [invalid]
+            normalized = c.admit_draft(draft, data, synthesis=True, version=c.NUMBERED_SYNTHESIS_VERSION)
+            self.assertEqual("unknown", normalized["portfolio"]["overview"]["status"])
 
     def test_synthesis_keeps_original_metric_context_and_recovers_issued_citations(self):
         from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import review_data
@@ -228,8 +264,8 @@ class PortfolioAnalysisTests(unittest.TestCase):
                     self.assertTrue(all(r["fields"]["quantity"]["value"] == 10 for r in env["data"]["citedSources"].values()))
         cited_report = completed_fixture(13, c.CITED_VERSION)
         self.assertEqual(6, len(cited_report["execution"]))
-        self.assertEqual(c.SCOPED_SYNTHESIS_VERSION, cited_report["synthesisVersion"])
-        self.assertEqual([c.SCOPED_SYNTHESIS_VERSION + "-synthesis", c.SCOPED_SYNTHESIS_VERSION + "-review"],
+        self.assertEqual(c.NUMBERED_SYNTHESIS_VERSION, cited_report["synthesisVersion"])
+        self.assertEqual([c.NUMBERED_SYNTHESIS_VERSION + "-synthesis", c.NUMBERED_SYNTHESIS_VERSION + "-review"],
                          [row["promptVersion"] for row in cited_report["execution"][-2:]])
         self.assertEqual(13, cited_report["coverage"]["subjects"])
         html = render_document(cited_report)

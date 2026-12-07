@@ -126,3 +126,12 @@ carry forward a previously approved research paragraph. Its original report
 ID is retained, and that paragraph is left out of the day's writer and review
 requests. Financial, market and portfolio dimensions still receive review.
 Previously frozen reports and manual requests keep their existing behavior.
+
+Synthesis v6 issues a contiguous set of integer citation numbers in the writer
+input. The structured output limits references to that range. Original source
+identities remain in the frozen evidence and the independent review. Newly
+created reports also index up to three independently reviewed company-level
+business or valuation findings with financial or valuation evidence. The
+customer summary includes their original text and remaining qualifications,
+even when account-wide conclusions are withheld. These examples do not qualify
+an account-wide conclusion. This rendering applies to new reports only.

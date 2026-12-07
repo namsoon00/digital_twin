@@ -92,6 +92,21 @@ def analysis_summary(report):
             continue
         lines += ["보유 · " + brief["name"] + weight, "이전 판단에서 달라진 점 · " + brief["change"],
                   "다시 확인할 조건 · " + brief["nextCheck"], ""]
+    if "companyHighlights" in report:
+        subjects = {s["symbol"]: s for s in report["subjects"]}
+        if report["companyHighlights"]:
+            lines += ["종목별로 확인한 사업·가치 근거"]
+            for item in report["companyHighlights"]:
+                subject = subjects[item["symbol"]]
+                claim = subject["claims"][item["dimension"]]
+                scope = "보유" if subject["scope"] == "holding" else "관심"
+                state = "부분 확인" if claim["status"] == "partial" else "근거 확인"
+                lines += [f"• {subject['name']} ({scope} · {state})", claim["text"]]
+                if claim["missing"]:
+                    lines.append("남은 확인 · " + " / ".join(claim["missing"]))
+            lines.append("")
+        else:
+            lines += ["이번 자료에서 기업의 사업·가치를 설명할 검토된 공시·재무·가치평가 근거를 확보하지 못했습니다.", ""]
     deferred = []
     for key, title in (("overview", "전체 판단"), ("market", "시장·산업"), ("portfolio", "보유 구조와 위험"), ("priorities", "다음 확인")):
         claim = report["overall"][key]

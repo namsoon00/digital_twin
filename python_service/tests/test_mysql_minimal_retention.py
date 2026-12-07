@@ -183,6 +183,9 @@ class LifecycleArchiveConnection:
 class LifecycleBaselineConnection(LifecycleArchiveConnection):
     def execute(self, sql, params=()):
         rendered = str(sql)
+        if rendered.startswith("SELECT") and "FROM `investment_hypothesis_lifecycle_states` state" in rendered:
+            self.calls.append((rendered, tuple(params or ())))
+            return Cursor(rows=[{"lifecycle_key": "baseline-1"}, {"lifecycle_key": "baseline-2"}])
         if (
             "INSERT IGNORE INTO `investment_hypothesis_transition_history`" in rendered
             and "FROM `investment_hypothesis_lifecycle_states` state" in rendered
@@ -581,17 +584,24 @@ class MySQLMinimalRetentionTests(unittest.TestCase):
             self.assertEqual({'kind': 'full'}, reader.reasoning_snapshot_state_at('acct', clock))
             connection.execute("INSERT INTO reasoning_engine_jobs VALUES ('queued','2','queued')")
             connection.execute("INSERT INTO ontology_reasoning_mailbox_events VALUES ('mailbox','3','pending')")
+            reads = []
             class ConcurrentReference:
                 def execute(self, sql, params=()):
                     if sql.startswith('DELETE FROM `monitor_snapshot_history`'):
                         connection.execute("INSERT IGNORE INTO reasoning_engine_jobs VALUES ('raced','4','processing')")
+                    if sql.startswith('SELECT') and 'FROM `monitor_snapshot_history`' in sql:
+                        reads.append((sql, params))
                     return connection.execute(sql, params)
-            repository = MySQLMinimalRetentionRepository(ConcurrentReference())
+            repository = MySQLMinimalRetentionRepository(ConcurrentReference(), candidate_query_timeout_ms=1500)
             policy = mysql_minimal_retention_policy({'mysqlMinimalRetentionEnabled': '1'})
             def budget():
                 return {'started': time.monotonic(), 'maxSeconds': 30, 'remainingBytes': 1024, 'deletedBytes': 0}
             first = repository._delete_snapshot_history(policy, budget(), 2)
             self.assertEqual(1, first['deleted'])
+            self.assertTrue(all('MAX_EXECUTION_TIME(' in sql for sql, _ in reads))
+            self.assertIn('FORCE INDEX (PRIMARY)', reads[-2][0])
+            self.assertNotIn('payload_json', reads[-2][0])
+            self.assertEqual(('acct', '2026-09-01T00:01:00Z', '2026-09-01T00:04:00Z'), reads[-1][1])
             self.assertEqual(5, connection.execute('SELECT COUNT(*) AS n FROM monitor_snapshot_history').fetchone()['n'])
             connection.execute("UPDATE reasoning_engine_jobs SET job_status='completed'")
             connection.execute("UPDATE ontology_reasoning_mailbox_events SET state='completed'")
@@ -857,6 +867,22 @@ class MySQLMinimalRetentionTests(unittest.TestCase):
             sql.lstrip().startswith("DELETE FROM `investment_hypothesis_lifecycle_events`")
             for sql, _params in connection.calls
         ))
+
+    def test_lifecycle_baselines_insert_only_candidates_from_the_bounded_read(self):
+        connection = LifecycleBaselineConnection()
+        repository = MySQLMinimalRetentionRepository(connection, candidate_query_timeout_ms=1500)
+        policy = mysql_minimal_retention_policy({"mysqlMinimalRetentionEnabled": "1"})
+        budget = {"started": time.monotonic(), "maxSeconds": 30, "remainingBytes": 1024}
+        archived_at = "2026-07-30T00:00:00Z"
+
+        result = repository._archive_lifecycle_state_baselines(policy, budget, archived_at)
+
+        self.assertEqual(2, result["archived"])
+        (read_sql, read_params), (insert_sql, insert_params) = connection.calls
+        self.assertIn("MAX_EXECUTION_TIME(1500)", read_sql)
+        self.assertEqual((8,), read_params)
+        self.assertIn("WHERE state.lifecycle_key IN (%s,%s)", insert_sql)
+        self.assertEqual((archived_at, "baseline-1", "baseline-2"), insert_params)
 
     def test_legacy_history_targets_no_longer_delete_retryable_jobs_by_age(self):
         tables = {target.table for target in MYSQL_OPERATIONAL_HISTORY_RETENTION_TARGETS}

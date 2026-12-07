@@ -77,6 +77,9 @@ def build_monitor_runner(
     # realtime monitor consumes its cache so a vendor timeout cannot hold a
     # price/technical alert behind yfinance, news, or disclosure collection.
     monitor_snapshot_settings["_externalSignalsCacheOnly"] = "1"
+    # Research cases rank issuer documents for AI work. The realtime snapshot
+    # can attach stored evidence without running that agenda lookup per symbol.
+    monitor_snapshot_settings["_skipQuestionSourceRanking"] = "1"
     # The normal monitor owns the full research archive.  Isolated TypeDB
     # replay injects a read-only, target-scoped source store so selecting one
     # mailbox symbol does not deserialize every provider document first.

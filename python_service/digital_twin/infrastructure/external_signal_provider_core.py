@@ -490,6 +490,7 @@ class ExternalSignalCoreMixin:
         per_symbol: Dict[str, object] = {}
         seen = set()
         limit = self.int_setting("externalResearchEvidenceMaxItems", 8, 1)
+        rank_question_sources = self.settings.get("_skipQuestionSourceRanking") != "1"
         for position in positions or []:
             symbol = str(getattr(position, "symbol", "") or "").upper().strip()
             if not symbol or symbol in seen:
@@ -498,7 +499,8 @@ class ExternalSignalCoreMixin:
             try:
                 latest = self.evidence_store.latest(symbol=symbol, limit=limit)
                 preferred = []
-                if hasattr(self.evidence_store, "question_documents") and hasattr(self.evidence_store, "connect"):
+                if (rank_question_sources and hasattr(self.evidence_store, "question_documents")
+                        and hasattr(self.evidence_store, "connect")):
                     try:
                         from digital_twin.modules.ai_orchestration.public import question_document_sources
                         with self.evidence_store.connect() as connection:

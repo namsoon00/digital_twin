@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -187,6 +187,22 @@ class RuntimeResilienceTests(unittest.TestCase):
         self.assertTrue(status["cacheOnly"])
         self.assertTrue(status["deferred"])
         self.assertFalse(status["dataUsable"])
+
+    def test_realtime_evidence_keeps_stored_documents_without_ranking_research_cases(self):
+        position = Position(symbol="AAPL", name="Apple", market="US", currency="USD")
+        evidence = Mock(evidence_id="stored-document", kind="filing")
+        evidence.to_dict.return_value = {"evidenceId": "stored-document"}
+        store = Mock()
+        store.latest.return_value = []
+        store.question_documents.return_value = [evidence]
+        provider = ExternalSignalProvider(settings={"_skipQuestionSourceRanking": "1"}, evidence_store=store, cache=object())
+        signals = {}
+
+        provider.attach_stored_research_evidence([position], signals)
+
+        store.connect.assert_not_called()
+        store.question_documents.assert_called_once_with(symbol="AAPL", limit=8, preferred_ids=[])
+        self.assertEqual({"AAPL": [{"evidenceId": "stored-document"}]}, signals["researchEvidence"])
 
     def test_cached_external_snapshot_refreshes_only_coingecko_when_due(self):
         class MemoryCache:

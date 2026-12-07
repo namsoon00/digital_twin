@@ -1279,33 +1279,41 @@ class MySQLMinimalRetentionRepository:
         return self._result("decision_notification_receipts", 0, 0)
 
     def _delete_snapshot_history(self, policy, budget, keep_count) -> Dict[str, object]:
-        account_rows = _fetchall(_execute(
-            self.connection,
+        account_rows = self._candidate_rows(
             "SELECT DISTINCT account_id FROM `monitor_snapshot_history` ORDER BY account_id",
-        ))
+            (), budget,
+        )
         candidate_rows = []
         for account_row in account_rows:
-            if len(candidate_rows) >= policy.batch_size:
+            if len(candidate_rows) >= policy.batch_size or not self._has_budget(budget):
                 break
             account_id = str(_row_value(account_row, "account_id", fallback="") or "")
-            boundary = _fetchone(_execute(
-                self.connection,
+            boundaries = self._candidate_rows(
                 "SELECT generated_at FROM `monitor_snapshot_history` WHERE account_id = %s "
                 "ORDER BY generated_at DESC LIMIT 1 OFFSET %s",
-                (account_id, max(0, keep_count - 1)),
-            ))
-            boundary_at = str(_row_value(boundary, "generated_at", fallback="") or "") if boundary else ""
+                (account_id, max(0, keep_count - 1)), budget,
+            )
+            boundary_at = str(_row_value(boundaries[0], "generated_at", fallback="") or "") if boundaries else ""
             if not boundary_at:
                 continue
-            rows = _fetchall(_execute(
-                self.connection,
-                "SELECT account_id, generated_at, "
-                "OCTET_LENGTH(payload_json) + COALESCE(OCTET_LENGTH(projection_payload_json), 0) AS payload_bytes "
-                "FROM `monitor_snapshot_history` WHERE account_id = %s AND generated_at < %s "
+            # Select keys before touching off-page payloads on the older range.
+            key_rows = self._candidate_rows(
+                "SELECT generated_at FROM `monitor_snapshot_history` FORCE INDEX (PRIMARY) "
+                "WHERE account_id = %s AND generated_at < %s "
                 "AND " + _history_unreferenced_sql() + " "
                 "ORDER BY generated_at LIMIT %s",
-                (account_id, boundary_at, min(8, policy.batch_size - len(candidate_rows))),
-            ))
+                (account_id, boundary_at, min(8, policy.batch_size - len(candidate_rows))), budget,
+            )
+            clocks = tuple(_row_value(row, "generated_at") for row in key_rows)
+            if not clocks:
+                continue
+            rows = self._candidate_rows(
+                "SELECT account_id, generated_at, "
+                "OCTET_LENGTH(payload_json) + COALESCE(OCTET_LENGTH(projection_payload_json), 0) AS payload_bytes "
+                "FROM `monitor_snapshot_history` WHERE account_id = %s AND generated_at IN ("
+                + ",".join(["%s"] * len(clocks)) + ") ORDER BY generated_at",
+                (account_id, *clocks), budget,
+            )
             candidate_rows.extend(rows)
         candidates = self._bounded_candidate_rows(
             candidate_rows,
@@ -1538,7 +1546,20 @@ class MySQLMinimalRetentionRepository:
         budget,
         archived_at,
     ) -> Dict[str, object]:
-        if not self._has_budget(budget):
+        candidates = self._candidate_rows(
+            """SELECT state.lifecycle_key
+            FROM `investment_hypothesis_lifecycle_states` state
+            WHERE NOT EXISTS (
+                SELECT 1 FROM `investment_hypothesis_transition_history` history
+                WHERE history.transition_id = CONCAT('baseline:', SHA2(state.lifecycle_key, 256))
+            )
+            ORDER BY state.updated_at, state.lifecycle_key LIMIT %s
+            """,
+            (min(8, policy.batch_size),),
+            budget,
+        )
+        keys = tuple(_row_value(row, "lifecycle_key") for row in candidates)
+        if not keys or not self._has_budget(budget):
             return {"deleted": 0, "compacted": 0, "archived": 0, "estimatedBytes": 0, "tables": {}}
         cursor = _execute(
             self.connection,
@@ -1563,15 +1584,8 @@ class MySQLMinimalRetentionRepository:
                    state.material_change,
                    %s
             FROM `investment_hypothesis_lifecycle_states` state
-            WHERE NOT EXISTS (
-                SELECT 1
-                FROM `investment_hypothesis_transition_history` history
-                WHERE history.transition_id = CONCAT('baseline:', SHA2(state.lifecycle_key, 256))
-            )
-            ORDER BY state.updated_at, state.lifecycle_key
-            LIMIT %s
-            """,
-            (archived_at, policy.batch_size),
+            WHERE state.lifecycle_key IN (""" + ",".join(["%s"] * len(keys)) + ")",
+            (archived_at, *keys),
         )
         archived = _integer(getattr(cursor, "rowcount", 0))
         return {

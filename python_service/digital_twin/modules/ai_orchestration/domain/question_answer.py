@@ -19,6 +19,23 @@ def enabled(packet):
     return packet.get("questionAnswerPolicy") == VERSION
 
 
+def outstanding_requirements(answer):
+    """Pair the reviewer's source instructions with the original missing item."""
+    missing = answer.get("missingRequirements") or []
+    details = {row["requirementIndex"]: row for row in (answer.get("answerParts") or {}).get("gaps", [])
+               if isinstance(row, dict) and type(row.get("requirementIndex")) is int}
+    rows = []
+    for index, requirement in enumerate(missing[:8]):
+        if not isinstance(requirement, str) or not requirement.strip():
+            continue
+        gap = details.get(index, {})
+        row = {"requirement": requirement}
+        if gap.get("cause") in CAUSES and gap.get("role") in ("essential", "supplementary") and gap.get("nextAction"):
+            row.update(role=gap["role"], cause=gap["cause"], nextAction=gap["nextAction"])
+        rows.append(row)
+    return sorted(rows, key=lambda row: row.get("role") == "supplementary")
+
+
 def instructions(packet):
     return INSTRUCTIONS if enabled(packet) else ""
 

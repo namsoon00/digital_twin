@@ -53,6 +53,11 @@ def link_resolution(connection, case, job, result, read, now):
     review = next(row for row in result.get("caseReviews", []) if row["caseId"] == case["caseId"])
     verified = assessment(case, job, result, review, resolution, now)
     if verified:
+        from ..domain.question_answer import outstanding_requirements
+        gaps = outstanding_requirements(verified)
+        if verified["status"] == "partial" and gaps and all(gap.get("cause") == "future-data" for gap in gaps):
+            from ..domain.research_repeat import materials
+            verified["awaitingPublicationMaterials"] = materials(case)
         case["questionAssessment"] = verified
 
 

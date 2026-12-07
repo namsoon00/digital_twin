@@ -394,6 +394,13 @@ class MySQLBrainAgendaStore(MySQLOperationalConnection):
             if not any(row.get("taskId") == previous.get("taskId") for row in memories):
                 memories.append({"taskId": previous["taskId"], "answer": copy.deepcopy(answer)})
                 case["answerMemory"] = memories[-3:]
+        from ..domain.opinion_memory import current_question
+        from ..domain.question_answer import outstanding_requirements
+        reviewed = current_question(case)
+        gaps = outstanding_requirements(reviewed) if reviewed.get("answerStatus") == "partial" else []
+        missing = [gap["requirement"] for gap in gaps]
+        if not missing and (recovery_key or route_key):
+            missing = (case.get("evidenceProgress") or {}).get("missingRequirements", [])[:8]
         children.append({**{key: job[key] for key in ("accountId", "symbol", "worldId", "name")},
             "taskId": task_id, "capability": "research", "question": case["question"], "brainCaseId": case["caseId"],
             "researchRequest": copy.deepcopy(case.get("researchRequest", {})),
@@ -403,8 +410,9 @@ class MySQLBrainAgendaStore(MySQLOperationalConnection):
                if previous.get("taskId") and previous.get("result", {}).get("runId") else {}),
             **({"questionContract": copy.deepcopy(case["questionContract"])} if case.get("questionContract") else {}),
             **({"questionPurpose": copy.deepcopy(case["questionPurpose"])} if case.get("questionPurpose") else {}),
-            **({"evidenceRequirements": copy.deepcopy((case.get("questionAssessment") or case.get("evidenceProgress", {}))["missingRequirements"])[:8]}
-               if (recovery_key or route_key) and (case.get("questionAssessment") or case.get("evidenceProgress", {})).get("missingRequirements") else {}),
+            **({"evidenceRequirements": missing} if missing else {}),
+            **({"reviewedGapActions": [gap for gap in gaps if gap.get("nextAction")],
+                "gapReviewInputId": reviewed["researchReviewInputId"]} if any(gap.get("nextAction") for gap in gaps) else {}),
             **({"sourceRouteOpportunity": copy.deepcopy(case["researchSourceState"]["sourceRouteOpportunity"])} if route_key else {}),
             "priority": 5, "availableAt": now})
         case.update(status="waiting", researchAttempts=case["researchAttempts"] + 1,

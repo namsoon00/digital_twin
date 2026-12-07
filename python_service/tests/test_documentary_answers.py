@@ -35,7 +35,9 @@ class DocumentaryAnswerTests(unittest.TestCase):
         job = {**SUBJECT, "taskId": "focus-test", "question": "매출과 순이익은 같은 기준으로 어떻게 달라졌는가?",
                "researchRequest": validate_research_request({"queryTerms": ["segment information rounding"],
                     "sourceTypes": ["official-filing"], "maxAgeMinutes": 527040}, True),
-               "questionContract": contract, "evidenceRequirements": missing,
+               "questionContract": contract, "evidenceRequirements": missing, "gapReviewInputId": "approved-review",
+               "reviewedGapActions": [{"requirement": missing[0], "cause": "verification-needed", "role": "essential",
+                                      "nextAction": "segment information 주석의 반올림 설명 확인"}],
                "knownSourceAnswer": {"status": "partial", "text": "매출 표는 확보했습니다.", "sources": []}}
         store, orchestrator = Mock(), Mock()
         store.get_run.return_value = None
@@ -46,6 +48,10 @@ class DocumentaryAnswerTests(unittest.TestCase):
         self.assertEqual(missing, task["sourceFocus"]["missingRequirements"])
         self.assertIn(contract["answerCriterion"], task["purpose"])
         self.assertEqual(task["sourceFocus"], task_contract(task)["sourceFocus"])
+        requirement = task["sourceRequirements"]["items"][0]
+        self.assertEqual(job["reviewedGapActions"][0]["nextAction"], requirement["nextAction"])
+        from digital_twin.modules.news_intelligence.domain.source_focus import focused_tasks
+        self.assertIn(requirement["nextAction"], focused_tasks([task])[0]["question"])
         generic = "Revenue net income operating income operating cash flow profitability and data center sales. " * 5
         focused = "Segment information: our reportable segments differ from the data center platform. Amounts may differ due to rounding and reclassification of comparable periods."
         selected = select_question_passages([generic, focused], [task], limit=600)
@@ -62,6 +68,7 @@ class DocumentaryAnswerTests(unittest.TestCase):
             resumed = orchestrator.run.call_args.args[2]
             self.assertEqual(prior_focus, resumed["researchPlan"]["tasks"][0].get("sourceFocus"))
             self.assertEqual(audit, resumed["sourceExplorationResume"])
+            self.assertEqual(task["sourceRequirements"], resumed["researchPlan"]["tasks"][0]["sourceRequirements"])
 
     def test_submission_listing_cannot_assert_absence_beyond_captured_coverage(self):
         from filing_history_checks import check_history_coverage

@@ -45,6 +45,15 @@ def admission(case, action):
     current = set(materials(case))
     if len(known | current) > MAX_MATERIALS:
         return "research-material-limit"
+    publication_basis = (case.get("questionAssessment") or {}).get("awaitingPublicationMaterials")
+    if ((publication_basis is not None and not current.difference(publication_basis))
+            or (guard.get(action) and not current - known)):
+        from .opinion_memory import current_question
+        from .question_answer import outstanding_requirements
+        reviewed = current_question(case)
+        gaps = outstanding_requirements(reviewed) if reviewed.get("answerStatus") == "partial" else []
+        if gaps and all(row.get("cause") == "future-data" for row in gaps):
+            return "awaiting-publication"
     from .question_recovery import gap_opportunity
     if guard.get(action) and not current - known and not gap_opportunity(case, action) and not research_route.opportunity(case, action):
         return "unchanged-research-material"

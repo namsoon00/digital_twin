@@ -459,6 +459,54 @@ class PortfolioAnalysisTests(unittest.TestCase):
 
 
 class HoldingResearchFocusTests(unittest.TestCase):
+    def test_reviewed_question_preserves_fact_sources_remaining_work_and_publication_wait(self):
+        from digital_twin.modules.ai_orchestration.domain import portfolio_research_focus as f, research_repeat
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report import reviewed_question
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_quality import review_new_report
+        from test_ai_portfolio_report import question, NOW
+        case = question()
+        contract = {"target": "사업 실적", "period": "2026년 2분기", "answerCriterion": "같은 단위의 매출과 비용 확인"}
+        case.update(questionContract=contract, capability="research", status="waiting")
+        review = case["questionAssessment"]
+        review.update(questionContract=contract, missingRequirements=["부문 보강", "비용 표의 단위"],
+            answerParts={"confirmed": [{"text": "공시에서 매출 증가를 확인했습니다.", "evidenceIds": ["fact-test"]}],
+                         "gaps": [{"requirementIndex": 0, "role": "supplementary", "cause": "future-data", "nextAction": "다음 분기 보고서를 확인합니다."},
+                                  {"requirementIndex": 1, "role": "essential", "cause": "verification-needed", "nextAction": "손익계산서 표의 통화와 단위를 대조합니다."}]})
+        scope = (case["accountId"], case["symbol"], case["worldId"])
+        answer = reviewed_question(case, *scope, NOW)
+        candidates = f.candidates([case], [answer], *scope, NOW)
+        focus = f.select({"subjects": [{"symbol": case["symbol"], "scope": "holding", "answers": [answer],
+                                       "focusCandidates": candidates}]}, {})
+        self.assertEqual("비용 표의 단위", focus["need"])
+        report = completed_fixture(1)
+        report["researchFocus"] = f.report_progress(focus, [])
+        report["contentHash"] = c.digest({k:v for k,v in report.items() if k != "contentHash"})
+        details = report["researchFocus"]["evidenceDetails"]
+        self.assertEqual(["fact-test"], next(row for row in details if row["label"] == "당시 확인된 사실")["evidenceIds"])
+        self.assertIn("손익계산서 표의 통화", report_summary(report)["body"])
+        html = render_document(report)
+        self.assertIn('href="https://example.com/report"', html)
+        self.assertIn("다음 분기 보고서를 확인합니다.", html)
+        self.assertEqual(2, review_new_report(report)["questionEvidence"]["withNextAction"])
+        candidate = deepcopy(candidates[0])
+        def compared():
+            current = {"symbol": case["symbol"], "scope": "holding", "answers": [answer], "focusCandidates": [candidate]}
+            return f.select({"subjects": [current]}, {"researchFocus": focus})["evidencePlan"]["confirmed"][0]["comparison"]
+        self.assertEqual("retained", compared())
+        candidate["evidencePlan"]["confirmed"][0]["text"] = "같은 공시에서 비교 기간을 다시 검토했습니다."
+        self.assertEqual("changed-explanation", compared())
+        candidate["sources"][0]["documentHash"] = "revised-document"
+        self.assertEqual("new-citation", compared())
+        research_repeat.initialize(case)
+        research_repeat.remember(case, "planned")
+        for gap in review["answerParts"]["gaps"]:
+            gap["cause"] = "future-data"
+        self.assertEqual("awaiting-publication", research_repeat.admission(case, "planned"))
+        review["awaitingPublicationMaterials"] = []
+        self.assertEqual("awaiting-publication", research_repeat.admission(case, "scheduled"))
+        case["researchSourceState"] = {"fingerprints": ["new-filing"]}
+        self.assertEqual("", research_repeat.admission(case, "planned"))
+
     def test_daily_question_continuity_and_exact_evidence_reuse(self):
         from digital_twin.modules.ai_orchestration.domain import portfolio_research_focus as f
         from digital_twin.modules.ai_orchestration.domain.portfolio_report_evidence import compact_answer

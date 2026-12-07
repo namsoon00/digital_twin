@@ -43,7 +43,21 @@ def render_document(report):
         f'<p>전체 {c["subjects"]}종목 · 보유 {c["holdings"]} · 관심 {c["watchlist"]} · {subject_coverage}<br>확보 자료 {c["sourcesAvailable"]}건 중 본문 확인 {c["sourcesRead"]}건</p>',
         '<section><h2>전체 종합</h2>' + claims(report["overall"], GLOBAL_DIMENSIONS, report["overallSources"]) + '</section>']
     if focus := report.get("researchFocus"):
-        parts[-1:-1] = ['<section><h2>보유 종목 조사</h2><p>' + '<br>'.join(escape(s) for s in focus["lines"]) + '</p></section>']
+        details = []
+        sources = {s["factId"]: s for s in focus.get("sources", [])}
+        for row in focus.get("evidenceDetails", []):
+            links = []
+            for fact_id in row["evidenceIds"]:
+                src = sources[fact_id]
+                title = escape(src.get("title") or "인용 근거")
+                url = safe_url(src.get("sourceUrl"))
+                if url:
+                    title = '<a rel="noreferrer" href="' + escape(url, quote=True) + '">' + title + '</a>'
+                links.append(title + (" · " + escape(src["periodEnd"]) if src.get("periodEnd") else ""))
+            details.append("<p><strong>" + escape(row["label"]) + "</strong><br>" + escape(row["text"])
+                           + ("<br>" + "<br>".join(links) if links else "") + "</p>")
+        detail_view = '<details><summary>질문별 근거와 다음 조사</summary>' + ''.join(details) + '</details>' if details else ''
+        parts[-1:-1] = ['<section><h2>보유 종목 조사</h2><p>' + '<br>'.join(escape(s) for s in focus["lines"]) + '</p>' + detail_view + '</section>']
     briefs = report.get("holdingBriefs") or []
     if briefs:
         overview = ['<section><h2>보유 종목부터 확인</h2>']

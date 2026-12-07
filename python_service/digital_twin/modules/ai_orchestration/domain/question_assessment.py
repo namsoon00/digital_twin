@@ -45,6 +45,15 @@ def validate_impact(value):
     return {"effect": value["effect"], "reason": value["reason"].strip()}
 
 
+def cited_source(fact):
+    document = fact.get("historicalDocumentReference") or {}
+    reference = document or fact.get("questionSourceReference") or {}
+    return {"factId": fact["id"], "sourceUrl": reference.get("sourceUrl") or fact.get("url", ""),
+            "title": fact.get("title") or fact.get("label", ""), "documentHash": document.get("documentHash", ""),
+            "periodEnd": (reference or fact).get("periodEnd", ""),
+            **{k: reference[k] for k in ("evidenceId", "reportObservationId", "sourceRevision") if reference.get(k)}}
+
+
 def assessment(case, job, result, review, resolution, now):
     packet = result["input"]
     if not enabled(packet) or case.get("capability") != "research":
@@ -74,10 +83,7 @@ def assessment(case, job, result, review, resolution, now):
         "answer": review["reason"], "missingRequirements": deepcopy(resolution["missingRequirements"]),
         "sourceIdentity": captured["sourceAnswer"]["sourceIdentity"],
         "evidenceIds": list(review["evidenceIds"]), "sourceSnapshotId": packet["sourceSnapshotId"],
-        "sources": [{"factId": fact["id"], "sourceUrl": fact.get("url", ""), "title": fact.get("title") or fact.get("label", ""),
-            "documentHash": (fact.get("historicalDocumentReference") or {}).get("documentHash", ""),
-            "periodEnd": (fact.get("historicalDocumentReference") or fact).get("periodEnd", "")}
-            for fact in packet["facts"] if fact["id"] in review["evidenceIds"]],
+        "sources": [cited_source(fact) for fact in packet["facts"] if fact["id"] in review["evidenceIds"]],
         "taskId": job["taskId"], "executionInputId": result["executionInputId"], "at": now,
         "researchReviewInputId": quality["reviewInputId"],
         "judgmentImpact": deepcopy(resolution["judgmentImpact"]),

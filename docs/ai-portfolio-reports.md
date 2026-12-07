@@ -146,3 +146,20 @@ crypto gains or losses included in operating income can be cited separately.
 The writer and reviewer receive the period-comparability instruction on these
 batches. Report coverage preserves the checkpoint reader's known wait reason
 when graph evidence is unavailable.
+
+The tracked holding question now carries its original completion criterion,
+evidence tasks, source-linked confirmed statements and each outstanding
+requirement into the daily report. Telegram shows a confirmed statement, its
+source, the dated opinion and the next check. The full HTML and owner page
+link each confirmed statement to its own sources and show the remaining
+steps. Legacy partial answers retain their original qualifications. The
+completion audit counts traceable statements and gaps with a next action.
+
+All newly admitted source jobs for a reviewed partial question carry its
+outstanding requirements, with essential items first. The original-document
+reader uses the reviewer's table, note or period instruction when selecting
+passages. The original question and completion criterion stay attached to
+the collection. The existing attempt, material and route gates still govern
+admission. A review that depends entirely on future publications records
+the materials already available and waits for changed evidence. Pending
+explorations resume from their frozen collection contract.

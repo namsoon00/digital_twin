@@ -3,7 +3,9 @@ from copy import deepcopy
 from datetime import timedelta, timezone
 
 from digital_twin.modules.decisions.contracts import narrative_presentation_errors
+from digital_twin.modules.news_intelligence.contracts import source_requirement_id
 from .portfolio_report import digest, instant
+from .question_answer import CAUSE_LABELS, outstanding_requirements
 from .research_work import contract_key
 
 LABELS = {"baseline": "추적 시작", "waiting": "새 검토 답변 대기", "updated": "검토 답변 갱신",
@@ -25,18 +27,29 @@ def candidates(cases, answers, account, symbol, world, cutoff=None):
         if case.get("status") not in {"open", "waiting", "review-needed", "blocked"} and answer.get("answerStatus") != "answered":
             continue
         question = case.get("question", "")
-        missing = next((v for v in answer.get("missingRequirements", []) if isinstance(v, str) and v), "")
-        target = missing or contract["answerCriterion"]
-        if (not question or max(len(question), len(target)) > 500
+        gaps = outstanding_requirements(answer)
+        for gap in gaps:
+            gap["requirementId"] = source_requirement_id(contract, gap["requirement"])
+        target = gaps[0]["requirement"] if gaps else contract["answerCriterion"]
+        if (not question or len(question) > 500 or len(target) > 600
                 or narrative_presentation_errors("NO_ACTION", [question, target])):
             continue
+        cited = {s["factId"] for s in answer.get("sources", []) if s.get("factId") in answer.get("evidenceIds", [])}
+        confirmed = [deepcopy(part) for part in (answer.get("answerParts") or {}).get("confirmed", [])
+                     if part.get("text") and part.get("evidenceIds") and set(part["evidenceIds"]) <= cited]
+        purpose = case.get("questionPurpose") or {}
+        tasks = deepcopy(purpose.get("evidenceTasks") or [contract])
+        plan = {"originalContract": deepcopy(contract), "evidenceTasks": tasks, "confirmed": confirmed, "gaps": gaps,
+                "decisionRelevance": purpose.get("decisionRelevance", "")}
+        if cited and not confirmed and answer.get("answer"):
+            plan["reviewedAnswer"] = answer["answer"]
         fresh = False
         if cutoff and (guard := case.get("researchRepeat")) and guard.get("planned"):
             from . import research_repeat as repeat
             fresh = bool(set(repeat.materials(case)) - set(guard.get("plannedMaterials", []))
                          and repeat.planning_due(case, cutoff))
         result.append({"freshOpportunity": fresh, "caseId": case["caseId"], "contractKey": contract_key(contract), "worldId": world,
-            "symbol": symbol, "question": question, "need": target, "answerStatus": answer.get("answerStatus", ""),
+            "symbol": symbol, "question": question, "need": target, "evidencePlan": plan, "answerStatus": answer.get("answerStatus", ""),
             "reviewKey": digest(answer) if answer else "", "at": answer.get("at", ""),
             "reviewInputId": answer.get("researchReviewInputId", ""), "evidenceIds": answer.get("evidenceIds", []),
             "sources": [s for s in answer.get("sources", []) if s.get("factId") in answer.get("evidenceIds", [])],
@@ -82,6 +95,18 @@ def select(source, previous):
     focus["resolvedSincePrevious"] = focus["state"] == "resolved"
     focus["opinionChangeSincePrevious"] = (focus["impact"] if focus["state"] in {"updated", "resolved"}
                                           and focus["impact"] in {"강화", "약화", "철회"} else "")
+    if same and old.get("evidencePlan") and focus.get("evidencePlan"):
+        def source_versions(row):
+            return {s["factId"]: (s.get("documentHash") or s["factId"], s.get("sourceRevision") or "")
+                    for s in row["sources"]}
+        prior_versions, current_versions = source_versions(old), source_versions(focus)
+        prior_parts = {(part["text"], frozenset(prior_versions[k] for k in part["evidenceIds"]))
+                       for part in old["evidencePlan"]["confirmed"]}
+        prior_coverage = set(prior_versions.values())
+        for part in focus["evidencePlan"]["confirmed"]:
+            versions = frozenset(current_versions[k] for k in part["evidenceIds"])
+            part["comparison"] = ("new-citation" if versions - prior_coverage else
+                                  "retained" if (part["text"], versions) in prior_parts else "changed-explanation")
     focus["answerSetKey"] = digest(sorted(digest(a) for a in subject.get("answers", [])))
     return focus
 
@@ -99,24 +124,67 @@ def reusable_claim(focus, previous, selected):
     return {**deepcopy(claim), "reviewedInReport": claim.get("reviewedInReport") or previous["reportId"]}
 
 
+def evidence_details(plan):
+    rows = []
+    def add(label, text, ids=()):
+        if text and not narrative_presentation_errors("NO_ACTION", [text]):
+            rows.append({"label": label, "text": text, "evidenceIds": list(ids)})
+    add("질문이 중요한 이유", plan["decisionRelevance"])
+    contract = plan["originalContract"]
+    add("완료 기준", " · ".join(contract[k] for k in ("target", "period", "answerCriterion")))
+    for task in plan["evidenceTasks"]:
+        if task != contract:
+            add("필요한 근거", " · ".join(task[k] for k in ("target", "period", "answerCriterion")))
+    for part in plan["confirmed"]:
+        add(confirmation_label(part), part["text"], part["evidenceIds"])
+    add("당시 검토 답변", plan.get("reviewedAnswer", ""))
+    for gap in plan["gaps"]:
+        label = "보강 자료" if gap.get("role") == "supplementary" else "남은 확인"
+        add(label, gap["requirement"])
+        if gap.get("nextAction"):
+            add(CAUSE_LABELS[gap["cause"]], gap["nextAction"])
+    return rows
+
+
+def confirmation_label(part):
+    return {"new-citation": "이 질문에서 새로 인용한 근거로 확인", "retained": "이전과 같은 근거·설명",
+            "changed-explanation": "기존 근거를 다시 검토한 내용"}.get(part.get("comparison"), "당시 확인된 사실")
+
+
 def report_progress(focus, results):
     focus = deepcopy(focus)
     focus["label"] = LABELS[focus["state"]]
     focus["researchClaimReused"] = any(s["symbol"] == focus["symbol"] and
         s["claims"]["research"].get("reviewedInReport") for s in results)
     lines = ["우선 조사 · " + focus["question"], "조사 진행 · " + focus["label"]]
+    plan = focus.get("evidencePlan") or {}
+    if plan:
+        focus["evidenceDetails"] = evidence_details(plan)
+    if plan.get("confirmed"):
+        order = {"new-citation": 0, "changed-explanation": 1}
+        first = min(plan["confirmed"], key=lambda part: order.get(part.get("comparison"), 2))
+        source = next(s for s in focus["sources"] if s["factId"] == first["evidenceIds"][0])
+        lines.append(confirmation_label(first) + " · " + first["text"])
+        if source.get("title"):
+            label = source["title"] + (" · " + source["periodEnd"] if source.get("periodEnd") else "")
+            extra = len(set(first["evidenceIds"])) - 1
+            lines.append("인용 자료 · " + label + (f" 외 {extra}건" if extra else ""))
     at = instant(focus["at"])
     if at and focus["impact"]:
         day = at.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
         lines.append(f"마지막 검토 의견 · {focus['impact']} ({day} KST)")
-    if focus.get("lastConclusion") and len(focus["lastConclusion"]) <= 250:
+    if focus.get("lastConclusion") and (plan or len(focus["lastConclusion"]) <= 250):
         lines.append("당시 판단 · " + focus["lastConclusion"])
     if focus.get("citedDocumentChange") == "added-or-revised":
         lines.append("직전 검토 답변에 없던 문서 본문이 인용됐습니다.")
     if focus["state"] != "resolved":
         lines.append("확인할 자료 · " + focus["need"])
+        gap = next(iter(plan.get("gaps", [])), {})
+        if gap.get("nextAction") and not narrative_presentation_errors("NO_ACTION", [gap["nextAction"]]):
+            lines.append("다음 확인 · " + gap["nextAction"])
     wait = {"research-attempt-limit": "같은 질문의 조사 횟수 한도에 도달했습니다.",
             "unchanged-research-material": "확인 가능한 원문에 변화가 없어 추가 조사를 보류했습니다.",
+            "awaiting-publication": "예정된 발표나 관측에서 새 자료가 들어오면 다시 확인합니다.",
             "not-due": "기존 조사의 다음 확인 시각을 기다립니다.",
             "source-state-unavailable": "자료 저장소를 확인할 수 없어 조사를 보류했습니다."}
     if focus.get("workStatus") in wait:

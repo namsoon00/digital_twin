@@ -8,6 +8,14 @@ VERSION = "source-research-focus-v1"
 REQUIREMENTS_VERSION = "original-source-requirements-v1"
 
 
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def source_requirement_id(contract, requirement):
+    return _digest([contract, requirement])
+
+
 def source_requirements(contract, missing, previous_sources=()):
     """Exact criterion and atomic gap IDs, never a relaxed substitute question."""
     if not isinstance(contract, dict) or set(contract) != {"target", "period", "answerCriterion"}:
@@ -15,13 +23,12 @@ def source_requirements(contract, missing, previous_sources=()):
     if any(not isinstance(value, str) or not 2 <= len(value.strip()) <= 300 for value in contract.values()):
         raise ValueError("invalid original source criterion")
     gaps = source_research_focus(missing)["missingRequirements"] if missing else []
-    digest = lambda value: hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     return {"version": REQUIREMENTS_VERSION, "originalContract": deepcopy(contract),
-            "contractHash": digest(contract),
-            "contractChecks": [{"requirementId": digest([contract, key]), "field": key,
+            "contractHash": _digest(contract),
+            "contractChecks": [{"requirementId": source_requirement_id(contract, key), "field": key,
                                 "criterion": contract[key], "status": "unverified"}
                                for key in ("target", "period", "answerCriterion")],
-            "items": [{"requirementId": digest([contract, gap]), "requirement": gap,
+            "items": [{"requirementId": source_requirement_id(contract, gap), "requirement": gap,
                        "status": "unverified"} for gap in gaps],
             "previousEvidenceIds": list(dict.fromkeys(row["evidenceId"] for row in previous_sources
                                                      if isinstance(row, dict) and row.get("evidenceId")))[:8],
@@ -44,7 +51,11 @@ def focused_tasks(tasks):
         focus = task.get("sourceFocus") or {}
         if focus.get("version") == VERSION:
             validated = source_research_focus(focus.get("missingRequirements"))
-            selected.append({"question": " ".join(validated["missingRequirements"]),
+            missing = validated["missingRequirements"]
+            requirements = task.get("sourceRequirements") or {}
+            actions = [item["nextAction"] for item in requirements.get("items", [])
+                       if requirements.get("reviewInputId") and item.get("requirement") in missing and item.get("nextAction")]
+            selected.append({"question": " ".join([*missing, *actions]),
                              "queryTerms": task.get("queryTerms", [])})
     return selected
 

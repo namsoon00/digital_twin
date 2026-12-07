@@ -38,7 +38,7 @@ def replacement_execution(job, result, case, run, now):
               "reason": "source-plan-lost", "at": now, "taskId": task_id}
     task = {key: deepcopy(job[key]) for key in ("accountId", "symbol", "worldId", "name", "question",
         "brainCaseId", "researchRequest", "questionContract", "evidenceRequirements", "previousSourceRecovery",
-        "previousSourceRun") if key in job}
+        "previousSourceRun", "reviewedGapActions", "gapReviewInputId", "questionPurpose", "knownSourceAnswer") if key in job}
     task.update(taskId=task_id, capability="research", priority=5, availableAt=now, executionRepair=repair)
     updated = deepcopy(case)
     updated.setdefault("executionRepairs", {})[job["taskId"]] = {

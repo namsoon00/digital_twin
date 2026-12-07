@@ -187,10 +187,19 @@ class ResearchWorkTests(unittest.TestCase):
         MySQLBrainAgendaStore.schedule_research(connection, value, job, {"researchBasis": "question-basis"}, children, stamp())
         self.assertEqual([], children, "rephrasing a search is not new evidence")
         value["researchSourceState"] = {"status": "ready", "fingerprints": ["new-report-body"]}
+        missing = "같은 분기의 현금흐름표 표시 단위"
+        gap = {"requirementIndex": 0, "role": "essential", "cause": "verification-needed",
+               "nextAction": "공식 분기 현금흐름표 머리글의 단위를 대조합니다."}
+        value["questionAssessment"] = {"version": "original-question-assessment-v1", "status": "partial",
+            "executionInputId": "writer", "researchReviewInputId": "review", "questionContract": CONTRACT,
+            "missingRequirements": [missing], "answerParts": {"confirmed": [], "gaps": [gap]}}
         MySQLBrainAgendaStore.schedule_research(connection, value, job, {"researchBasis": "question-basis"}, children, stamp())
         self.assertEqual(1, len(children))
         self.assertEqual(4, value["researchAttempts"])
         self.assertEqual(CONTRACT, children[0]["questionContract"])
+        self.assertEqual([missing], children[0]["evidenceRequirements"])
+        self.assertEqual(gap["nextAction"], children[0]["reviewedGapActions"][0]["nextAction"])
+        self.assertEqual("review", children[0]["gapReviewInputId"])
         self.assertEqual({"runId": "old-run", "taskId": "previous"}, children[0]["previousSourceRun"])
         self.assertEqual("source-recovery-v1", children[0]["previousSourceRecovery"]["version"])
         self.assertEqual("partial", value["answerMemory"][0]["answer"]["status"])

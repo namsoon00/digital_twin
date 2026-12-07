@@ -71,6 +71,7 @@ _EXPORTS.update({
     'select_question_filings': ('digital_twin.modules.news_intelligence.domain.question_passages', 'select_question_filings'),
     'source_research_focus': ('digital_twin.modules.news_intelligence.domain.source_focus', 'source_research_focus'),
     'source_requirements': ('digital_twin.modules.news_intelligence.domain.source_focus', 'source_requirements'),
+    'source_requirement_id': ('digital_twin.modules.news_intelligence.domain.source_focus', 'source_requirement_id'),
     'required_report_periods': ('digital_twin.modules.news_intelligence.domain.collection_scope', 'required_report_periods'),
     'question_collection_scope': ('digital_twin.modules.news_intelligence.domain.collection_scope', 'collection_scope'),
     'source_route_opportunity': ('digital_twin.modules.news_intelligence.domain.collection_recovery', 'source_route_opportunity'),

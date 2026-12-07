@@ -19,6 +19,17 @@ function sourceLink(source) {
   return `<a href="${e(url.href)}" target="_blank" rel="noopener noreferrer">${e(source.title || "원문 보기")}</a>`;
 }
 
+function focusEvidence(focus) {
+  if (!focus.evidenceDetails?.length) return "";
+  const sources = new Map(focus.sources.map(source => [source.factId, source]));
+  const rows = focus.evidenceDetails.map(row => {
+    const citations = row.evidenceIds.map(id => sources.get(id)).filter(Boolean).map(source =>
+      sourceLink(source) + (source.periodEnd ? " · " + e(source.periodEnd) : ""));
+    return `<p><strong>${e(row.label)}</strong><br>${e(row.text)}${citations.length ? "<br>" + citations.join("<br>") : ""}</p>`;
+  });
+  return `<details><summary>질문별 근거와 다음 조사</summary>${rows.join("")}</details>`;
+}
+
 function answerView(answer) {
   const status = {answered: "답변 확인", partial: "부분 답변", dismissed: "질문 종료 검토"}[answer.answerStatus] || "검토 기록";
   const impact = answer.judgmentImpact || {};
@@ -117,9 +128,11 @@ function qualityReviewView(report) {
     ];
     return `<article><h3>${e(names.get(holding.symbol) || holding.symbol)}</h3>${lines(findings)}</article>`;
   });
+  const trace = review.questionEvidence;
   return `<section class="subject"><h2>작성 시 자동 검증</h2>
     <p class="meta">${review.priorReportCreatedAt ? "비교 보고서 " + e(reportDate(review.priorReportCreatedAt)) : "비교 범위에 이전 전체 AI 분석 없음"} ·
       전체 종합 ${e(review.overallSectionsReviewed)} / ${e(review.overallSections)}항목에 검토된 설명 있음</p>
+    ${trace ? `<p>출처를 추적할 수 있는 확인 사항 ${e(trace.traceableParts)} / ${e(trace.confirmedParts)}건 · 다음 조사 방법이 기록된 부족 항목 ${e(trace.withNextAction)} / ${e(trace.outstanding)}건</p>` : ""}
     ${holdings.length ? holdings.join("") : "<p>이 보고서의 보유 종목이 없습니다.</p>"}</section>`;
 }
 function renderAnalysis(report) {
@@ -138,7 +151,7 @@ function renderAnalysis(report) {
     <div class="metrics"><div><strong>${e(c.subjects)}</strong>전체 종목</div><div><strong>${e(c.withReviewedAnalysis)}</strong>검토된 설명이 있는 종목</div>
       <div><strong>${e(c.withGaps)}</strong>부족 항목이 있는 종목</div><div><strong>${e(c.sourcesRead)} / ${e(c.sourcesAvailable)}</strong>본문 확인 / 확보 자료</div></div>
     <nav class="contents">${report.subjects.map((s, i) => `<a href="#subject-${i}">${e(s.name)} (${e(s.symbol)})</a>`).join("")}</nav></section>
-    ${report.researchFocus ? `<section class="subject"><h2>우선 확인할 보유 종목 질문</h2>${lines(report.researchFocus.lines || [])}</section>` : ""}
+    ${report.researchFocus ? `<section class="subject"><h2>우선 확인할 보유 종목 질문</h2>${lines(report.researchFocus.lines || [])}${focusEvidence(report.researchFocus)}</section>` : ""}
     ${qualityReviewView(report)}
     ${holdingBriefs.length ? `<section class="subject"><h2>보유 종목부터 확인</h2>${holdingBriefs.join("")}</section>` : ""}
     <section class="subject"><h2>전체 종합</h2>${claimsView(report.overall, globalDimensions, report.overallSources)}</section>

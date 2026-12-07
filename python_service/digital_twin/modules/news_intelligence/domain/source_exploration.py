@@ -80,6 +80,9 @@ def exploration_prompt(context):
         "발행일 미확인 문서를 반복 추출하지 말고 그 원문을 연결한 공식 색인의 날짜를 먼저 읽으세요. "
         "항목 ID와 원래 완료 기준을 바꾸거나 이전 답변을 새 원문으로 취급하지 마세요.\n"
         if any(row.get("sourceRequirements") for row in context.get("tasks", [])) else "")
+    if any((row.get("sourceRequirements") or {}).get("reviewInputId") for row in context.get("tasks", [])):
+        requirements += ("같은 질문에서 검토된 필수 부족 항목을 먼저 확인하세요. 각 nextAction의 표·주석·대상 기간을 "
+                         "원문 탐색에 사용하고, 이미 확인한 답변은 원문을 다시 읽을 이유로 삼지 마세요.\n")
     return (requirements + public +
         "당신은 기존 질문의 부족한 근거를 찾는 조사자입니다. 검색·문서 읽기 중 다음 행동 하나를 고르세요. "
         "검색어, 출처, 문서, 추가 조사 여부를 직접 선택하되 원래 질문과 대상 기업을 바꾸지 마세요. "

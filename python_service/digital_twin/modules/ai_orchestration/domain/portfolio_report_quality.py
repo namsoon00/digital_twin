@@ -84,6 +84,16 @@ def review_new_report(report, previous=None):
         for row in report["subjects"] if row["scope"] == "holding"
     ]
     overall = report["overall"]
+    focus = report.get("researchFocus") or {}
+    trace = {}
+    if plan := focus.get("evidencePlan"):
+        sources = {s["factId"] for s in focus["sources"] if s.get("sourceUrl") or s.get("documentHash")
+                   or (s.get("reportObservationId") and s.get("evidenceId"))}
+        confirmed = plan["confirmed"]
+        trace["questionEvidence"] = {"caseId": focus["caseId"], "confirmedParts": len(confirmed),
+            "traceableParts": sum(bool(part["evidenceIds"]) and set(part["evidenceIds"]) <= sources for part in confirmed),
+            "outstanding": len(plan["gaps"]), "withNextAction": sum(bool(gap.get("nextAction")) for gap in plan["gaps"]),
+            "reviewedImpactRecorded": bool(focus.get("reviewInputId") and focus.get("lastConclusion"))}
     return {"version": "portfolio-report-quality-v1", "priorReportCreatedAt": prior_created_at,
-            "holdings": holdings, "overallSections": len(overall),
+            **trace, "holdings": holdings, "overallSections": len(overall),
             "overallSectionsReviewed": sum(_reviewed(claim) for claim in overall.values())}

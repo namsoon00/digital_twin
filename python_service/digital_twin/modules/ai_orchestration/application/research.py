@@ -71,6 +71,13 @@ def execute_research(job, research_store, orchestrator_factory):
     if job.get("questionContract") and not prior_plan.get("sourceExploration"):
         from digital_twin.modules.news_intelligence.contracts import source_requirements, required_report_periods
         task["sourceRequirements"] = source_requirements(job["questionContract"], missing, previous_answer.get("sources", []))
+        if job.get("reviewedGapActions") and job.get("gapReviewInputId"):
+            instructions = {gap["requirement"]: gap for gap in job["reviewedGapActions"]}
+            for item in task["sourceRequirements"]["items"]:
+                gap = instructions.get(item["requirement"])
+                if gap:
+                    item.update({k: gap[k] for k in ("nextAction", "cause", "role")})
+            task["sourceRequirements"]["reviewInputId"] = job["gapReviewInputId"]
         periods = required_report_periods([task])
         if periods:
             task["requiredPeriodEnds"] = periods
@@ -97,7 +104,7 @@ def execute_research(job, research_store, orchestrator_factory):
                 "missingRequirements": job.get("evidenceRequirements") or previous_answer.get("missingRequirements", []),
                 "sourceEvidenceIds": [row.get("evidenceId") for row in previous_answer.get("sources", [])],
             }, ensure_ascii=False, sort_keys=True))
-    if purposeful and prior_plan.get("sourceExploration"):
+    if (purposeful or job.get("gapReviewInputId")) and prior_plan.get("sourceExploration"):
         # Resume the exact captured source task, including its purpose text.
         task["purpose"] = prior_task["purpose"]
     orchestrator = orchestrator_factory()

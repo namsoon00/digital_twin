@@ -14,6 +14,8 @@ def execution_state(case, active, wait, stop, complete):
     elif active:
         code = wait.get("status") or ("running" if active.get("status") == "processing" else "scheduled")
         label = wait.get("label") or ("기존 작업 처리 중" if code == "running" else "기존 작업 예약 대기")
+    elif stop == "awaiting-publication":
+        code, label = stop, "새 발표·관측 자료 대기"
     elif stop in {"research-attempt-limit", "research-material-limit"}:
         code, label = "limit-reached", "자동 조사 한도 도달"
     elif stop == "source-state-unavailable":

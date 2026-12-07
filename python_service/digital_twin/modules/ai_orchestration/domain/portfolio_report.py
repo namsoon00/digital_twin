@@ -62,7 +62,8 @@ def reviewed_question(case, account, symbol, world, cutoff):
     texts += [answer.get("judgmentImpact", {}).get("reason", "")]
     if narrative_presentation_errors("NO_ACTION", texts):
         return None
-    sources = [{**{k: r[k] for k in ("factId", "title", "documentHash", "periodEnd") if k in r},
+    sources = [{**{k: r[k] for k in ("factId", "title", "documentHash", "periodEnd", "evidenceId",
+                                     "reportObservationId", "sourceRevision") if k in r},
                 "sourceUrl": safe_url(r.get("sourceUrl"))} for r in answer.get("sources", [])]
     cited = set(answer.get("evidenceIds", []))
     if not cited or not cited.issubset({r.get("factId") for r in sources}):

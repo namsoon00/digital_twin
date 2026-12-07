@@ -75,6 +75,11 @@ class PortfolioAnalysisWorker:
             focus = run.get("researchFocus") or {}
             hint = ({"holdingQuestion": {k: focus[k] for k in ("symbol", "caseId", "question", "need", "state")}}
                     if focus.get("symbol") in batch["metadata"] else {})
+            if "holdingQuestion" in hint and focus.get("evidencePlan"):
+                plan = focus["evidencePlan"]
+                hint["holdingQuestion"]["originalContract"] = plan["originalContract"]
+                if plan.get("decisionRelevance"):
+                    hint["holdingQuestion"]["decisionRelevance"] = plan["decisionRelevance"]
             if "financialPeriodPolicy" in batch:
                 hint["financialPeriodPolicy"] = batch["financialPeriodPolicy"]
             return {**hint, **({"retainResearchFor": list(batch["retainedResearch"])} if batch.get("retainedResearch") else {}),

@@ -12,8 +12,7 @@ from digital_twin.modules.market_data.domain.external_signal_deltas import exter
 from digital_twin.modules.market_data.domain.market_data import number
 from digital_twin.modules.market_data.domain.market_observations import MARKET_OBSERVATION_CANDIDATES_KEY, market_observation_baseline, market_observation_delivery_cadence_minutes
 from .market_observations import comparable_quote_witness, scoped_quote_witness, QUOTE_BASELINE_VERSION
-from .price_observation_windows import basis_boundary
-from .price_observation_windows import source_point
+from .price_observation_windows import basis_boundary, quote_clock, source_point
 from digital_twin.modules.notifications.contracts import DEFAULT_ALERT_RULES, DEFAULT_ALERT_THRESHOLDS, DEFAULT_CADENCE, INVESTMENT_INSIGHT, MARKET_OBSERVATION, MIN_CADENCE_MINUTES, ONTOLOGY_OBSERVATION_FOLLOWUP, ONTOLOGY_INFERENCE_MISSING, PORTFOLIO_HOLDINGS_SNAPSHOT, WATCHLIST_ONTOLOGY_SIGNAL, CRYPTO_ONTOLOGY_SIGNAL
 from digital_twin.modules.reasoning.contracts import inferencebox_source_name, ontology_projection_from_metadata, relation_contexts_from_snapshot
 from digital_twin.modules.reasoning.contracts import build_investment_insight_events, relation_news_event_key_suffix, split_operational_and_investment_events
@@ -804,7 +803,7 @@ class RealtimeMonitor(MonitoringSampleDataMixin, MonitoringPositionContextMixin,
                 continue
             prior_point, _ = source_point(previous_item, (previous or {}).get("generatedAt"))
             point, _ = source_point(witness, snapshot.generated_at)
-            if prior_point and point["at"] <= prior_point["at"]:
+            if prior_point and quote_clock(point["at"]) <= quote_clock(prior_point["at"]):
                 continue
             previous_price = self.position_current_price(previous_item)
             current_price = float(item.current_price or 0)

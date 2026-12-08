@@ -317,6 +317,18 @@ class NotificationMessageRoleTests(unittest.TestCase):
         latest = snapshot(1, 52, price_history_adjustment="provider-adjusted")
         self.assertFalse(monitor.market_observation_events(latest, old.to_monitor_state()))
 
+    def test_share_change_restarts_the_displayed_intraday_range(self):
+        from digital_twin.modules.market_data.domain.price_observation_context import advance_price_context
+        from digital_twin.modules.market_data.domain.price_observation_windows import advance_paths
+
+        before, _ = cycle({}, 0, 100)
+        after = snapshot(3, 50)
+        after.external_signals["corporateActions"] = {"TEST": [{"eventType": "spin-off", "officialSource": True,
+                                                                  "effectiveAt": snapshot(2, 100).generated_at}]}
+        current = after.to_monitor_state()
+        _, facts = advance_price_context(current, before, advance_paths(current, before))
+        self.assertEqual(50, facts["TEST"]["daily"]["high"])
+
     def test_both_price_paths_rebase_at_confirmed_share_change(self):
         from datetime import datetime, timedelta
 

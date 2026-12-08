@@ -1037,6 +1037,15 @@ class MySQLNotificationJobStore(RuleSourceRecheckStore, PriceMetricsStore, Diagn
                 ),
             )
 
+    def owns_market_delivery_claim(self, job: NotificationJob) -> bool:
+        with self.connect() as connection:
+            row = connection.execute(
+                "SELECT attempts FROM notification_jobs WHERE job_id = %s AND status = 'processing' "
+                "AND account_id = %s AND message_type = %s",
+                (job.job_id, job.account_id, MARKET_OBSERVATION),
+            ).fetchone()
+        return bool(row and row["attempts"] == job.attempts)
+
     def verified_market_delivery_receipt(self, job: NotificationJob):
         """Recover a committed account receipt without rendering or sending again."""
         if job.message_type != MARKET_OBSERVATION:

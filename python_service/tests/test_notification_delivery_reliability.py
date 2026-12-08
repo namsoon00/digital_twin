@@ -299,6 +299,27 @@ class DeliveryReliabilityTests(unittest.TestCase):
 
 
 class DeliveryHistoryDatabaseTests(StabilizationDatabaseCase):
+    def test_market_worker_does_not_dispatch_an_old_batch_claim(self):
+        from digital_twin.modules.notifications.domain.message_types import MARKET_OBSERVATION
+        store = self.notifications
+        job = NotificationJob.create("old batch claim", account_id="quote-claim-fixture", message_type=MARKET_OBSERVATION)
+        store.upsert_job(job)
+        older = store.claim_pending(limit=1, include_message_types=(MARKET_OBSERVATION,))[0]
+        with store.transaction() as connection:
+            connection.execute("UPDATE notification_jobs SET processing_started_at=%s WHERE job_id=%s",
+                               ("2000-01-01T00:00:00Z", job.job_id))
+        newer = store.claim_pending(limit=1, include_message_types=(MARKET_OBSERVATION,))[0]
+        notifier = Mock()
+        runner = NotificationQueueRunner(store, SimpleNamespace(load_all=lambda: []), notifier,
+                                         include_message_types=[MARKET_OBSERVATION])
+        with patch.object(store, "claim_pending", return_value=[older]):
+            self.assertEqual(1, runner.run_once(limit=1))
+        notifier.assert_not_called()
+        current = store.get(job.job_id)
+        self.assertEqual("processing", current.status)
+        self.assertEqual(newer.attempts, current.attempts)
+        store.mark_suppressed(current, "fixture cleanup")
+
     def test_market_retry_recovers_only_verified_receipt_before_rendering(self):
         from digital_twin.modules.notifications.domain.message_types import MARKET_OBSERVATION
         store = self.notifications

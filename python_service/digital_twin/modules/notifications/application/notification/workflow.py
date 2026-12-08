@@ -383,7 +383,7 @@ class NotificationQueueRunner:
             self.active_job = job
             self.active_job_index = index
             self.active_job_stage = "claimed"
-            if self.check_market_delivery_receipt(job):
+            if self.skip_market_delivery(job):
                 processed += 1
                 continue
             from digital_twin.modules.ai_orchestration.contracts import legacy_route_retired, RETIRED_REASON
@@ -530,7 +530,7 @@ class NotificationQueueRunner:
                 time.sleep(self.send_gap_seconds)
         return processed
 
-    def check_market_delivery_receipt(self, job):
+    def skip_market_delivery(self, job):
         if self.dry_run or job.message_type != MARKET_OBSERVATION:
             return False
         lock = getattr(self.queue, "delivery_named_lock", None)
@@ -541,11 +541,11 @@ class NotificationQueueRunner:
             # The first worker still owns delivery. Do not overwrite its state.
             self.last_run_details.append(self.job_detail(job, "deferred", "another worker is sending this price notification"))
             return True
+        if not self.queue.owns_market_delivery_claim(job):
+            self.last_run_details.append(self.job_detail(job, "deferred", "price notification claim has changed"))
+            return True
         if job.attempts < 2:
             return False
-        current = self.queue.get(job.job_id)
-        if current and current.status in {"done", "suppressed", "superseded"}:
-            return True
         receipt = self.queue.verified_market_delivery_receipt(job)
         if not receipt:
             return False

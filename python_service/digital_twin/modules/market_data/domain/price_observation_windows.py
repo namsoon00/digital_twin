@@ -160,9 +160,11 @@ def advance_paths(current, previous):
             result[symbol] = {**old, "version": VERSION, "status": status}
             continue
         old_rows = old.get("points") or []
-        if old_rows and point["at"] <= old_rows[-1]["at"]:
+        at = quote_clock(point["at"])
+        prior_at = quote_clock(old_rows[-1]["at"]) if old_rows else None
+        if prior_at and at <= prior_at:
             last = old_rows[-1]
-            status = ("out-of-order-source" if point["at"] < last["at"] else
+            status = ("out-of-order-source" if at < prior_at else
                       "unchanged-source" if point["price"] == last["price"] else "source-revision-without-new-clock")
             result[symbol] = {**old, "status": status}
             continue
@@ -175,7 +177,7 @@ def advance_paths(current, previous):
         if not rows:
             old_item = earlier_positions.get(symbol, ({}, ""))[0]
             seed, _ = source_point(old_item, previous.get("generatedAt"))
-            if seed and scope_for(old_item, seed, basis_boundary(current, symbol, old_item)) == scope and seed["at"] < point["at"]:
+            if seed and scope_for(old_item, seed, basis_boundary(current, symbol, old_item)) == scope and quote_clock(seed["at"]) < at:
                 rows = [seed]
         if rows and (parse_timestamp(point["at"]) - parse_timestamp(rows[-1]["at"])).total_seconds() > MAX_GAP_SECONDS:
             rows = []  # No short-window claim across missing observations or reopening.
@@ -204,7 +206,7 @@ def price_windows(path):
         if not eligible:
             continue
         start = eligible[-1]
-        points = [r for r in rows if r["at"] >= start["at"]]
+        points = rows[rows.index(start):]
         if any((parse_timestamp(b["at"]) - parse_timestamp(a["at"])).total_seconds() > MAX_GAP_SECONDS
                for a, b in zip(points, points[1:])):
             continue

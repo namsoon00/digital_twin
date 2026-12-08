@@ -151,7 +151,8 @@ def admit_transition(event, previous):
         accepted = False
     if old.get("episodeId") and old.get("episodeId") != transition.get("episodeId") and transition.get("stage") not in {"initial", "reversed"}:
         accepted = False
-    if old.get("lastObservedAt", "") > transition.get("observedAt", ""):
+    old_at, proposed_at = quote_clock(old.get("lastObservedAt")), quote_clock(transition.get("observedAt"))
+    if old_at and proposed_at and old_at > proposed_at:
         accepted = False
     observation = (event.metadata or {}).get("marketObservation") or {}
     witness = observation.get("quoteWitness") or {}

@@ -18,7 +18,7 @@ PUBLIC_DATA_STOCK_PRICE_ENDPOINT = (
 )
 PUBLIC_DATA_STOCK_PRICE_PAGE = "https://www.data.go.kr/data/15094808/openapi.do"
 PUBLIC_DATA_SECURITY_MASTER_ENDPOINT = (
-    "https://apis.data.go.kr/1160100/service/GetKrxListedInfoService/getItemInfo"
+    "https://apis.data.go.kr/1160100/GetKrxListedInfoService_V2/getItemInfo_V2"
 )
 PUBLIC_DATA_SECURITY_MASTER_PAGE = "https://www.data.go.kr/data/15094775/openapi.do"
 PUBLIC_DATA_MARKET_INDEX_ENDPOINT = (

@@ -623,7 +623,7 @@ class ExternalDataPlatformTest(unittest.TestCase):
         self.assertEqual("official-daily-reference", transition.change_type)
 
     def test_public_data_security_master_normalizes_krx_code_and_plans_bounded_followups(self):
-        adapter = PublicDataPortalSecurityMasterAdapter(lambda *_args: {
+        payload = {
             "response": {
                 "header": {"resultCode": "00", "resultMsg": "NORMAL SERVICE."},
                 "body": {
@@ -639,7 +639,16 @@ class ExternalDataPlatformTest(unittest.TestCase):
                     }]},
                 },
             }
-        })
+        }
+
+        def fetcher(url, _headers, _timeout):
+            request = urllib.parse.urlsplit(url)
+            self.assertEqual("apis.data.go.kr", request.hostname)
+            self.assertEqual("/1160100/GetKrxListedInfoService_V2/getItemInfo_V2", request.path)
+            self.assertEqual(["005930"], urllib.parse.parse_qs(request.query).get("likeSrtnCd"))
+            return payload
+
+        adapter = PublicDataPortalSecurityMasterAdapter(fetcher)
         observation = adapter.fetch(
             replace(self.public_data_job(), dataset_id=adapter.descriptor.dataset_id, priority=58),
             {"publicDataPortalServiceKey": "configured"},

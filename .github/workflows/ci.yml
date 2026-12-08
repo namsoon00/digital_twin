@@ -75,6 +75,14 @@ jobs:
         if: ${{ inputs.suite != 'full' }}
         run: npm test
 
+      - name: Verify market quote and delivery regressions
+        if: ${{ inputs.suite != 'full' }}
+        run: >-
+          npm run test:focus --
+          test_notification_message_roles.py
+          test_notification_delivery_reliability.py
+          test_market_source_refresh.py
+
       - name: Run full release checks
         if: ${{ inputs.suite == 'full' }}
         run: npm run test:full

@@ -6,7 +6,8 @@ from .observation_market_snapshot import clock, decimal, market_snapshot_section
 from .price_movement_presentation import amount_text, price_context_lines, price_movement_headline
 
 
-VERSION = "price-current-snapshot-v1"
+LEGACY_VERSION = "price-current-snapshot-v1"
+VERSION = "price-current-snapshot-v2"
 PRESENTATION_VERSION = "price-current-presentation-v2"
 FIELDS = {
     "current_price": "currentPrice", "trade_strength": "tradeStrength", "volume": "volume",
@@ -35,10 +36,19 @@ def price_current_snapshot(item, *, account_id, role, captured_at, effect, volum
     # The selected quote owns its clock and daily return; another feed's
     # coverage cannot lend observation authority to a default zero.
     daily = numeric(item.get("change_rate")) if item.get("price_change_usable") is True else None
-    if daily is not None:
+    close = numeric(item.get("previous_close"))
+    price = facts.get("currentPrice")
+    if daily is not None and close and close > 0 and price and abs((price / close - 1) * 100 - daily) > 0.015:
+        daily = None
+    daily_evidence = None
+    if daily is not None and item.get("source_as_of") and item.get("quote_source"):
         facts["priceChangeRate"] = daily
+        daily_evidence = {"price": price, "rate": daily, "currency": facts["currency"],
+                          "quoteAsOf": item["source_as_of"], "quoteSource": item["quote_source"],
+                          "previousClose": close if close and close > 0 else None,
+                          "basis": item.get("price_change_basis") or "provider-reported-change-rate"}
     coverage["price"] = {"sourceAsOf": item.get("source_as_of"),
-                         "observedFields": ["currentPrice"] + (["priceChangeRate"] if daily is not None else [])}
+                         "observedFields": ["currentPrice"] + (["priceChangeRate"] if daily_evidence else [])}
     for days in (5, 20, 60):
         average = numeric(item.get("ma" + str(days)))
         price = numeric(item.get("current_price"))
@@ -56,7 +66,7 @@ def price_current_snapshot(item, *, account_id, role, captured_at, effect, volum
     return {"version": VERSION, "accountId": account_id, "symbol": item.get("symbol"), "role": role,
             "capturedAt": captured_at, "observedAt": item.get("source_as_of") or "",
             "source": item.get("quote_source") or "", "market": item.get("market"),
-            "indicatorAsOf": item.get("indicator_as_of") or "",
+            "indicatorAsOf": item.get("indicator_as_of") or "", "dailyQuoteEvidence": daily_evidence,
             "marketSignalCoverage": coverage, "facts": [{"id": key, "value": value} for key, value in facts.items()
                                                          if value is not None]}
 
@@ -67,7 +77,7 @@ def price_current_content(context, account_id, symbol, *, detail=False):
     observation = context.get("marketObservation") or {}
     facts = {r["id"]: r.get("value") for r in snapshot.get("facts") or []}
     witness = observation.get("quoteWitness") or {}
-    if (snapshot.get("version") != VERSION or snapshot.get("accountId") != account_id
+    if (snapshot.get("version") not in {LEGACY_VERSION, VERSION} or snapshot.get("accountId") != account_id
             or snapshot.get("symbol") != symbol or not symbol
             or witness.get("symbol") != symbol
             or not snapshot.get("observedAt")
@@ -76,6 +86,17 @@ def price_current_content(context, account_id, symbol, *, detail=False):
             or facts.get("currency") != witness.get("currency")
             or snapshot.get("observedAt") != witness.get("source_as_of")):
         return None
+    if snapshot["version"] == VERSION:
+        evidence = snapshot.get("dailyQuoteEvidence") or {}
+        rate, close = numeric(evidence.get("rate")), numeric(evidence.get("previousClose"))
+        if (rate is None or rate != numeric(facts.get("priceChangeRate"))
+                or evidence.get("price") != facts.get("currentPrice")
+                or evidence.get("currency") != facts.get("currency")
+                or evidence.get("quoteAsOf") != witness.get("source_as_of")
+                or evidence.get("quoteSource") != witness.get("quote_source")
+                or (close and close > 0 and abs((facts["currentPrice"] / close - 1) * 100 - rate) > 0.015)):
+            facts.pop("priceChangeRate", None)
+            snapshot = {**snapshot, "facts": [r for r in snapshot["facts"] if r["id"] != "priceChangeRate"]}
     currency = str(facts.get("currency") or "")
     movement = context.get("priceMovement") or {}
     change = numeric(observation.get("changePct"))
@@ -86,6 +107,8 @@ def price_current_content(context, account_id, symbol, *, detail=False):
         label = {"price-movement-start": "이번 변동 시작", "last-outbox-alert": "직전 시세 알림에 기록한 가격",
                  "initial-observation": "초기 관측 기준", "last-reasoning-candidate": "직전 분석 요청 기준"}.get(
                      observation.get("baselineKind"), "직전 저장 기준")
+        if snapshot["version"] == VERSION and observation.get("baselineKind") == "last-outbox-alert":
+            label = "직전 알림 등록 기준가"
         if observation.get("baselineObservedAt"):
             baseline_clock = clock(observation["baselineObservedAt"])
             if baseline_clock != "기준 시각 미확인":

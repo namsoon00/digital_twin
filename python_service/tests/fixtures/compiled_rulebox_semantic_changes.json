@@ -56,9 +56,9 @@
   },
   "domain": {
     "modules/market_data/domain/monitoring.py::RealtimeMonitor": {
-      "hash": "9004b27a0757b9c68afcaede0c1f2ab1eabaeb898fa214af376b2b41296089f9",
+      "hash": "6bb84abf613a9124459248c9a73827c57520ce397801a8531b08a5dea8cc89cc",
       "previousHash": "c75f6ea9aaa8d5382c688fbc214460829ff4c045835b5f83ebd7c529d1c78103",
-      "reason": "Owner-approved compiled RuleBox execution, immutable release admission and backend-explicit proof. Native proof flags remain false. Verified by test_compiled_rulebox, test_compiled_rulebox_projection, test_compiled_rulebox_release and real MySQL test_compiled_rulebox_transactions."
+      "reason": "Owner-approved compiled RuleBox execution, immutable release admission and backend-explicit proof. Native proof flags remain false. Verified by test_compiled_rulebox, test_compiled_rulebox_projection, test_compiled_rulebox_release and real MySQL test_compiled_rulebox_transactions. Quote observations require the same trade date, session, source, currency and adjustment basis, and identify the saved anchor clock. Verified by test_notification_message_roles and test_smart_price_observations."
     },
     "modules/notifications/domain/notification_reasoning_report.py::_validation_checks": {
       "hash": "b0d363be09175ffb46b80b539700fa64085f7590ffb8d829fc6e192a9c63bf95",

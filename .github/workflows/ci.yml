@@ -21,7 +21,7 @@ permissions:
 jobs:
   smoke:
     name: Development validation
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.suite == 'full' && 30 || 10 }}
     services:
       mysql:
@@ -62,17 +62,26 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.9"
+          # The checked-in AST fingerprints predate Python 3.12 syntax nodes.
+          python-version: "3.11"
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
       - name: Install Python dependencies
-        run: python3 -m pip install --user pymysql typedb-driver==3.12.0 websockets==15.0.1
+        run: python -m pip install pymysql typedb-driver==3.12.0 websockets==15.0.1
 
       - name: Run quick checks
         if: ${{ inputs.suite != 'full' }}
         run: npm test
+
+      - name: Verify market quote and delivery regressions
+        if: ${{ inputs.suite != 'full' }}
+        run: >-
+          npm run test:focus --
+          test_notification_message_roles.py
+          test_notification_delivery_reliability.py
+          test_market_source_refresh.py
 
       - name: Run full release checks
         if: ${{ inputs.suite == 'full' }}

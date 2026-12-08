@@ -5,7 +5,7 @@ from digital_twin.modules.notifications.contracts import price_movement_lines, p
 from digital_twin.modules.portfolio.contracts import AlertEvent
 from .price_observation_episodes import enabled, policy, advance_episodes, VERSION
 from .price_observation_windows import finite, positions
-from .market_observations import quote_witness
+from .market_observations import quote_witness, scoped_quote_witness
 from .price_observation_context import advance_price_context
 from .volume_observation import position_volume_pace_snapshot
 
@@ -97,11 +97,12 @@ def smart_market_observations(snapshot, previous, legacy_events, settings):
         # A compact source witness proves the path used for this transition.
         movement["sourcePath"] = deepcopy(paths[symbol])
         observation = {"observationOnly": True, "baselinePrice": movement["anchorPrice"],
-            "baselineKind": "price-movement-start", "currentPrice": movement["currentPrice"],
+            "baselineKind": "price-movement-start", "baselineObservedAt": movement["anchorAt"],
+            "currentPrice": movement["currentPrice"],
             "changePct": movement["changePct"], "direction": movement["direction"], "currency": currency,
             "source": source, "subjectRole": role, "thresholdPct": movement["trigger"]["thresholdPct"],
             "deliveryThresholdPct": movement["trigger"]["thresholdPct"],
-            "quoteWitness": quote_witness(item, snapshot.generated_at)}
+            "quoteWitness": scoped_quote_witness(item, current)}
         result = [event for event in result if event.symbol != symbol]
         result.append(AlertEvent(snapshot.account_id, snapshot.account_label, "WATCH", "marketObservation",
             ":".join([snapshot.account_id, "price-movement", movement["episodeId"], str(movement["sequence"])]),

@@ -2,8 +2,9 @@
 from copy import deepcopy
 import hashlib
 import json
+from math import isclose
 
-from .price_observation_windows import STATE_KEY as PATHS, advance_paths, price_windows, positions, finite
+from .price_observation_windows import STATE_KEY as PATHS, advance_paths, price_windows, positions, finite, quote_clock
 from .market_time_series import parse_timestamp
 
 VERSION = "price-movement-episode-v1"
@@ -150,14 +151,41 @@ def admit_transition(event, previous):
         accepted = False
     if old.get("episodeId") and old.get("episodeId") != transition.get("episodeId") and transition.get("stage") not in {"initial", "reversed"}:
         accepted = False
-    if old.get("lastObservedAt", "") > transition.get("observedAt", ""):
+    old_at, proposed_at = quote_clock(old.get("lastObservedAt")), quote_clock(transition.get("observedAt"))
+    if old_at and proposed_at and old_at > proposed_at:
         accepted = False
+    observation = (event.metadata or {}).get("marketObservation") or {}
+    witness = observation.get("quoteWitness") or {}
+    if witness.get("priceBasis"):
+        scope = witness["priceBasis"]
+        captured_path = transition.get("sourcePath") or {}
+        captured_points = captured_path.get("points") or []
+        anchor_at, observed_at = quote_clock(transition.get("anchorAt")), quote_clock(transition.get("observedAt"))
+        anchor, current = finite(transition.get("anchorPrice")), finite(transition.get("currentPrice"))
+        change = finite(transition.get("changePct"))
+        anchored_in_path = any(quote_clock(point.get("at")) == anchor_at and finite(point.get("price")) == anchor
+                               for point in captured_points)
+        retained_anchor = (old.get("episodeId") == transition.get("episodeId") and old.get("scope") == scope
+                           and quote_clock(old.get("anchorAt")) == anchor_at and finite(old.get("anchorPrice")) == anchor)
+        accepted = bool(accepted and scope == transition.get("scope") == captured_path.get("scope")
+                        and anchor_at and observed_at and anchor_at < observed_at
+                        and observed_at == quote_clock(witness.get("source_as_of"))
+                        and captured_points and quote_clock(captured_points[-1].get("at")) == observed_at
+                        and current and current == finite(witness.get("current_price")) == finite(captured_points[-1].get("price"))
+                        and anchor and anchor > 0 and (anchored_in_path or retained_anchor)
+                        and change is not None and isclose(change, (current / anchor - 1) * 100, abs_tol=1e-9)
+                        and current == observation.get("currentPrice") and anchor == observation.get("baselinePrice")
+                        and change == observation.get("changePct"))
     # Another worker can persist a newer quiet quote without opening an episode.
     # Its path still invalidates an older initial candidate.
     path = ((previous.get("metadata") or {}).get(PATHS) or {}).get(event.symbol) or {}
     points = path.get("points") or []
-    if points and points[-1]["at"] > transition.get("observedAt", ""):
-        accepted = False
+    if points:
+        latest_at = quote_clock(points[-1]["at"])
+        proposed_at = quote_clock(transition.get("observedAt"))
+        if latest_at and proposed_at and (latest_at > proposed_at or
+                                         (latest_at == proposed_at and points[-1]["price"] != transition.get("currentPrice"))):
+            accepted = False
     return {"accepted": accepted, "symbol": event.symbol,
             "reasonCode": "price-movement-transition" if accepted else "stale-price-movement-transition"}
 

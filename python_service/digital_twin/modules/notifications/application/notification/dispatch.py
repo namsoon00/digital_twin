@@ -5,7 +5,7 @@ from copy import deepcopy
 import hashlib
 from contextlib import nullcontext
 
-from digital_twin.modules.notifications.domain.message_types import AI_CUSTOMER_DELIVERY_MESSAGE_TYPES, AI_RESEARCH_DELIVERY_MESSAGE_TYPES, AI_OBSERVATION_DIAGNOSTIC, ONTOLOGY_REASONING_QUEUE, is_operations_delivery_message_type
+from digital_twin.modules.notifications.domain.message_types import AI_CUSTOMER_DELIVERY_MESSAGE_TYPES, AI_RESEARCH_DELIVERY_MESSAGE_TYPES, AI_OBSERVATION_DIAGNOSTIC, MARKET_OBSERVATION, ONTOLOGY_REASONING_QUEUE, is_operations_delivery_message_type
 from digital_twin.modules.notifications.domain.notifications import NotificationJob
 from digital_twin.modules.notifications.domain.relation_follow_up import delivery_snapshot
 from digital_twin.modules.notifications.domain.delivery_suppression import NotificationDeliverySuppressed
@@ -116,6 +116,9 @@ class NotificationDispatchService:
             "renderedMessageStatus": "complete" if len(message_bytes) <= 65536 else "oversize-hash-only",
             "inferenceGenerationId": context.get("inferenceGenerationId") or "",
             "deliveryBaseline": context.get("investmentInsightDeliveryHistory") or {}}
+        if job.message_type == MARKET_OBSERVATION:
+            rendered_audit["priceCurrentDetailText"] = str(context.get("priceCurrentDetailText") or "")[:65536]
+            rendered_audit["marketObservationQuote"] = (context.get("marketObservation") or {}).get("quoteWitness") or {}
         if context.get("notificationConversation"):
             rendered_audit["notificationConversation"] = context["notificationConversation"]
         if context.get("finalRuleEvidenceQuality"):

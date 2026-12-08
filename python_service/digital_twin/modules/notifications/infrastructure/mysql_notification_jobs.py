@@ -1022,10 +1022,11 @@ class MySQLNotificationJobStore(RuleSourceRecheckStore, PriceMetricsStore, Diagn
     ) -> None:
         stamp = utc_now()
         status = "delivered" if delivered else "failed"
+        open_attempt = " AND status = 'started'" if job.message_type == MARKET_OBSERVATION else ""
         with self.transaction() as connection:
             connection.execute(
                 "UPDATE notification_delivery_attempts SET provider = %s, status = %s, reason = %s, "
-                "metadata_json = %s, completed_at = %s WHERE attempt_id = %s AND job_id = %s AND status = 'started'",
+                "metadata_json = %s, completed_at = %s WHERE attempt_id = %s AND job_id = %s" + open_attempt,
                 (
                     str(provider or "")[:191],
                     status,

@@ -815,20 +815,28 @@ class NewsCollectionRunner:
         budget_seconds = self.run_budget_seconds()
         started = self.monotonic_fn()
         budget_exhausted = False
+        collect_target = self.gateway.collect_for_target
+        try:
+            supports_time_budget = "time_budget_seconds" in inspect.signature(collect_target).parameters
+        except (TypeError, ValueError):
+            supports_time_budget = False
         for index, target in enumerate(targets):
-            if self.monotonic_fn() - started >= budget_seconds:
+            remaining = started + budget_seconds - self.monotonic_fn()
+            if remaining <= 0:
                 budget_exhausted = True
                 deferred_symbols = [item.symbol for item in targets[index:]]
                 break
             if index and self.rate_limit_seconds():
-                self.sleep_fn(self.rate_limit_seconds())
-            if self.monotonic_fn() - started >= budget_seconds:
+                self.sleep_fn(min(self.rate_limit_seconds(), remaining))
+            remaining = started + budget_seconds - self.monotonic_fn()
+            if remaining <= 0:
                 budget_exhausted = True
                 deferred_symbols = [item.symbol for item in targets[index:]]
                 break
             processed_symbols.append(target.symbol)
             try:
-                items, target_statuses = self.gateway.collect_for_target(target)
+                collection_options = {"time_budget_seconds": remaining} if supports_time_budget else {}
+                items, target_statuses = collect_target(target, **collection_options)
                 audience = getattr(self, "_target_roles", {}).get(target.normalized_symbol(), "watchlist")
                 for item in items:
                     if not isinstance(item, ResearchEvidence):

@@ -1746,12 +1746,22 @@ class NewsCollectionScheduler:
 
     def run_forever(self) -> None:
         install_stop_handlers(self.stop)
-        print("Python news collector started. interval=" + str(self.interval_seconds) + "s")
+        if hasattr(os, "nice"):
+            try:
+                os.nice(max(0, 15 - os.nice(0)))
+            except OSError as error:
+                print("News collector priority adjustment unavailable. errno=" + str(error.errno), flush=True)
+        print("Python news collector started. interval=" + str(self.interval_seconds) + "s", flush=True)
         while self.running:
             started = time.monotonic()
             try:
                 result = self.runner.run_once()
                 health = result.get("pipelineHealth") if isinstance(result.get("pipelineHealth"), dict) else {}
+                statuses = [row for row in result.get("statuses") or [] if isinstance(row, dict)]
+                parse_timeouts = sum(int(row.get("pageParseTimeoutCount") or 0) for row in statuses)
+                parse_errors = sum(int(row.get("pageParseErrorCount") or 0) for row in statuses)
+                parse_deferred = sum(int(row.get("pageParseDeferredCount") or 0) for row in statuses)
+                oversized_pages = sum(int(row.get("pageResponseTooLargeCount") or 0) for row in statuses)
                 print(
                     "News collection "
                     + str(result.get("status"))
@@ -1766,7 +1776,15 @@ class NewsCollectionScheduler:
                     + " providerFailures="
                     + str(health.get("providerFailureCount") or 0)
                     + " suppressedProviders="
-                    + str(health.get("providerSuppressedCount") or 0),
+                    + str(health.get("providerSuppressedCount") or 0)
+                    + " sampledParseTimeouts="
+                    + str(parse_timeouts)
+                    + " sampledParseErrors="
+                    + str(parse_errors)
+                    + " sampledParseDeferrals="
+                    + str(parse_deferred)
+                    + " sampledOversizedPages="
+                    + str(oversized_pages),
                     flush=True,
                 )
             except Exception as error:  # noqa: BLE001 - long-running collector must continue after provider failures.

@@ -1,3 +1,5 @@
+import io
+import subprocess
 import sys
 import threading
 import unittest
@@ -38,6 +40,106 @@ from digital_twin.modules.news_intelligence.application.normalize_sources import
 
 
 class NewsCollectionQualityTests(unittest.TestCase):
+    def test_parallel_news_requests_share_the_remaining_collection_budget(self):
+        gateway = NewsSourceGateway({
+            "newsCollectionBoundedParallelEnabled": "1",
+            "newsCollectionInternationalProviders": "google_rss_us,yahoo_finance,yahoo_search",
+        })
+        target = NewsCollectionTarget("AAPL", "Apple", "US", "USD", "technology")
+        gateway.primary_minimum_items = lambda: 1
+        with patch.object(gateway, "fetch_provider", return_value=[]) as fetch:
+            _, statuses = gateway.collect_for_target(target, time_budget_seconds=0.0)
+        fetch.assert_not_called()
+        self.assertEqual(3, len(statuses))
+        self.assertEqual({"time-budget-exhausted"}, {row["status"] for row in statuses})
+        self.assertTrue(all(row["providerSuppressed"] for row in statuses))
+
+    def test_parallel_feed_uses_its_remaining_time_for_network_io(self):
+        gateway = NewsSourceGateway({
+            "newsCollectionBoundedParallelEnabled": "1",
+            "newsCollectionInternationalProviders": "google_rss_us,yahoo_finance",
+        })
+        target = NewsCollectionTarget("AAPL", "Apple", "US", "USD", "technology")
+        with patch.object(news_sources, "default_text_fetcher", return_value="<rss><channel/></rss>") as fetch:
+            _, statuses = gateway.collect_for_target(target, time_budget_seconds=2.0)
+        self.assertEqual(2, fetch.call_count)
+        self.assertTrue(all(0.0 < call.kwargs["timeout"] <= 2.0 for call in fetch.call_args_list))
+        self.assertTrue(all(row.get("parallelBatch") for row in statuses))
+
+    def test_news_response_cap_applies_without_curl(self):
+        for limit in (3, 4):
+            with self.subTest(limit=limit), patch.object(news_sources, "NEWS_RESPONSE_LIMIT_BYTES", limit):
+                response = io.BytesIO(b"data")
+                response.headers = SimpleNamespace(get_content_charset=lambda: "utf-8")
+                with patch.object(news_sources, "curl_fetch_bytes", return_value=None), patch.object(
+                    news_sources.urllib.request, "urlopen", return_value=response
+                ):
+                    if limit == 3:
+                        with self.assertRaises(news_sources.NewsResponseTooLarge):
+                            news_sources.default_text_fetcher("https://example.com/news")
+                    else:
+                        self.assertEqual("data", news_sources.default_text_fetcher("https://example.com/news"))
+
+    def test_stalled_article_parse_is_terminated_in_a_provider_thread(self):
+        gateway = NewsSourceGateway(fetch_text=lambda *_args: "<article>Example</article>")
+        real_run = subprocess.run
+        outcomes = []
+
+        def run_stalled(_command, **options):
+            self.assertEqual(0.2, options["timeout"])
+            return real_run([sys.executable, "-c", "import time; time.sleep(30)"], **options)
+
+        def collect_page():
+            gateway.reset_provider_diagnostics()
+            content = gateway.article_content_for_url("https://example.com/slow-page")
+            outcomes.append((content, gateway.current_provider_diagnostics()["pageParseTimeoutCount"]))
+
+        with patch.object(news_sources, "ARTICLE_PARSE_TIMEOUT_SECONDS", 0.2), patch.object(
+            news_sources.subprocess, "run", side_effect=run_stalled
+        ):
+            thread = threading.Thread(target=collect_page, daemon=True)
+            thread.start()
+            thread.join(3)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(1, len(outcomes))
+        self.assertEqual("", outcomes[0][0]["text"])
+        self.assertEqual(1, outcomes[0][1])
+        content = gateway.parse_news_page('<meta name="publisher" content="Working News">', "https://example.com")
+        self.assertEqual("Working News", content["publisher"])
+
+    def test_article_parse_budget_deferral_does_not_cache_a_failed_body(self):
+        html = '<article><p>The company reported new results and published a detailed financial outlook.</p></article>'
+        gateway = NewsSourceGateway(fetch_text=lambda *_args: html)
+        gateway.reset_provider_diagnostics()
+        url = "https://example.com/story"
+        with patch.object(news_sources, "NEWS_PAGE_PARSE_BUDGET_SECONDS", 0):
+            self.assertEqual("", gateway.article_content_for_url(url)["text"])
+        self.assertEqual(1, gateway.current_provider_diagnostics()["pageParseDeferredCount"])
+        self.assertIn("published a detailed financial outlook", gateway.article_content_for_url(url)["text"])
+
+    def test_article_metadata_reads_reordered_attributes_and_decodes_entities(self):
+        markup = (
+            '<meta content="테스트 &amp; 뉴스" property="og:site_name" />'
+            '<link href="/story?id=7&amp;edition=us" rel="alternate CANONICAL">'
+        )
+        self.assertEqual(
+            {"canonicalUrl": "https://news.example/story?id=7&edition=us", "publisher": "테스트 & 뉴스"},
+            article_metadata_from_html(markup, "https://news.example/feed"),
+        )
+
+    def test_article_metadata_uses_json_ld_when_tag_is_missing_required_attribute(self):
+        markup = (
+            '<link href="/print" rel="alternate"><link rel="canonical">'
+            '<meta content="Article summary" name="description"><meta name="publisher">'
+            '<script type="application/ld+json">'
+            '{"@type":"NewsArticle","publisher":{"name":"Example News"},"mainEntityOfPage":{"@id":"/story"}}'
+            '</script>'
+        )
+        self.assertEqual(
+            {"canonicalUrl": "https://news.example/story", "publisher": "Example News"},
+            article_metadata_from_html(markup, "https://news.example/feed"),
+        )
+
     def test_newsview_span_body_excludes_surrounding_headlines(self):
         paragraphs = [
             "테스트전자는 신규 공장의 생산 일정을 발표하고 내년부터 제품을 공급한다고 설명했다.",

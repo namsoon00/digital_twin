@@ -3,8 +3,8 @@ import json
 import re
 import shutil
 import signal
-import socket
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 import digital_twin.modules.news_intelligence.domain.news_analysis as news_domain
@@ -24,6 +25,7 @@ from digital_twin.modules.news_intelligence.domain.investment_research import Ne
 from digital_twin.modules.market_data.domain.market_data import number
 from digital_twin.modules.portfolio.domain.portfolio import utc_now_iso
 from .external_signal_utils import (
+    ExternalCallDeferred,
     ExternalCircuitOpen,
     ExternalRateLimited,
     external_call_target,
@@ -34,13 +36,17 @@ from .external_signal_utils import (
 JsonFetcher = Callable[[str, Dict[str, str]], object]
 TextFetcher = Callable[[str, Dict[str, str]], str]
 PostTextFetcher = Callable[[str, bytes, Dict[str, str]], str]
-TAG_RE = re.compile(r"<[^>]+>")
+TAG_RE = re.compile(r"<[^<>]+>")
 JSON_LD_SCRIPT_RE = re.compile(
     r"<script\b[^>]*\btype\s*=\s*(['\"])application/ld\+json(?:;[^'\"]*)?\1[^>]*>(.*?)</script\s*>",
     flags=re.IGNORECASE | re.DOTALL,
 )
 DISABLED_VALUES = {"0", "false", "no", "off", "disabled"}
 ARTICLE_TEXT_LIMIT = 5000
+NEWS_RESPONSE_LIMIT_BYTES = 4 * 1024 * 1024
+ARTICLE_PARSE_TIMEOUT_SECONDS = 2.0
+NEWS_PAGE_PARSE_WINDOW_SECONDS = 60.0
+NEWS_PAGE_PARSE_BUDGET_SECONDS = 8.0
 DEFAULT_NEWS_COLLECTION_PROVIDERS = ["google_rss_us", "yahoo_search", "yahoo_finance"]
 DEFAULT_KOREAN_NEWS_COLLECTION_PROVIDERS = ["google_rss_kr", "yahoo_search", "yahoo_finance"]
 KOREAN_ONLY_NEWS_PROVIDER_NAMES = {"google_rss_kr", "google_news_kr", "rss_kr", "kr"}
@@ -65,7 +71,15 @@ GOOGLE_NEWS_BODY_NOISE = [
 ]
 
 
-class NewsProviderTimeout(TimeoutError):
+class NewsProviderTimeout(ExternalCallDeferred):
+    pass
+
+
+class NewsResponseTooLarge(ValueError):
+    pass
+
+
+class NewsPageParseDeferred(RuntimeError):
     pass
 
 
@@ -77,6 +91,14 @@ def provider_empty_status(diagnostics: Dict[str, int]) -> str:
         return "no-candidates"
     if int(diagnostics.get("googleOriginalUrlResolveFailedCount") or 0) > 0:
         return "article-original-url-unavailable"
+    if int(diagnostics.get("pageParseTimeoutCount") or 0) > 0:
+        return "article-body-parse-timeout"
+    if int(diagnostics.get("pageParseErrorCount") or 0) > 0:
+        return "article-body-parse-error"
+    if int(diagnostics.get("pageResponseTooLargeCount") or 0) > 0:
+        return "article-body-response-too-large"
+    if int(diagnostics.get("pageParseDeferredCount") or 0) > 0:
+        return "article-body-parse-deferred"
     if int(diagnostics.get("bodyMissingCount") or 0) > 0:
         return "article-body-unavailable"
     if int(diagnostics.get("googleOriginalUrlBudgetRejectedCount") or 0) > 0:
@@ -92,49 +114,60 @@ def provider_empty_status(diagnostics: Dict[str, int]) -> str:
     return "empty"
 
 
-def curl_fetch_bytes(url: str, headers: Dict[str, str] = None, timeout: float = 8.0):
+def curl_fetch_bytes(url: str, headers: Dict[str, str] = None, timeout: float = 8.0, data: Optional[bytes] = None):
     curl_path = shutil.which("curl")
     if not curl_path:
         return None
-    request_timeout = max(0.5, float(timeout or 8.0))
+    request_timeout = max(0.05, float(timeout or 8.0))
     command = [
         curl_path,
         "-fsSL",
         "--connect-timeout",
-        str(max(0.5, min(3.0, request_timeout))),
+        str(min(3.0, request_timeout)),
         "--max-time",
         str(request_timeout),
+        "--max-filesize",
+        str(NEWS_RESPONSE_LIMIT_BYTES),
     ]
     for key, value in (headers or {}).items():
         if key and value:
             command.extend(["-H", str(key) + ": " + str(value)])
+    if data is not None:
+        command.extend(["--data-binary", "@-"])
     command.append(str(url or ""))
     completed = subprocess.run(
         command,
+        input=data,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        timeout=request_timeout + 1.0,
+        timeout=request_timeout + 0.2,
     )
+    if completed.returncode == 63 or len(completed.stdout) > NEWS_RESPONSE_LIMIT_BYTES:
+        raise NewsResponseTooLarge("News source exceeded its response size limit")
     if completed.returncode != 0:
         message = completed.stderr.decode("utf-8", errors="replace").strip() or "curl request failed"
         raise urllib.error.URLError(message[:180])
     return completed.stdout
 
 
-@contextmanager
-def socket_default_timeout(seconds: float):
-    timeout = max(0.5, float(seconds or 8.0))
-    previous = socket.getdefaulttimeout()
-    socket.setdefaulttimeout(timeout)
-    try:
-        yield
-    finally:
-        socket.setdefaulttimeout(previous)
+def read_news_response(response) -> bytes:
+    raw_bytes = response.read(NEWS_RESPONSE_LIMIT_BYTES + 1)
+    if len(raw_bytes) > NEWS_RESPONSE_LIMIT_BYTES:
+        raise NewsResponseTooLarge("News source exceeded its response size limit")
+    return raw_bytes
+
+
+def remaining_request_timeout(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining < 0.05:
+        raise NewsProviderTimeout("News request time budget exhausted before fallback")
+    return remaining
 
 
 def default_json_fetcher(url: str, headers: Dict[str, str] = None, timeout: float = 8.0) -> object:
     request = urllib.request.Request(url, headers=headers or {})
-    request_timeout = max(0.5, float(timeout or 8.0))
+    request_timeout = max(0.05, float(timeout or 8.0))
+    deadline = time.monotonic() + request_timeout
     try:
         raw_bytes = curl_fetch_bytes(url, headers, request_timeout)
     except urllib.error.URLError:
@@ -142,35 +175,37 @@ def default_json_fetcher(url: str, headers: Dict[str, str] = None, timeout: floa
     if raw_bytes is not None:
         raw = raw_bytes.decode("utf-8", errors="replace")
         return json.loads(raw) if raw else {}
-    with socket_default_timeout(request_timeout):
-        with urllib.request.urlopen(request, timeout=request_timeout) as response:
-            raw = response.read().decode("utf-8")
-            return json.loads(raw) if raw else {}
+    with urllib.request.urlopen(request, timeout=remaining_request_timeout(deadline)) as response:
+        raw = read_news_response(response).decode("utf-8")
+    return json.loads(raw) if raw else {}
 
 
 def default_text_fetcher(url: str, headers: Dict[str, str] = None, timeout: float = 8.0) -> str:
     request = urllib.request.Request(url, headers=headers or {})
-    request_timeout = max(0.5, float(timeout or 8.0))
+    request_timeout = max(0.05, float(timeout or 8.0))
+    deadline = time.monotonic() + request_timeout
     try:
         raw_bytes = curl_fetch_bytes(url, headers, request_timeout)
     except urllib.error.URLError:
         raw_bytes = None
     if raw_bytes is not None:
         return raw_bytes.decode("utf-8", errors="replace")
-    with socket_default_timeout(request_timeout):
-        with urllib.request.urlopen(request, timeout=request_timeout) as response:
-            charset = response.headers.get_content_charset() or "utf-8"
-            return response.read().decode(charset, errors="replace")
+    with urllib.request.urlopen(request, timeout=remaining_request_timeout(deadline)) as response:
+        charset = response.headers.get_content_charset() or "utf-8"
+        return read_news_response(response).decode(charset, errors="replace")
 
 
 def default_post_text_fetcher(url: str, data: bytes, headers: Dict[str, str] = None, timeout: float = 8.0) -> str:
     """POST a small protocol payload when a news source exposes no direct article URL."""
-    request_timeout = max(0.5, float(timeout or 8.0))
+    request_timeout = max(0.05, float(timeout or 8.0))
+    deadline = time.monotonic() + request_timeout
+    raw_bytes = curl_fetch_bytes(url, headers, request_timeout, data=data)
+    if raw_bytes is not None:
+        return raw_bytes.decode("utf-8", errors="replace")
     request = urllib.request.Request(url, data=data, headers=headers or {})
-    with socket_default_timeout(request_timeout):
-        with urllib.request.urlopen(request, timeout=request_timeout) as response:
-            charset = response.headers.get_content_charset() or "utf-8"
-            return response.read().decode(charset, errors="replace")
+    with urllib.request.urlopen(request, timeout=remaining_request_timeout(deadline)) as response:
+        charset = response.headers.get_content_charset() or "utf-8"
+        return read_news_response(response).decode(charset, errors="replace")
 
 
 def news_source_for_url(url: str) -> str:
@@ -392,35 +427,50 @@ def json_ld_article_blocks(raw_html: object) -> List[str]:
     return blocks
 
 
+class _ArticleMetadataComplete(Exception):
+    pass
+
+
+class ArticleMetadataParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.canonical_url = ""
+        self.publisher = ""
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag == "link" and not self.canonical_url:
+            attributes = dict(attrs)
+            if "canonical" in (attributes.get("rel") or "").lower().split():
+                self.canonical_url = (attributes.get("href") or "").strip()
+        elif tag == "meta" and not self.publisher:
+            attributes = dict(attrs)
+            if any(
+                (attributes.get(key) or "").strip().lower() in {"article:publisher", "og:site_name", "publisher"}
+                for key in ("property", "name")
+            ):
+                self.publisher = (attributes.get("content") or "").strip()
+        else:
+            return
+        if self.canonical_url and self.publisher:
+            raise _ArticleMetadataComplete
+
+
 def article_metadata_from_html(raw_html: object, source_url: object = "") -> Dict[str, str]:
-    """Extract publisher and canonical URL without coupling to one news site."""
+    """Read metadata attributes from their own tag and use article JSON-LD as a fallback."""
     text = str(raw_html or "")
-    canonical_url = ""
-    publisher = ""
-    canonical_match = re.search(
-        r"<link\b[^>]*\brel\s*=\s*(['\"])[^'\"]*\bcanonical\b[^'\"]*\1[^>]*\bhref\s*=\s*(['\"])(.*?)\2",
-        text,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    if not canonical_match:
-        canonical_match = re.search(
-            r"<link\b[^>]*\bhref\s*=\s*(['\"])(.*?)\1[^>]*\brel\s*=\s*(['\"])[^'\"]*\bcanonical\b[^'\"]*\3",
-            text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        canonical_url = canonical_match.group(2) if canonical_match else ""
-    else:
-        canonical_url = canonical_match.group(3)
-    meta_patterns = (
-        (r"<meta\b[^>]*\b(?:property|name)\s*=\s*(['\"])(?:article:publisher|og:site_name|publisher)\1[^>]*\bcontent\s*=\s*(['\"])(.*?)\2", 3),
-        (r"<meta\b[^>]*\bcontent\s*=\s*(['\"])(.*?)\1[^>]*\b(?:property|name)\s*=\s*(['\"])(?:article:publisher|og:site_name|publisher)\3", 2),
-    )
-    for pattern, value_group in meta_patterns:
-        match = re.search(pattern, text, flags=re.IGNORECASE | re.DOTALL)
-        if match:
-            publisher = match.group(value_group).strip()
-            break
-    for match in JSON_LD_SCRIPT_RE.finditer(text):
+    parser = ArticleMetadataParser()
+    try:
+        parser.feed(text)
+        parser.close()
+    except _ArticleMetadataComplete:
+        pass
+    except AssertionError:
+        # A malformed declaration can stop HTMLParser after valid tags were collected.
+        pass
+    canonical_url = parser.canonical_url
+    publisher = parser.publisher
+    missing_metadata = not canonical_url or not publisher
+    for match in JSON_LD_SCRIPT_RE.finditer(text) if missing_metadata else ():
         try:
             payload = json.loads(html.unescape(match.group(2) or "").strip())
         except (TypeError, ValueError, json.JSONDecodeError):
@@ -432,16 +482,17 @@ def article_metadata_from_html(raw_html: object, source_url: object = "") -> Dic
                 continue
             node_publisher = node.get("publisher")
             if isinstance(node_publisher, dict):
-                publisher = publisher or str(node_publisher.get("name") or "").strip()
-            elif node_publisher:
-                publisher = publisher or str(node_publisher).strip()
+                node_publisher = node_publisher.get("name")
+            publisher = publisher or html.unescape(str(node_publisher or "")).strip()
             node_url = node.get("url") or node.get("mainEntityOfPage")
             if isinstance(node_url, dict):
                 node_url = node_url.get("@id") or node_url.get("url")
-            canonical_url = canonical_url or str(node_url or "").strip()
+            canonical_url = canonical_url or html.unescape(str(node_url or "")).strip()
+        if canonical_url and publisher:
+            break
     return {
-        "canonicalUrl": urllib.parse.urljoin(str(source_url or ""), html.unescape(canonical_url).strip()) if canonical_url else "",
-        "publisher": html.unescape(publisher).strip(),
+        "canonicalUrl": urllib.parse.urljoin(str(source_url or ""), canonical_url) if canonical_url else "",
+        "publisher": publisher,
     }
 
 
@@ -558,6 +609,9 @@ class NewsSourceGateway:
         self._provider_state_lock = threading.Lock()
         self._fetch_budget_lock = threading.Lock()
         self._article_body_cache_lock = threading.Lock()
+        self._article_parse_slot = threading.Lock()
+        self._article_parse_window_end = 0.0
+        self._article_parse_budget_used = 0.0
         self._article_body_cache: Dict[str, Dict[str, object]] = {}
         self._article_body_inflight: Dict[str, threading.Event] = {}
 
@@ -594,6 +648,10 @@ class NewsSourceGateway:
             "bodyCacheWaitCount": 0,
             "bodyMissingCount": 0,
             "bodyBudgetRejectedCount": 0,
+            "pageParseTimeoutCount": 0,
+            "pageParseErrorCount": 0,
+            "pageParseDeferredCount": 0,
+            "pageResponseTooLargeCount": 0,
             "googleOriginalUrlResolveAttemptCount": 0,
             "googleOriginalUrlResolvedCount": 0,
             "googleOriginalUrlResolveFailedCount": 0,
@@ -629,11 +687,13 @@ class NewsSourceGateway:
             # provider outage across the complete collection rotation.
             guard_target = "api.gdeltproject.org/provider" if source == "GDELT News" else external_call_target(url)
             if source == "GDELT News" and self.request_budget:
-                return self.request_budget.call(lambda: default_json_fetcher(url, headers, timeout=request_timeout))
+                return self.request_budget.call(
+                    lambda: default_json_fetcher(url, headers, timeout=self.provider_io_timeout(request_timeout))
+                )
             def request():
                 return guarded_external_call(
                     self.settings, source, guard_target,
-                    lambda: default_json_fetcher(url, headers, timeout=request_timeout),
+                    lambda: default_json_fetcher(url, headers, timeout=self.provider_io_timeout(request_timeout)),
                     state=NEWS_API_GUARD_STATE,
                     attempts=1 if source == "GDELT News" else 2,
                     rate_limit_seconds=0,
@@ -645,14 +705,15 @@ class NewsSourceGateway:
     def guarded_text_fetcher(self, timeout: float) -> TextFetcher:
         def fetch(url: str, headers: Dict[str, str] = None) -> str:
             source = news_source_for_url(url)
-            request_timeout = self.article_body_timeout_seconds() if self.is_article_body_request(headers) else timeout
+            article_request = self.is_article_body_request(headers)
+            request_timeout = self.article_body_timeout_seconds() if article_request else timeout
             return guarded_external_call(
                 self.settings,
                 source,
                 external_call_target(url),
-                lambda: default_text_fetcher(url, headers, timeout=request_timeout),
+                lambda: default_text_fetcher(url, headers, timeout=self.provider_io_timeout(request_timeout)),
                 state=NEWS_API_GUARD_STATE,
-                attempts=1 if source == "GDELT News" else 2,
+                attempts=1 if article_request or source == "GDELT News" else 2,
                 rate_limit_seconds=0,
             )
 
@@ -664,7 +725,7 @@ class NewsSourceGateway:
                 self.settings,
                 "Google News URL resolver",
                 external_call_target(url),
-                lambda: default_post_text_fetcher(url, data, headers, timeout=timeout),
+                lambda: default_post_text_fetcher(url, data, headers, timeout=self.provider_io_timeout(timeout)),
                 state=NEWS_API_GUARD_STATE,
                 attempts=1,
                 rate_limit_seconds=0,
@@ -790,27 +851,30 @@ class NewsSourceGateway:
         return int_setting(self.settings, "newsCollectionPrimaryMinimumItems", 2, 1, 20)
 
     @contextmanager
-    def provider_deadline(self, provider: str):
-        seconds = self.provider_timeout_seconds(provider)
-        can_alarm = threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer")
-        if not can_alarm or seconds <= 0:
-            yield
-            return
-        previous_handler = signal.getsignal(signal.SIGALRM)
-        previous_timer = signal.getitimer(signal.ITIMER_REAL)
-
-        def timeout_handler(_signum, _frame):
-            raise NewsProviderTimeout(str(provider) + " provider timeout after " + str(round(seconds, 2)) + "s")
-
-        signal.signal(signal.SIGALRM, timeout_handler)
-        signal.setitimer(signal.ITIMER_REAL, seconds)
+    def provider_deadline(self, provider: str, target_deadline: float):
+        previous_deadline = getattr(self._provider_diagnostics_local, "deadline", float("inf"))
+        self._provider_diagnostics_local.deadline = min(
+            previous_deadline, target_deadline, time.monotonic() + self.provider_timeout_seconds(provider)
+        )
         try:
             yield
         finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, previous_handler)
-            if previous_timer and previous_timer[0] > 0:
-                signal.setitimer(signal.ITIMER_REAL, previous_timer[0], previous_timer[1])
+            self._provider_diagnostics_local.deadline = previous_deadline
+
+    def provider_remaining_seconds(self) -> float:
+        deadline = getattr(self._provider_diagnostics_local, "deadline", float("inf"))
+        return deadline - time.monotonic()
+
+    def provider_has_time(self) -> bool:
+        if self.provider_remaining_seconds() >= 0.05:
+            return True
+        self.current_provider_diagnostics()["providerDeadlineReachedCount"] = 1
+        return False
+
+    def provider_io_timeout(self, maximum_seconds: float) -> float:
+        if not self.provider_has_time():
+            raise NewsProviderTimeout("News provider time budget exhausted")
+        return min(maximum_seconds, self.provider_remaining_seconds())
 
     def article_body_enabled(self) -> bool:
         return truthy(self.settings.get("newsCollectionArticleBodyEnabled"), True)
@@ -924,7 +988,7 @@ class NewsSourceGateway:
                 self._article_body_inflight[cache_key] = wait_event
         if not owns_fetch:
             self.record_provider_diagnostic("bodyCacheWaitCount")
-            wait_event.wait(timeout=self.article_body_timeout_seconds() + 1.0)
+            wait_event.wait(timeout=self.provider_io_timeout(self.article_body_timeout_seconds() + 1.0))
             with self._article_body_cache_lock:
                 cached = self._article_body_cache.get(cache_key) or {}
                 if float(cached.get("expiresAt") or 0) > time.monotonic():
@@ -940,12 +1004,14 @@ class NewsSourceGateway:
                     "Accept": "text/html,application/xhtml+xml",
                     "User-Agent": "DigitalTwin/1.0",
                 })
-                metadata = article_metadata_from_html(raw_html, normalized)
-                content = {
-                    "text": extract_article_text(raw_html),
-                    "canonicalUrl": metadata["canonicalUrl"],
-                    "publisher": metadata["publisher"],
-                }
+                content.update(self.parse_news_page(raw_html, normalized))
+            except NewsProviderTimeout:
+                raise
+            except NewsPageParseDeferred:
+                # The page can still be processed when capacity is available.
+                return content
+            except NewsResponseTooLarge:
+                self.record_provider_diagnostic("pageResponseTooLargeCount")
             except Exception:  # noqa: BLE001 - article-body fetch must not block headline collection.
                 pass
             usable = news_domain.article_body_quality(content.get("text", ""), self.article_body_minimum_chars()).get("passed")
@@ -968,6 +1034,56 @@ class NewsSourceGateway:
                 completed = self._article_body_inflight.pop(cache_key, None)
                 if completed:
                     completed.set()
+
+    def parse_news_page(self, raw_html: str, source_url: str, *, google_interstitial: bool = False) -> Dict[str, str]:
+        if not raw_html:
+            return {}
+        if len(raw_html) > NEWS_RESPONSE_LIMIT_BYTES or len(raw_html.encode("utf-8")) > NEWS_RESPONSE_LIMIT_BYTES:
+            raise NewsResponseTooLarge("News page exceeded its response size limit")
+        if not self._article_parse_slot.acquire(timeout=self.provider_io_timeout(ARTICLE_PARSE_TIMEOUT_SECONDS)):
+            if not self.provider_has_time():
+                raise NewsProviderTimeout("News provider time budget exhausted")
+            self.record_provider_diagnostic("pageParseDeferredCount")
+            raise NewsPageParseDeferred("News page parser is busy")
+        try:
+            return self.run_page_parser(raw_html, source_url, google_interstitial)
+        finally:
+            self._article_parse_slot.release()
+
+    def run_page_parser(self, raw_html: str, source_url: str, google_interstitial: bool) -> Dict[str, str]:
+        started = time.monotonic()
+        if started >= self._article_parse_window_end:
+            self._article_parse_window_end = started + NEWS_PAGE_PARSE_WINDOW_SECONDS
+            self._article_parse_budget_used = 0.0
+        available = NEWS_PAGE_PARSE_BUDGET_SECONDS - self._article_parse_budget_used
+        if available < 0.1:
+            self.record_provider_diagnostic("pageParseDeferredCount")
+            raise NewsPageParseDeferred("News page parse budget exhausted")
+        request = {"html": raw_html, "url": source_url, "googleInterstitial": google_interstitial}
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "digital_twin.infrastructure.news_article_parser_worker"],
+                cwd=Path(__file__).resolve().parents[2],
+                input=json.dumps(request, ensure_ascii=False).encode("utf-8"),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=self.provider_io_timeout(min(ARTICLE_PARSE_TIMEOUT_SECONDS, available)),
+                check=True,
+            )
+            return json.loads(result.stdout)
+        except subprocess.TimeoutExpired:
+            # subprocess.run kills and reaps its own child before reporting a timeout.
+            self.record_provider_diagnostic("pageParseTimeoutCount")
+            return {}
+        except subprocess.CalledProcessError as error:
+            reason = "pageParseTimeoutCount" if error.returncode == -signal.SIGXCPU else "pageParseErrorCount"
+            self.record_provider_diagnostic(reason)
+            return {}
+        except (OSError, ValueError):
+            self.record_provider_diagnostic("pageParseErrorCount")
+            return {}
+        finally:
+            self._article_parse_budget_used += time.monotonic() - started
 
     def article_text_for_url(self, url: str) -> str:
         return self.article_content_for_url(url)["text"]
@@ -1051,12 +1167,12 @@ class NewsSourceGateway:
                 "Accept": "text/html,application/xhtml+xml",
                 "User-Agent": "Mozilla/5.0 (compatible; DigitalTwin/1.0)",
             })
-            request_payload = self.google_news_garturl_payload(interstitial)
+            request_payload = self.parse_news_page(interstitial, str(url), google_interstitial=True).get("requestForm", "")
             if not request_payload:
                 raise ValueError("Google News article resolver payload is unavailable")
             response = self.fetch_post_text(
                 "https://news.google.com/_/DotsSplashUi/data/batchexecute?rpcids=Fbv4je",
-                request_payload,
+                request_payload.encode("ascii"),
                 {
                     "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
                     "Referer": "https://news.google.com/",
@@ -1066,6 +1182,15 @@ class NewsSourceGateway:
             resolved = self.google_news_garturl_result(response)
             if not resolved or self.google_news_article_link(resolved):
                 raise ValueError("Google News article resolver did not return a publisher URL")
+        except NewsProviderTimeout:
+            raise
+        except NewsPageParseDeferred:
+            self.record_provider_diagnostic("googleOriginalUrlDeferredCandidateCount")
+            return ""
+        except NewsResponseTooLarge:
+            self.record_provider_diagnostic("pageResponseTooLargeCount")
+            self.record_provider_diagnostic("googleOriginalUrlResolveFailedCount")
+            return ""
         except Exception:  # noqa: BLE001 - unresolved RSS links never become headline-only evidence.
             self.record_provider_diagnostic("googleOriginalUrlResolveFailedCount")
             return ""
@@ -1208,6 +1333,8 @@ class NewsSourceGateway:
         target: NewsCollectionTarget,
         source_types: Iterable[str] = None,
         research_tasks: Iterable[Dict[str, object]] = None,
+        *,
+        time_budget_seconds: Optional[float] = None,
     ) -> Tuple[List[ResearchEvidence], List[Dict[str, object]]]:
         del research_tasks
         requested = {str(item or "").strip().lower() for item in source_types or [] if str(item or "").strip()}
@@ -1223,6 +1350,11 @@ class NewsSourceGateway:
         statuses: List[Dict[str, object]] = []
         seen = set()
         limit = self.per_symbol_limit()
+        target_deadline = (
+            time.monotonic() + max(0.0, time_budget_seconds)
+            if time_budget_seconds is not None
+            else float("inf")
+        )
         with self._fetch_budget_lock:
             self._article_body_fetches_for_target = 0
             self._google_original_url_fetches_for_target = 0
@@ -1252,7 +1384,7 @@ class NewsSourceGateway:
             workers = min(self.provider_parallelism(), len(primary))
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="news-provider") as executor:
                 futures = {
-                    provider: executor.submit(self.collect_provider_result, provider, target)
+                    provider: executor.submit(self.collect_provider_result, provider, target, target_deadline)
                     for provider in primary
                 }
                 primary_results = {
@@ -1265,14 +1397,14 @@ class NewsSourceGateway:
                 merge_result(provider, fetched, status, "primary")
         else:
             for provider in primary:
-                fetched, status = self.collect_provider_result(provider, target)
+                fetched, status = self.collect_provider_result(provider, target, target_deadline)
                 merge_result(provider, fetched, status, "primary")
                 if len(items) >= limit:
                     break
 
         if len(items) < min(limit, self.primary_minimum_items()):
             for provider in fallback:
-                fetched, status = self.collect_provider_result(provider, target)
+                fetched, status = self.collect_provider_result(provider, target, target_deadline)
                 merge_result(provider, fetched, status, "fallback")
                 if len(items) >= min(limit, self.primary_minimum_items()):
                     break
@@ -1283,6 +1415,7 @@ class NewsSourceGateway:
         self,
         provider: str,
         target: NewsCollectionTarget,
+        target_deadline: float = float("inf"),
     ) -> Tuple[List[ResearchEvidence], Dict[str, object]]:
         started = time.monotonic()
         with self._provider_state_lock:
@@ -1301,16 +1434,33 @@ class NewsSourceGateway:
             }
         try:
             self.reset_provider_diagnostics()
-            with self.provider_deadline(provider):
+            with self.provider_deadline(provider, target_deadline):
+                if not self.provider_has_time():
+                    raise NewsProviderTimeout("News provider time budget exhausted before fetch")
                 fetched = self.fetch_provider(provider, target)
+                limited = not self.provider_has_time()
             diagnostics = dict(self.current_provider_diagnostics())
+            if limited and not fetched:
+                raise NewsProviderTimeout("News provider time budget exhausted")
             return fetched, {
                 "source": provider,
                 "symbol": target.normalized_symbol(),
                 "ok": True,
                 "count": len(fetched),
                 **diagnostics,
-                "status": "ok" if fetched else provider_empty_status(diagnostics),
+                "status": "partial-time-budget" if limited else ("ok" if fetched else provider_empty_status(diagnostics)),
+                "durationMs": int((time.monotonic() - started) * 1000),
+            }
+        except NewsProviderTimeout:
+            return [], {
+                "source": provider,
+                "symbol": target.normalized_symbol(),
+                "ok": True,
+                "count": 0,
+                **self.current_provider_diagnostics(),
+                "status": "time-budget-exhausted",
+                "providerSuppressed": True,
+                "providerDeadlineReachedCount": 1,
                 "durationMs": int((time.monotonic() - started) * 1000),
             }
         except (ExternalCircuitOpen, ExternalRateLimited) as error:
@@ -1387,6 +1537,13 @@ class NewsSourceGateway:
             return self.fetch_gdelt(target)
         return []
 
+    def news_evidence_within_budget(self, *args, **kwargs) -> Optional[ResearchEvidence]:
+        try:
+            return self.news_evidence_from_article(*args, **kwargs)
+        except NewsProviderTimeout:
+            self.current_provider_diagnostics()["providerDeadlineReachedCount"] = 1
+            return None
+
     def yahoo_finance_symbol(self, target: NewsCollectionTarget) -> str:
         symbol = target.normalized_symbol()
         market = str(target.market or "").upper().strip()
@@ -1410,6 +1567,8 @@ class NewsSourceGateway:
         root = ET.fromstring(xml_text)
         evidence: List[ResearchEvidence] = []
         for item in root.findall(".//item"):
+            if not self.provider_has_time():
+                break
             title = strip_html(item.findtext("title"))
             link = str(item.findtext("link") or "").strip()
             published = item.findtext("pubDate") or ""
@@ -1417,7 +1576,7 @@ class NewsSourceGateway:
                 continue
             source_text = strip_html(item.findtext("source")) or "Yahoo Finance"
             summary = strip_html(item.findtext("description"))
-            item_evidence = self.news_evidence_from_article(
+            item_evidence = self.news_evidence_within_budget(
                 target,
                 "Yahoo Finance RSS",
                 source_text,
@@ -1451,6 +1610,8 @@ class NewsSourceGateway:
         articles = payload.get("news") if isinstance(payload, dict) and isinstance(payload.get("news"), list) else []
         evidence: List[ResearchEvidence] = []
         for article in articles:
+            if not self.provider_has_time():
+                break
             if not isinstance(article, dict):
                 continue
             title = str(article.get("title") or "").strip()
@@ -1460,7 +1621,7 @@ class NewsSourceGateway:
             if not title or not link or not within_lookback(published, self.lookback_minutes(), self.now_provider()):
                 continue
             source = str(article.get("publisher") or "Yahoo Finance").strip()
-            item_evidence = self.news_evidence_from_article(
+            item_evidence = self.news_evidence_within_budget(
                 target,
                 "Yahoo Finance Search",
                 source,
@@ -1498,6 +1659,8 @@ class NewsSourceGateway:
         source_name = "Google News US" if locale == "US" else "Google News KR"
         candidates: List[Dict[str, object]] = []
         for item in root.findall(".//item"):
+            if not self.provider_has_time():
+                break
             title = strip_html(item.findtext("title"))
             link = str(item.findtext("link") or "").strip()
             published = item.findtext("pubDate") or ""
@@ -1515,8 +1678,12 @@ class NewsSourceGateway:
                 "provider": source_name,
             })
         self.record_provider_diagnostic("feedCandidateCount", len(candidates))
+        if not self.provider_has_time():
+            return evidence
         candidates.sort(key=lambda candidate: self.feed_candidate_rank_key(target, candidate), reverse=True)
         for index, candidate in enumerate(candidates):
+            if not self.provider_has_time():
+                break
             link = str(candidate.get("link") or "")
             if self.google_news_article_link(link) and (
                 not self.google_original_url_resolution_enabled()
@@ -1531,7 +1698,7 @@ class NewsSourceGateway:
                         self.record_provider_diagnostic("candidateCount")
                     self.record_provider_diagnostic("googleOriginalUrlBudgetRejectedCount")
                 break
-            item_evidence = self.news_evidence_from_article(
+            item_evidence = self.news_evidence_within_budget(
                 target,
                 source_name,
                 str(candidate.get("source") or source_name),
@@ -1569,6 +1736,8 @@ class NewsSourceGateway:
         articles = payload.get("articles") if isinstance(payload, dict) and isinstance(payload.get("articles"), list) else []
         evidence: List[ResearchEvidence] = []
         for article in articles:
+            if not self.provider_has_time():
+                break
             if not isinstance(article, dict):
                 continue
             title = str(article.get("title") or "").strip()
@@ -1577,7 +1746,7 @@ class NewsSourceGateway:
             if not title or not link or not within_lookback(published, self.lookback_minutes(), self.now_provider()):
                 continue
             source = str(article.get("domain") or "GDELT News").strip()
-            item_evidence = self.news_evidence_from_article(
+            item_evidence = self.news_evidence_within_budget(
                 target,
                 "GDELT",
                 source,

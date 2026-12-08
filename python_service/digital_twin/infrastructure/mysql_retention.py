@@ -1021,7 +1021,7 @@ def safe_mysql_operational_compaction_tables(
     }
 
 
-def operational_table_fingerprint(connection, table: str) -> Dict[str, object]:
+def operational_table_fingerprint(connection, table: str, *, batch_size: int = 128) -> Dict[str, object]:
     """Offline content verification, including every field and primary-key row.
 
     Never used by the automatic retention worker or a web read. Call only after
@@ -1034,18 +1034,40 @@ def operational_table_fingerprint(connection, table: str) -> Dict[str, object]:
     columns = _execute(connection, "SHOW COLUMNS FROM " + quoted).fetchall()
     keys = _execute(connection, "SHOW KEYS FROM " + quoted + " WHERE Key_name='PRIMARY'").fetchall()
     fields = ",".join(quote_identifier(row["Field"]) for row in columns)
-    order = ",".join(quote_identifier(row["Column_name"]) for row in sorted(keys, key=lambda row: row["Seq_in_index"]))
-    if not fields or not order:
+    key_names = [row["Column_name"] for row in sorted(keys, key=lambda row: row["Seq_in_index"])]
+    key_columns = [quote_identifier(name) for name in key_names]
+    if not fields or not key_columns:
         raise ValueError("Physical verification requires a primary key and column inventory")
-    rows = _execute(connection, "SELECT SHA2(CAST(JSON_ARRAY(" + fields + ") AS CHAR),256) AS rowHash "
-                    "FROM " + quoted + " ORDER BY " + order).fetchall()
+
+    batch_size = max(1, min(1000, int(batch_size)))
+    order = ",".join(key_columns)
+    select = ("SELECT " + order + ", SHA2(CAST(JSON_ARRAY(" + fields + ") AS CHAR),256) AS rowHash "
+              "FROM " + quoted + " FORCE INDEX (PRIMARY)")
+    page_end = " ORDER BY " + order + " LIMIT %s"
+    # Expand a composite cursor into prefix equalities and a range so MySQL
+    # can seek on every primary-key part without rescanning earlier rows.
+    seek_conditions = [
+        "(" + " AND ".join([prefix + " = %s" for prefix in key_columns[:position]]
+                           + [column + " > %s"]) + ")"
+        for position, column in enumerate(key_columns)
+    ]
+    seek = " WHERE " + " OR ".join(seek_conditions)
     digest = hashlib.sha256()
-    for row in rows:
-        value = str(row["rowHash"] or "")
-        if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
-            raise RuntimeError("Invalid row fingerprint")
-        digest.update(value.encode("ascii"))
-    return {"rows": len(rows), "sha256": digest.hexdigest()}
+    row_count = 0
+    rows = _execute(connection, select + page_end, (batch_size,)).fetchall()
+    while rows:
+        for row in rows:
+            value = str(row["rowHash"] or "")
+            if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+                raise RuntimeError("Invalid row fingerprint")
+            digest.update(value.encode("ascii"))
+        row_count += len(rows)
+        if len(rows) < batch_size:
+            break
+        last_key = tuple(rows[-1][name] for name in key_names)
+        parameters = tuple(value for position in range(len(last_key)) for value in last_key[:position + 1])
+        rows = _execute(connection, select + seek + page_end, (*parameters, batch_size)).fetchall()
+    return {"rows": row_count, "sha256": digest.hexdigest()}
 
 
 def optimize_verified_mysql_table(connection, table: str, *, writers_paused=False) -> Dict[str, object]:

@@ -203,6 +203,8 @@ class HistoryArchiveTests(unittest.TestCase):
 
 class PhysicalTablePreservationTests(unittest.TestCase):
     def test_offline_rebuild_preserves_every_account_key_null_and_original_payload(self):
+        import hashlib
+
         from pymysql.cursors import DictCursor
         from mysql_fixtures import mysql_test_connection
         from digital_twin.infrastructure.mysql_operational_connection import MySQLConnectionProxy
@@ -225,6 +227,19 @@ class PhysicalTablePreservationTests(unittest.TestCase):
                     (account, identity, '{"original":"한글 원문","nested":{"receiptVerified":true}}',
                      None if identity.endswith("one") else "2026-01-01T00:00:00Z"))
         before = connection.execute("SELECT * FROM monitor_snapshot_history ORDER BY account_id,snapshot_id").fetchall()
+        original_hashes = connection.execute(
+            "SELECT SHA2(CAST(JSON_ARRAY(account_id,snapshot_id,payload_json,source_at) AS CHAR),256) AS rowHash "
+            "FROM monitor_snapshot_history ORDER BY account_id,snapshot_id"
+        ).fetchall()
+        original_digest = hashlib.sha256(
+            "".join(row["rowHash"] for row in original_hashes).encode("ascii")
+        ).hexdigest()
+        for batch_size in (1, 3, 4):
+            with self.subTest(batch_size=batch_size):
+                self.assertEqual(
+                    {"rows": 6, "sha256": original_digest},
+                    operational_table_fingerprint(connection, "monitor_snapshot_history", batch_size=batch_size),
+                )
         proof = optimize_verified_mysql_table(connection, "monitor_snapshot_history", writers_paused=True)
         after = connection.execute("SELECT * FROM monitor_snapshot_history ORDER BY account_id,snapshot_id").fetchall()
         self.assertEqual(before, after)

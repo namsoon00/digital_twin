@@ -20,7 +20,7 @@ from digital_twin.modules.accounts.domain.accounts import AccountConfig
 from digital_twin.modules.market_data.domain.data_freshness import combine_quality, freshness_record, int_setting, parse_datetime
 from digital_twin.modules.instruments.domain.instrument_profiles import market_signal_symbols
 from digital_twin.modules.market_data.domain.investor_flow_psychology import INVESTOR_PARTY_FIELDS, investor_flow_observed_fields
-from digital_twin.modules.market_data.domain.market_data import derived_price_change_facts, known_stock, normalize_position, number, pct_distance, technical_indicators_from_candles
+from digital_twin.modules.market_data.domain.market_data import derived_price_change_facts, known_stock, normalize_position, number, optional_number, pct_distance, technical_indicators_from_candles
 from digital_twin.modules.market_data.domain.market_hours import evaluate_market_hours
 from digital_twin.modules.market_data.domain.market_time_series import market_session_date
 from digital_twin.modules.notifications.domain.message_types import INVESTMENT_INSIGHT
@@ -549,6 +549,7 @@ def normalize_price_payload(item: Dict[str, object], now=None) -> Dict[str, obje
         "currentPrice": price,
         "lastPrice": price,
         "changeRate": optional_rate(item),
+        "previousClose": optional_number(item, ["previousClose", "previousClosePrice"]),
         "volume": volume,
         "tradingValue": trading_value,
         "quoteSource": "Toss /api/v1/prices",
@@ -1382,12 +1383,11 @@ class TossProvider:
         ma5_distance = pct_distance(current_price, ma5) if current_price and ma5 else number(indicator_source.get("ma5Distance")) or position.ma5_distance
         ma20_distance = pct_distance(current_price, ma20) if current_price and ma20 else number(indicator_source.get("ma20Distance")) or position.ma20_distance
         ma60_distance = pct_distance(current_price, ma60) if current_price and ma60 else number(indicator_source.get("ma60Distance")) or position.ma60_distance
-        quote_change_rate = quote.get("changeRate")
-        selected_change_rate = (
-            quote_change_rate
-            if quote_change_rate is not None
-            else position.change_rate
-        )
+        selected_rate_source = quote if live_price else cached if used_cached_price else {}
+        selected_change_rate = (optional_number(selected_rate_source, ["changeRate"])
+                                if selected_rate_source else position.change_rate)
+        if used_cached_price and cached.get("priceChangeUsable") is not True:
+            selected_change_rate = None
         candle_session = market_session_date(
             indicator_source.get("latestCandleAt") or indicator_source.get("sourceAsOf"),
             quote.get("market") or position.market or cached.get("market"),
@@ -1408,26 +1408,27 @@ class TossProvider:
             indicator_source,
             same_session,
         )
-        if selected_change_rate is None and derived_change:
-            selected_change_rate = derived_change.get("changeRate")
-        explicit_change = quote_change_rate is not None
-        previous_close = (
-            number(quote.get("previousClose"))
-            or number(cached.get("previousClose"))
-            or position.previous_close
-            or number(derived_change.get("previousClose"))
-        )
-        return_1d = (
-            selected_change_rate
-            if selected_change_rate is not None
-            else derived_change.get("return1d")
-        )
+        # Daily candles do not certify which prior session the quote provider
+        # used (including holidays and share changes). Use the quote itself.
+        rate_source = str(selected_rate_source.get("priceChangeSource") or "") if used_cached_price else position.price_change_source
+        rate_basis = str(selected_rate_source.get("priceChangeBasis") or "") if used_cached_price else position.price_change_basis
+        previous_close = number(selected_rate_source.get("previousClose")) if selected_rate_source else position.previous_close
+        if live_price:
+            rate_source, rate_basis = ("provider-quote", "provider-reported-change-rate") if selected_change_rate is not None else ("", "")
+            if selected_change_rate is None and previous_close > 0:
+                selected_change_rate = (current_price / previous_close - 1) * 100
+                rate_source, rate_basis = "provider-quote", "provider-previous-close"
+        if not selected_rate_source and not position.price_change_usable:
+            selected_change_rate, previous_close = None, 0
+        if (selected_change_rate is not None and previous_close > 0
+                and abs((current_price / previous_close - 1) * 100 - selected_change_rate) > 0.015):
+            selected_change_rate, rate_source, rate_basis = None, "", ""
         return replace(
             position,
             current_price=current_price,
             change_rate=selected_change_rate,
             previous_close=previous_close,
-            return_1d=return_1d,
+            return_1d=selected_change_rate,
             return_3d=(
                 derived_change.get("return3d")
                 if derived_change.get("return3d") is not None
@@ -1438,16 +1439,8 @@ class TossProvider:
                 if derived_change.get("return5d") is not None
                 else position.return_5d
             ),
-            price_change_source=(
-                "provider-quote"
-                if explicit_change
-                else str(derived_change.get("priceChangeSource") or position.price_change_source or cached.get("priceChangeSource") or "")
-            ),
-            price_change_basis=(
-                "provider-reported-change-rate"
-                if explicit_change
-                else str(derived_change.get("priceChangeBasis") or position.price_change_basis or cached.get("priceChangeBasis") or "")
-            ),
+            price_change_source=rate_source,
+            price_change_basis=rate_basis,
             price_history_adjustment=str(
                 derived_change.get("priceHistoryAdjustment")
                 or indicator_source.get("priceHistoryAdjustment")
@@ -1455,12 +1448,7 @@ class TossProvider:
                 or cached.get("priceHistoryAdjustment")
                 or ""
             ),
-            price_change_usable=bool(
-                explicit_change
-                or derived_change.get("priceChangeUsable")
-                or position.price_change_usable
-                or cached.get("priceChangeUsable")
-            ),
+            price_change_usable=selected_change_rate is not None and bool(source_as_of),
             quote_source=quote_source or position.quote_source or str(cached.get("quoteSource") or ""),
             quote_status=quote_status or position.quote_status or str(cached.get("quoteStatus") or ""),
             quote_message=quote_message or position.quote_message or str(cached.get("quoteMessage") or ""),

@@ -7,7 +7,7 @@ import uuid
 
 from digital_twin.modules.notifications.public import NotificationAdmissionPolicy
 from digital_twin.modules.read_models.contracts import investment_decision_key
-from digital_twin.modules.notifications.domain.message_types import AI_OBSERVATION, AI_OBSERVATION_DIAGNOSTIC, HOLDING_TIMING, INVESTMENT_CALENDAR_REMINDER, INVESTMENT_INSIGHT, MODEL_BUY, MODEL_SELL, NEWS_DIGEST, OPERATOR_REASONING_REPORT, WATCHLIST_BUY_CANDIDATE, WATCHLIST_ONTOLOGY_SIGNAL
+from digital_twin.modules.notifications.domain.message_types import AI_OBSERVATION, AI_OBSERVATION_DIAGNOSTIC, HOLDING_TIMING, INVESTMENT_CALENDAR_REMINDER, INVESTMENT_INSIGHT, MARKET_OBSERVATION, MODEL_BUY, MODEL_SELL, NEWS_DIGEST, OPERATOR_REASONING_REPORT, WATCHLIST_BUY_CANDIDATE, WATCHLIST_ONTOLOGY_SIGNAL
 from digital_twin.modules.notifications.domain.notification_rules import DEFAULT_NOTIFICATION_RULES, NotificationRuleConfig, default_notification_rule, notification_fingerprint, ontology_relation_delivery_metadata, notification_subject_group_key, notification_state_group_key
 from digital_twin.modules.notifications.domain.notification.lifecycle import age_minutes_since
 from digital_twin.modules.notifications.domain.context_observation_notifications import typedb_context_observation_contract
@@ -1025,7 +1025,7 @@ class MySQLNotificationJobStore(RuleSourceRecheckStore, PriceMetricsStore, Diagn
         with self.transaction() as connection:
             connection.execute(
                 "UPDATE notification_delivery_attempts SET provider = %s, status = %s, reason = %s, "
-                "metadata_json = %s, completed_at = %s WHERE attempt_id = %s AND job_id = %s",
+                "metadata_json = %s, completed_at = %s WHERE attempt_id = %s AND job_id = %s AND status = 'started'",
                 (
                     str(provider or "")[:191],
                     status,
@@ -1036,6 +1036,27 @@ class MySQLNotificationJobStore(RuleSourceRecheckStore, PriceMetricsStore, Diagn
                     str(job.job_id or "")[:191],
                 ),
             )
+
+    def verified_market_delivery_receipt(self, job: NotificationJob):
+        """Recover a committed account receipt without rendering or sending again."""
+        if job.message_type != MARKET_OBSERVATION:
+            return None
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT attempt_id, provider, completed_at, metadata_json FROM notification_delivery_attempts "
+                "WHERE job_id = %s AND status = 'delivered' AND channel = 'accountNotification' "
+                "AND audience = 'account' AND completed_at <> '' ORDER BY completed_at, attempt_id",
+                (job.job_id,),
+            ).fetchall()
+        for row in rows:
+            metadata = _json_loads(row.get("metadata_json"), {})
+            message = metadata.get("renderedMessage")
+            if (metadata.get("receiptVerified") is True and metadata.get("accountId") == job.account_id
+                    and metadata.get("messageType") == MARKET_OBSERVATION and isinstance(message, str) and message
+                    and metadata.get("messageSha256") == hashlib.sha256(message.encode("utf-8")).hexdigest()):
+                return {"attemptId": row["attempt_id"], "provider": row["provider"], "completedAt": row["completed_at"],
+                        "message": message, "detail": metadata.get("priceCurrentDetailText")}
+        return None
 
     def delivery_attempts_for_job(self, job_id: str) -> List[Dict[str, object]]:
         with self.connect() as connection:

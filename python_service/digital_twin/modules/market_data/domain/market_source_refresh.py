@@ -42,7 +42,11 @@ def merge_market_position(position, incoming, cutoff, *, equal=False):
     updates = {}
     coverage = deepcopy(position.market_signal_coverage or {})
     incoming_coverage = incoming.market_signal_coverage or {}
-    if incoming.current_price > 0 and _newer(incoming.source_as_of, position.source_as_of, cutoff, equal=equal):
+    same_currency = not (incoming.currency and position.currency) or incoming.currency == position.currency
+    if (same_currency and incoming.current_price > 0
+            and _newer(incoming.source_as_of, position.source_as_of, cutoff, equal=equal)):
+        if incoming.currency and not position.currency:
+            updates["currency"] = incoming.currency
         updates.update({key: getattr(incoming, key) for key in PRICE_FIELDS})
         # Keep the normalized quote's cumulative values together. Its daily
         # volume ratio and investor-flow clocks remain independent.
@@ -78,6 +82,16 @@ def market_position_from_cache(position, payload):
         alias = aliases.get(key, parts[0] + "".join(part.title() for part in parts[1:]))
         if alias in payload:
             values[key] = payload[alias]
+    if "current_price" in values:
+        if payload.get("currency"):
+            values["currency"] = str(payload["currency"]).strip().upper()
+        # A new selected quote owns all return inputs, including absence.
+        values.setdefault("change_rate", None)
+        values.setdefault("previous_close", 0)
+        values.setdefault("return_1d", None)
+        values.setdefault("price_change_basis", "")
+        values.setdefault("price_change_source", "")
+        values["price_change_usable"] = values.get("price_change_usable") is True and values["change_rate"] is not None
     # Missing source clocks are unknown, never the previous observation's time.
     values["source_as_of"] = str(payload.get("sourceAsOf") or "")
     values["indicator_as_of"] = str(payload.get("indicatorAsOf") or "")

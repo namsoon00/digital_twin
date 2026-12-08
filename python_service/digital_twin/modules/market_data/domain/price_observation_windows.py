@@ -1,14 +1,17 @@
 """Bounded source-clock price paths for factual alerts, never trade signals."""
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta
 from math import isfinite
 
-from .market_time_series import parse_timestamp, iso_utc, market_session_date
+from .market_time_series import parse_timestamp, iso_utc, market_session_date, market_timezone
+from .market_hours import source_session_observation
 
 VERSION = "price-observation-windows-v1"
 STATE_KEY = "marketPriceObservations"
 MAX_GAP_SECONDS = 180
 WINDOWS = (3, 15, 60)
+PRICE_BASIS_ACTIONS = frozenset({"split", "stock-split", "share-split", "reverse-split", "reverse-stock-split",
+                                "share-consolidation", "spin-off", "demerger", "merger", "share-swap"})
 VERIFIED_PRICE_CLOCK_STATES = frozenset({"provider", "exchange", "provider-timestamp", "provider-execution"})
 
 
@@ -31,8 +34,56 @@ def positions(state):
     return result
 
 
+def quote_clock(value):
+    try:
+        stamp = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else None
+
+
+def basis_boundary(state, symbol, item):
+    group = ((state.get("externalSignals") or {}).get("corporateActions") or {}).get(symbol) or {}
+    cutoff = quote_clock(item.get("source_as_of"))
+    if not cutoff:
+        return ""
+    dates = []
+    if not isinstance(group, (dict, list)):
+        return ""
+    if isinstance(group, dict) and group.get("eventType"):
+        group = [group]
+    for row in group.values() if isinstance(group, dict) else group:
+        if (not isinstance(row, dict) or row.get("eventType") not in PRICE_BASIS_ACTIONS
+                or row.get("officialSource") is not True or row.get("symbol", symbol) != symbol
+                or row.get("eventLifecycleState") in {"cancelled", "withdrawn"}):
+            continue
+        effective = quote_clock(row.get("effectiveAt"))
+        date = row.get("exDate") or row.get("effectiveDate")
+        if effective is None and isinstance(date, str) and len(date) == 10:
+            try:
+                effective = datetime.fromisoformat(date).replace(
+                    tzinfo=market_timezone(item.get("market"), item.get("currency")))
+            except ValueError:
+                continue
+        if effective and effective <= cutoff:
+            dates.append(effective)
+    return iso_utc(max(dates).isoformat()) if dates else ""
+
+
+def quote_session(item, point):
+    session = str(item.get("market_session") or "").strip().lower()
+    aliases = {"pre_open": "pre", "pre-market": "pre", "post_close": "after", "after-hours": "after"}
+    session = aliases.get(session, session)
+    if session in {"regular", "pre", "after", "closed"}:
+        return session
+    market = item.get("market")
+    if market in {"CRYPTO", "COIN"}:
+        return "continuous"
+    return source_session_observation(market, point["at"], point["at"]).get("sourceSession", "")
+
+
 def source_point(item, observed_at):
-    now, clock = parse_timestamp(observed_at), parse_timestamp(item.get("source_as_of"))
+    now, clock = quote_clock(observed_at), quote_clock(item.get("source_as_of"))
     price = finite(item.get("current_price"))
     state = str(item.get("source_timestamp_state") or "")
     quality = str(item.get("data_quality") or "").lower()
@@ -58,9 +109,11 @@ def source_point(item, observed_at):
     return {"at": iso_utc(clock.isoformat()), "price": price}, "available"
 
 
-def scope_for(item, point):
-    return [str(item.get(k) or "") for k in ("currency", "quote_source", "market_session", "price_history_adjustment")] + [
-        market_session_date(point["at"], item.get("market"), item.get("currency")), finite(item.get("previous_close"))]
+def scope_for(item, point, boundary=""):
+    scope = [str(item.get("currency") or ""), str(item.get("quote_source") or ""), quote_session(item, point),
+             str(item.get("price_history_adjustment") or ""),
+             market_session_date(point["at"], item.get("market"), item.get("currency")), finite(item.get("previous_close"))]
+    return scope + [boundary] if boundary else scope
 
 
 def minute_observation(point, previous=None):
@@ -99,26 +152,31 @@ def advance_paths(current, previous):
         previous = {}
     before = (previous.get("metadata") or {}).get(STATE_KEY) or {}
     result = {}
+    earlier_positions = positions(previous)
     for symbol, (item, _role) in positions(current).items():
         old = deepcopy(before.get(symbol) or {})
         point, status = source_point(item, current.get("generatedAt"))
         if not point:
             result[symbol] = {**old, "version": VERSION, "status": status}
             continue
-        scope = scope_for(item, point)
+        old_rows = old.get("points") or []
+        if old_rows and point["at"] <= old_rows[-1]["at"]:
+            last = old_rows[-1]
+            status = ("out-of-order-source" if point["at"] < last["at"] else
+                      "unchanged-source" if point["price"] == last["price"] else "source-revision-without-new-clock")
+            result[symbol] = {**old, "status": status}
+            continue
+        scope = scope_for(item, point, basis_boundary(current, symbol, item))
+        if not scope[0] or not scope[1] or scope[2] not in {"regular", "pre", "after", "continuous"}:
+            result[symbol] = {**old, "version": VERSION, "status": "unproven-quote-basis"}
+            continue
         rows = old.get("points", []) if old.get("version") == VERSION and old.get("scope") == scope else []
         # Bootstrap from one captured previous quote; never from the poll clock.
         if not rows:
-            old_item = positions(previous).get(symbol, ({}, ""))[0]
+            old_item = earlier_positions.get(symbol, ({}, ""))[0]
             seed, _ = source_point(old_item, previous.get("generatedAt"))
-            if seed and scope_for(old_item, seed) == scope and seed["at"] < point["at"]:
+            if seed and scope_for(old_item, seed, basis_boundary(current, symbol, old_item)) == scope and seed["at"] < point["at"]:
                 rows = [seed]
-        if rows and point["at"] < rows[-1]["at"]:
-            result[symbol] = {**old, "status": "out-of-order-source"}
-            continue
-        if rows and point["at"] == rows[-1]["at"]:
-            result[symbol] = {**old, "status": "unchanged-source" if point["price"] == rows[-1]["price"] else "source-revision-without-new-clock"}
-            continue
         if rows and (parse_timestamp(point["at"]) - parse_timestamp(rows[-1]["at"])).total_seconds() > MAX_GAP_SECONDS:
             rows = []  # No short-window claim across missing observations or reopening.
         cutoff = parse_timestamp(point["at"]) - timedelta(minutes=75)

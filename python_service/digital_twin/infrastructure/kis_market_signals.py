@@ -1640,6 +1640,7 @@ class KISMarketSignalProvider:
                 [
                     "currentPrice",
                     "changeRate",
+                    "previousClose",
                     "volume",
                     "volumeRatio",
                     "tradingValue",
@@ -1667,7 +1668,8 @@ class KISMarketSignalProvider:
             coverage["price"] = stage_coverage("price", price, {}, ["currentPrice"], fetched_at=fetched_at, session=session)
         if isinstance(ccnl, list):
             normalized_ccnl = normalize_ccnl(ccnl)
-            merge_if_present(signal, normalized_ccnl)
+            merge_if_present(signal, {key: value for key, value in normalized_ccnl.items()
+                                      if key not in {"currentPrice", "changeRate", "previousClose"}})
             ccnl_as_of, ccnl_as_of_state = stage_source_as_of("ccnl", ccnl, fetched_at)
             coverage["ccnl"] = stage_coverage("ccnl", ccnl, normalized_ccnl, ["tradeStrength", "buyVolume", "sellVolume"], fetched_at=fetched_at, source_as_of=ccnl_as_of, source_timestamp_state=ccnl_as_of_state, session=session, transport="rest", ai_usable_as_strong_evidence=True)
         else:
@@ -2067,7 +2069,6 @@ class KISMarketSignalProvider:
             return position
 
         current_price = optional_number(signal, ["currentPrice", "lastPrice", "price"])
-        change_rate = optional_number(signal, ["changeRate", "priceChangeRate", "changePercent"])
         volume = optional_number(signal, ["volume", "tradingVolume"])
         volume_ratio = optional_number(signal, ["volumeRatio", "relativeVolume"])
         trading_value = optional_number(signal, ["tradingValue", "tradeValue", "tradingAmount"])
@@ -2109,7 +2110,7 @@ class KISMarketSignalProvider:
         market_signal_coverage = dict(market_signal_coverage or {})
         if preserve_fresh_quote or volume_ratio is None:
             market_signal_coverage["volume"] = dict((position.market_signal_coverage or {}).get("volume") or {})
-        use_signal_price = current_price is not None and not preserve_fresh_quote
+        use_signal_price = bool(current_price and current_price > 0 and not preserve_fresh_quote)
         quote_clocks = {}
         if use_signal_price:
             incoming_coverage = signal.get("marketSignalCoverage") or {}
@@ -2118,6 +2119,15 @@ class KISMarketSignalProvider:
             if ("currentPrice" in (execution_stage.get("fields") or [])
                     and (execution_stage.get("transport") == "websocket" or execution_stage.get("cadence") == "websocket")):
                 price_stage = execution_stage
+            # The aggregate can also carry values from another REST/WS stage.
+            # Only the stage which owns the selected price can prove its return.
+            stage_values = price_stage.get("values") or {}
+            same_quote = optional_number(stage_values, ["currentPrice"]) == current_price
+            change_rate = optional_number(stage_values, ["changeRate"]) if same_quote else None
+            previous_close = optional_number(stage_values, ["previousClose"]) if same_quote else None
+            if (change_rate is not None and previous_close and previous_close > 0
+                    and abs((current_price / previous_close - 1) * 100 - change_rate) > 0.015):
+                change_rate = None
             # The chosen value and its provenance are one observation. Missing
             # incoming metadata must not inherit the previous provider's clock.
             quote_clocks = {
@@ -2136,7 +2146,7 @@ class KISMarketSignalProvider:
                 "real_time": price_stage.get("realTime") is True,
             }
 
-        merged_price = current_price if current_price is not None and not preserve_fresh_quote else position.current_price
+        merged_price = current_price if use_signal_price else position.current_price
         market_value = position.market_value
         if not market_value and position.quantity and merged_price:
             market_value = position.quantity * merged_price
@@ -2165,7 +2175,12 @@ class KISMarketSignalProvider:
             market=str(signal.get("market") or position.market or "KR"),
             currency=str(signal.get("currency") or position.currency or "KRW"),
             current_price=merged_price,
-            change_rate=change_rate if change_rate is not None and not preserve_fresh_quote else position.change_rate,
+            change_rate=change_rate if use_signal_price else position.change_rate,
+            previous_close=(previous_close or 0) if use_signal_price else position.previous_close,
+            return_1d=change_rate if use_signal_price else position.return_1d,
+            price_change_source=("provider-quote" if change_rate is not None else "") if use_signal_price else position.price_change_source,
+            price_change_basis=("provider-reported-change-rate" if change_rate is not None else "") if use_signal_price else position.price_change_basis,
+            price_change_usable=bool(change_rate is not None and quote_clocks["source_as_of"]) if use_signal_price else position.price_change_usable,
             quote_source=quote_source,
             quote_status=quote_status,
             quote_message=quote_message,
@@ -2395,6 +2410,7 @@ def normalize_price(symbol: str, payload: Dict[str, object]) -> Dict[str, object
         "currency": "KRW",
         "currentPrice": current_price,
         "changeRate": optional_number(payload, ["prdy_ctrt"]),
+        "previousClose": optional_number(payload, ["stck_sdpr"]),
         "volume": volume,
         "volumeRatio": volume_ratio_raw / 100 if volume_ratio_raw is not None else None,
         "tradingValue": trading_value,

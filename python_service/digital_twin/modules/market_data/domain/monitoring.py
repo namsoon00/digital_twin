@@ -11,7 +11,8 @@ from digital_twin.modules.market_data.domain.external_api_sources import externa
 from digital_twin.modules.market_data.domain.external_signal_deltas import external_signals_with_deltas
 from digital_twin.modules.market_data.domain.market_data import number
 from digital_twin.modules.market_data.domain.market_observations import MARKET_OBSERVATION_CANDIDATES_KEY, market_observation_baseline, market_observation_delivery_cadence_minutes
-from .market_observations import quote_witness, QUOTE_BASELINE_VERSION
+from .market_observations import comparable_quote_witness, scoped_quote_witness, QUOTE_BASELINE_VERSION
+from .price_observation_windows import basis_boundary
 from .price_observation_windows import source_point
 from digital_twin.modules.notifications.contracts import DEFAULT_ALERT_RULES, DEFAULT_ALERT_THRESHOLDS, DEFAULT_CADENCE, INVESTMENT_INSIGHT, MARKET_OBSERVATION, MIN_CADENCE_MINUTES, ONTOLOGY_OBSERVATION_FOLLOWUP, ONTOLOGY_INFERENCE_MISSING, PORTFOLIO_HOLDINGS_SNAPSHOT, WATCHLIST_ONTOLOGY_SIGNAL, CRYPTO_ONTOLOGY_SIGNAL
 from digital_twin.modules.reasoning.contracts import inferencebox_source_name, ontology_projection_from_metadata, relation_contexts_from_snapshot
@@ -792,12 +793,13 @@ class RealtimeMonitor(MonitoringSampleDataMixin, MonitoringPositionContextMixin,
                     continue
                 current_positions[symbol] = item
 
+        current_state = {"generatedAt": snapshot.generated_at, "externalSignals": snapshot.external_signals}
         events: List[AlertEvent] = []
         for symbol, item in current_positions.items():
             previous_item = previous_positions.get(symbol)
             if not previous_item:
                 continue
-            witness = quote_witness(item.to_dict(), snapshot.generated_at)
+            witness = scoped_quote_witness(item.to_dict(), current_state)
             if not witness:
                 continue
             prior_point, _ = source_point(previous_item, (previous or {}).get("generatedAt"))
@@ -814,23 +816,27 @@ class RealtimeMonitor(MonitoringSampleDataMixin, MonitoringPositionContextMixin,
                 continue  # Persistence will rebase the unproven legacy anchor.
             if not baseline and not prior_point:
                 continue
-            reasoning_baseline_price = (
-                number(baseline.get("reasoningPrice"))
-                or number(baseline.get("price"))
-                or previous_price
-            )
-            initial_baseline_price = number(baseline.get("initialPrice")) or reasoning_baseline_price
+            previous_witness = scoped_quote_witness(previous_item, previous or {})
+            if basis_boundary(current_state, symbol, item.to_dict()) != basis_boundary(current_state, symbol, previous_item):
+                continue
+            initial_baseline_price = number(baseline.get("initialPrice")) or previous_price
             outbox_price = number(baseline.get("outboxPrice"))
             delivery_baseline_price = outbox_price or initial_baseline_price
-            reasoning_change_pct = (
-                (current_price - reasoning_baseline_price) / abs(reasoning_baseline_price) * 100.0
-            )
+            delivery_witness = (baseline.get("quoteWitness") or {}) if outbox_price else (
+                baseline.get("initialQuoteWitness") or baseline.get("quoteWitness") or previous_witness)
+            if not comparable_quote_witness(delivery_witness, witness, delivery_baseline_price):
+                continue
+            # Completed reasoning prices have their own observation lifecycle.
+            # Without a matching witness, use the last comparable quote anchor.
+            reasoning_baseline_price = number(baseline.get("reasoningPrice"))
+            reasoning_witness = next((candidate for candidate in (previous_witness, delivery_witness)
+                                      if comparable_quote_witness(candidate, witness, reasoning_baseline_price)), {})
+            if not reasoning_witness:
+                reasoning_baseline_price, reasoning_witness = delivery_baseline_price, delivery_witness
+            reasoning_change_pct = (current_price / reasoning_baseline_price - 1) * 100.0
             pending_reasoning_price = number(baseline.get("pendingReasoningPrice"))
-            pending_change_pct = (
-                (current_price - pending_reasoning_price) / abs(pending_reasoning_price) * 100.0
-                if pending_reasoning_price > 0
-                else reasoning_change_pct
-            )
+            pending_change_pct = ((current_price / pending_reasoning_price - 1) * 100.0
+                                  if pending_reasoning_price > 0 else reasoning_change_pct)
             delivery_change_pct = (
                 (current_price - delivery_baseline_price) / abs(delivery_baseline_price) * 100.0
             )
@@ -861,14 +867,8 @@ class RealtimeMonitor(MonitoringSampleDataMixin, MonitoringPositionContextMixin,
                     else "previous-snapshot"
                 )
                 change_pct = reasoning_change_pct
-            baseline_witness = baseline.get("quoteWitness") or {}
-            baseline_observed_at = (
-                baseline_witness.get("source_as_of")
-                if baseline_kind == "last-outbox-alert" and baseline_witness.get("symbol") == symbol
-                and baseline_witness.get("currency") == currency
-                and number(baseline_witness.get("current_price")) == baseline_price
-                else ""
-            )
+            baseline_witness = delivery_witness if immediate_delivery else reasoning_witness
+            baseline_observed_at = baseline_witness["source_as_of"]
             direction = "up" if change_pct > 0 else "down" if change_pct < 0 else "flat"
             source = str(item.quote_source or item.source or "시세 공급자").strip()
             baseline_label = {
@@ -923,7 +923,9 @@ class RealtimeMonitor(MonitoringSampleDataMixin, MonitoringPositionContextMixin,
                         "previousPrice": previous_price,
                         "baselinePrice": baseline_price,
                         "baselineKind": baseline_kind,
-                        **({"baselineObservedAt": baseline_observed_at} if baseline_observed_at else {}),
+                        "baselineObservedAt": baseline_observed_at,
+                        "baselineQuoteWitness": baseline_witness,
+                        "comparisonVersion": "scoped-cumulative-v1",
                         "currentPrice": current_price,
                         "changePct": round(change_pct, 4),
                         "reasoningBaselinePrice": reasoning_baseline_price,

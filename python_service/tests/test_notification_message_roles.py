@@ -224,8 +224,113 @@ class NotificationMessageRoleTests(unittest.TestCase):
         text = NotificationRenderingService().render(job)
         content = job.context["notificationContent"]
         self.assertEqual("가격 $67.83 · 전일 대비 +5.33%", content["summary"])
-        self.assertIn("직전 시세 알림에 기록한 가격 (10/15 10:01 KST) 61.41 USD → 67.83 USD (+10.45%)", text)
+        self.assertIn("직전 알림 등록 기준가 (10/15 10:01 KST) 61.41 USD → 67.83 USD (+10.45%)", text)
         self.assertEqual(1, text.count("+5.33%"))
+
+    def test_quote_without_change_does_not_inherit_the_older_return(self):
+        from digital_twin.modules.market_data.domain.market_source_refresh import market_position_from_cache
+
+        prior = snapshot(0, 100, change_rate=10, previous_close=90, price_change_usable=True).positions[0]
+        chosen = market_position_from_cache(prior, {"currentPrice": 92, "sourceAsOf": snapshot(1, 92).generated_at})
+        self.assertIsNone(chosen.change_rate)
+        self.assertFalse(chosen.price_change_usable)
+        self.assertEqual(0, chosen.previous_close)
+        zero = market_position_from_cache(prior, {"currentPrice": 90, "sourceAsOf": snapshot(1, 90).generated_at,
+                                                  "changeRate": 0, "priceChangeUsable": True})
+        self.assertEqual(0, zero.change_rate)
+        self.assertTrue(zero.price_change_usable)
+
+    def test_price_renderer_rejects_daily_return_using_another_previous_close(self):
+        event = price_event(change_rate=5, price_change_usable=True, previous_close=90)
+        job = price_job(event)
+        self.assertIn("전일 대비 미확인", NotificationRenderingService().render(job))
+        self.assertNotIn("전일 대비 +5%", job.context["telegramMessage"])
+        self.assertIn("전일 대비 미확인", job.context["priceCurrentDetailText"])
+
+    def test_kis_rate_belongs_to_selected_quote_stage(self):
+        from digital_twin.infrastructure.kis_market_signals import KISMarketSignalProvider
+
+        provider = object.__new__(KISMarketSignalProvider)
+        prior = snapshot(0, 100, freshness_status="stale").positions[0]
+        as_of = snapshot(1, 101).generated_at
+        signal = {"currentPrice": 101, "changeRate": 8, "marketSignalCoverage": {
+            "price": {"sourceAsOf": as_of, "fields": ["currentPrice", "changeRate"],
+                      "values": {"currentPrice": 101, "changeRate": 1}},
+            "ccnl": {"values": {"currentPrice": 108, "changeRate": 8}}}}
+        selected = provider.merge_position(prior, signal)
+        self.assertEqual(101, selected.current_price)
+        self.assertEqual(1, selected.change_rate)
+
+    def test_new_frozen_daily_rate_cannot_be_replaced_in_transit(self):
+        from digital_twin.infrastructure.web.adapters.notification_presentation import notification_job_public_payload
+
+        job = price_job(price_event(change_rate=-4, price_change_usable=True, previous_close=100))
+        for fact in job.context["priceCurrentSnapshot"]["facts"]:
+            if fact["id"] == "priceChangeRate":
+                fact["value"] = 12
+        telegram = NotificationRenderingService().render(job)
+        web = notification_job_public_payload(job, stale_minutes=2, include_customer_document=True,
+                                              include_detail_document=True)["fullText"]
+        for text in (telegram, web):
+            self.assertIn("전일 대비 미확인", text)
+            self.assertNotIn("+12%", text)
+
+    def test_stale_cumulative_candidate_cannot_pass_newer_quiet_quote(self):
+        from digital_twin.modules.market_data.domain.market_observations import market_observation_delivery_admission
+
+        monitor = RealtimeMonitor(settings={**SETTINGS, "marketObservationSmartEnabled": "0"})
+        old = snapshot(0, 100)
+        candidate = monitor.market_observation_events(snapshot(1, 96), old.to_monitor_state())[0]
+        self.assertTrue(market_observation_delivery_admission(candidate, old.to_monitor_state())["accepted"])
+        self.assertFalse(market_observation_delivery_admission(candidate, snapshot(2, 100).to_monitor_state())["accepted"])
+        candidate.metadata["marketObservation"].pop("baselineQuoteWitness")
+        self.assertFalse(market_observation_delivery_admission(candidate, old.to_monitor_state())["accepted"])
+
+    def test_smart_admission_rejects_corrupted_scoped_movement(self):
+        from digital_twin.modules.market_data.domain.market_observations import market_observation_delivery_admission
+
+        old = snapshot(0, 100).to_monitor_state()
+        _, events = cycle(old, 3, 96)
+        event = events[0]
+        self.assertTrue(market_observation_delivery_admission(event, old)["accepted"])
+        event.metadata["priceMovement"]["anchorPrice"] = 110
+        self.assertFalse(market_observation_delivery_admission(event, old)["accepted"])
+
+    def test_legacy_frozen_price_message_remains_readable(self):
+        job = price_job(price_event(change_rate=-4, price_change_usable=True))
+        packet = job.context["priceCurrentSnapshot"]
+        packet["version"] = "price-current-snapshot-v1"
+        packet.pop("dailyQuoteEvidence")
+        self.assertIn("전일 대비 -4%", NotificationRenderingService().render(job))
+
+    def test_no_cumulative_comparison_across_session_or_missing_clock(self):
+        monitor = RealtimeMonitor(settings={**SETTINGS, "marketObservationSmartEnabled": "0"})
+        old = snapshot(0, 100)
+        for changed in (snapshot(1, 80, market_session="after-hours"),
+                        snapshot(1, 200, source_as_of="2026-10-15"),
+                        snapshot(60 * 24 + 1, 200)):
+            self.assertFalse(monitor.market_observation_events(changed, old.to_monitor_state()))
+
+    def test_cumulative_alert_does_not_cross_price_adjustment_changes(self):
+        monitor = RealtimeMonitor(settings={**SETTINGS, "marketObservationSmartEnabled": "0"})
+        old = snapshot(0, 100, price_history_adjustment="unadjusted")
+        latest = snapshot(1, 52, price_history_adjustment="provider-adjusted")
+        self.assertFalse(monitor.market_observation_events(latest, old.to_monitor_state()))
+
+    def test_both_price_paths_rebase_at_confirmed_share_change(self):
+        from datetime import datetime, timedelta
+
+        monitor = RealtimeMonitor(settings={**SETTINGS, "marketObservationRawDeliveryMode": "legacy"})
+        old = snapshot(0, 100)
+        latest = snapshot(3, 50)
+        latest.external_signals["corporateActions"] = {"TEST": {"action": {
+            "eventType": "reverse-split", "effectiveAt": old.generated_at.replace("01:00:00", "01:01:00"),
+            "sourceAsOf": old.generated_at, "officialSource": True}}}
+        self.assertFalse(monitor.market_observation_events(latest, old.to_monitor_state()))
+        latest.external_signals["corporateActions"]["TEST"]["action"]["effectiveAt"] = (
+            datetime.fromisoformat(latest.generated_at.replace("Z", "+00:00")) + timedelta(days=2)
+        ).isoformat()
+        self.assertTrue(monitor.market_observation_events(latest, old.to_monitor_state()))
 
     def test_relation_uses_only_selected_rule_values_and_preserves_full_market_detail(self):
         context = fixture()

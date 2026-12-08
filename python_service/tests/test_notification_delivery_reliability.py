@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from io import BytesIO
 from types import SimpleNamespace
 import unittest
@@ -298,6 +299,44 @@ class DeliveryReliabilityTests(unittest.TestCase):
 
 
 class DeliveryHistoryDatabaseTests(StabilizationDatabaseCase):
+    def test_market_retry_recovers_only_verified_receipt_before_rendering(self):
+        from digital_twin.modules.notifications.domain.message_types import MARKET_OBSERVATION
+        store = self.notifications
+        account_id = "quote-receipt-fixture"
+        job = NotificationJob.create("input text", account_id=account_id, message_type=MARKET_OBSERVATION)
+        store.upsert_job(job)
+        claimed = next(row for row in store.claim_pending(include_message_types=(MARKET_OBSERVATION,)) if row.job_id == job.job_id)
+        frozen = "exact frozen price notification"
+        audit = {"accountId": account_id, "messageType": MARKET_OBSERVATION, "renderedMessage": frozen,
+                 "messageSha256": sha256(frozen.encode()).hexdigest(), "receiptVerified": True}
+        for channel, audience, ok, fields in (
+            ("accountNotification", "account", False, audit),
+            ("operationsTelegram", "operations", True, audit),
+            ("accountNotification", "account", True, {**audit, "accountId": "other"}),
+            ("accountNotification", "account", True, {**audit, "receiptVerified": False}),
+            ("accountNotification", "account", True, {**audit, "renderedMessage": "corrupt"}),
+        ):
+            attempt = store.start_delivery_attempt(claimed, channel, audience)
+            store.complete_delivery_attempt(claimed, attempt, ok, metadata=fields)
+        self.assertIsNone(store.verified_market_delivery_receipt(claimed))
+        attempt = store.start_delivery_attempt(claimed, "accountNotification", "account")
+        store.complete_delivery_attempt(claimed, attempt, True, provider="fixture", metadata=audit)
+        store.complete_delivery_attempt(claimed, attempt, False, reason="late failure writer")
+        # Emulate the process exiting between receipt commit and marking the job done.
+        with store.transaction() as connection:
+            connection.execute("UPDATE notification_jobs SET processing_started_at=%s WHERE job_id=%s",
+                               ("2000-01-01T00:00:00Z", job.job_id))
+        notifier = Mock()
+        runner = NotificationQueueRunner(store, SimpleNamespace(load_all=lambda: []), notifier,
+                                         include_message_types=[MARKET_OBSERVATION])
+        self.assertEqual(1, runner.run_once(limit=1))
+        recovered = store.get(job.job_id)
+        notifier.assert_not_called()
+        self.assertEqual("done", recovered.status)
+        self.assertEqual(frozen, recovered.text)
+        self.assertEqual(attempt, recovered.context["deliveryAttemptId"])
+        self.assertEqual(6, len(store.delivery_attempts_for_job(job.job_id)))
+
     def test_notification_timing_uses_success_receipts_and_preserves_first_observation(self):
         from digital_twin.modules.notifications.infrastructure.timing_receipts import NotificationTimingReceiptSource
         from digital_twin.modules.outcomes.infrastructure.mysql_notification_timing import MySQLNotificationTimingStore

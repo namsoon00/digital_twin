@@ -72,14 +72,17 @@ def basis_boundary(state, symbol, item):
 
 def quote_session(item, point):
     session = str(item.get("market_session") or "").strip().lower()
-    aliases = {"pre_open": "pre", "pre-market": "pre", "post_close": "after", "after-hours": "after"}
+    aliases = {"pre_open": "pre", "pre-market": "pre", "after-hours": "after",
+               "post_close": "closed", "closed_exception": "closed"}
     session = aliases.get(session, session)
     if session in {"regular", "pre", "after", "closed"}:
         return session
-    market = item.get("market")
-    if market in {"CRYPTO", "COIN"}:
+    market = str(item.get("market") or "").upper()
+    if market in {"CRYPTO", "COIN"} and session in {"", "open", "continuous"}:
         return "continuous"
-    return source_session_observation(market, point["at"], point["at"]).get("sourceSession", "")
+    if session in {"", "open"}:
+        return source_session_observation(market, point["at"], point["at"]).get("sourceSession", "")
+    return ""
 
 
 def source_point(item, observed_at):

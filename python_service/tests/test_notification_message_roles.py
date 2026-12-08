@@ -307,6 +307,9 @@ class NotificationMessageRoleTests(unittest.TestCase):
         monitor = RealtimeMonitor(settings={**SETTINGS, "marketObservationSmartEnabled": "0"})
         old = snapshot(0, 100)
         for changed in (snapshot(1, 80, market_session="after-hours"),
+                        snapshot(1, 80, market_session="post_close"),
+                        snapshot(1, 80, market_session="closed_exception"),
+                        snapshot(1, 80, market_session="unknown-session"),
                         snapshot(1, 200, source_as_of="2026-10-15"),
                         snapshot(60 * 24 + 1, 200)):
             self.assertFalse(monitor.market_observation_events(changed, old.to_monitor_state()))

@@ -81,6 +81,9 @@ def analysis_summary(report):
         *(["계좌 자료 기준 " + date_label(report["snapshotAt"])] if new_synthesis else []),
         f"전체 {c['subjects']}종목 · 보유 {c['holdings']} · 관심 {c['watchlist']}",
         *coverage_lines, ""]
+    if report["overall"]["market"]["status"] == "unknown" and any(
+            subject["sourceCoverage"].get("macroCoverage") == "public-macro-graph-not-ready" for subject in report["subjects"]):
+        lines += ["공용 거시경제 자료를 확보하지 못했습니다. 시장·산업 판단은 보류했습니다.", ""]
     briefs = report.get("holdingBriefs", [])
     focus = report.get("researchFocus") or {}
     if focus:

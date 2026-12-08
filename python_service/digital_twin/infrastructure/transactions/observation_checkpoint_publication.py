@@ -11,6 +11,8 @@ def publish_checkpoint(connection, job, artifact, material_hash, changed):
     if active_observation_binding(connection) != job["binding"]:
         raise EvidenceContractError("checkpoint deployment changed before publication")
     packet = artifact["packet"]
+    if packet.get("macroCoverage") == "public-macro-graph-not-ready":
+        return
     wake_checkpoint_waiters(connection, packet)
     if changed:
         event = DomainEvent(OBSERVATION_CHECKPOINT_READY, "reasoning",

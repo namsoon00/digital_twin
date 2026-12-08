@@ -2,7 +2,9 @@
 from datetime import datetime, timezone
 from time import monotonic
 
-from ..domain.observation_checkpoint import CheckpointNotReady, freeze, newer_evidence_pending, reopen, scope
+from ..domain.observation_checkpoint import (
+    CheckpointNotReady, REPORT_MAX_AGE_SECONDS, freeze, instant, newer_evidence_pending, reopen, scope,
+)
 from ..domain.observation_evidence import EvidenceContractError, EvidenceReadError
 
 
@@ -49,15 +51,24 @@ class ObservationCheckpointService:
                 self.store.retire(job)
                 return {"status": "retired"}
             started, capture_started = monotonic(), self.clock().isoformat().replace("+00:00", "Z")
-            session = self.reader.capture_session({**job["request"], "name": current.get("name", job["request"].get("name", ""))})
+            session = self.reader.capture_session({**job["request"], "name": current.get("name", job["request"].get("name", "")),
+                                                   "preparePartialCheckpoint": True})
             if session.packet().get("reasoningBinding") != job["binding"]:
                 raise EvidenceContractError("checkpoint capture binding changed")
             artifact = freeze(session, capture_started)
             artifact["marketWorldId"] = job["request"].get("marketWorldId", "")
+            if artifact["packet"].get("macroCoverage"):
+                previous, _ = self.store.read(job["scopeId"])
+                if previous and not previous["packet"].get("macroCoverage"):
+                    age = (self.clock() - instant(previous["packet"]["capturedAt"])).total_seconds()
+                    if 0 <= age <= REPORT_MAX_AGE_SECONDS:
+                        saved = self.store.fail(job, "evidence-contract:public-macro-graph-not-ready")
+                        return {"status": "deferred" if saved else "lease-lost", "reason": "retained-complete-checkpoint"}
             artifact["preparationMetrics"] = {"captureMs": round((monotonic() - started) * 1000, 3),
                 "queueWaitMs": job.get("queueWaitMs"), "modelCalls": 0}
             saved = self.store.complete(job, artifact)
-            return {"status": "prepared" if saved else "lease-lost"}
+            return {"status": "prepared" if saved else "lease-lost",
+                    **({"macroCoverage": artifact["packet"]["macroCoverage"]} if artifact["packet"].get("macroCoverage") else {})}
         except Exception as error:
             # Never expose vendor SQL, account identifiers or original content.
             reason = error.code if isinstance(error, (EvidenceContractError, EvidenceReadError)) else type(error).__name__

@@ -56,9 +56,14 @@ class ObservationEvidenceProtocolTests(unittest.TestCase):
             reader.capture_session(SUBJECT)
         self.assertEqual(["metadata-not-ready", "snapshot-missing"], failure.exception.conditions)
         self.assertEqual([], active)
+        partial = reader.capture_session({**SUBJECT, "preparePartialCheckpoint": True}).packet()
+        self.assertEqual("public-macro-graph-not-ready", partial["macroCoverage"])
+        self.assertEqual({SUBJECT["worldId"]}, set(partial["sourceSnapshots"]))
+        self.assertEqual(["stock"], [row["kind"] for row in partial["facts"]])
+        self.assertEqual([], active)
         macro.status, macro.world_type = "ok", "portfolio"
         with self.assertRaisesRegex(EvidenceContractError, "type mismatch"):
-            reader.capture_session(SUBJECT)
+            reader.capture_session({**SUBJECT, "preparePartialCheckpoint": True})
         self.assertEqual([], active)
         macro.world_type = "market"
         macro.rows[0]["accountId"] = "unrelated-account"

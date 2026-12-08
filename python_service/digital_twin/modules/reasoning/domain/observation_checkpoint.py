@@ -9,6 +9,7 @@ VERSION = "verified-observation-checkpoint-v1"
 READY_EVENT = "ontology.observation_checkpoint_ready"
 MAX_BYTES = 12 * 1024 * 1024
 REFRESH_SECONDS = 120
+REPORT_MAX_AGE_SECONDS = 86400
 
 
 def instant(value):
@@ -89,9 +90,11 @@ def reopen(artifact, request, binding, now, producer=None):
         raise EvidenceContractError("checkpoint scope mismatch")
     age = (now - instant(packet["capturedAt"])).total_seconds()
     # This is a capture-age bound, not a renewal of any underlying source.
-    maximum = 900 if request.get("capability") == "market-observe" else 86400
+    maximum = 900 if request.get("capability") == "market-observe" else REPORT_MAX_AGE_SECONDS
     if age < 0 or age > maximum:
         raise CheckpointNotReady("checkpoint-expired", producer)
+    if packet.get("macroCoverage") == "public-macro-graph-not-ready" and request.get("capability") != "portfolio-report":
+        raise CheckpointNotReady("public-macro-graph-not-ready", producer)
     original_time = packet["capturedAt"]
     packet["capturedAt"] = now.isoformat().replace("+00:00", "Z")
     packet["quoteAssessment"] = quote_clock_assessment(packet["facts"], packet["capturedAt"])

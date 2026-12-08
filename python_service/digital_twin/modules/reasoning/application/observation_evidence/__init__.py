@@ -51,6 +51,7 @@ class ObservationEvidenceReader:
             if not shared.startswith("premise:"):
                 raise EvidenceContractError("invalid shared evidence world")
             worlds.append(shared)
+        macro_unavailable = False
         if self.macro_world_id:
             if not self.macro_world_id.startswith("market:"):
                 raise EvidenceContractError("invalid public macro world")
@@ -65,12 +66,15 @@ class ObservationEvidenceReader:
             if macro_metadata.get("status") not in {"ok", "empty", "incomplete"}:
                 raise EvidenceContractError("public macro graph metadata invalid")
             if macro_metadata.get("status") != "ok" or not macro_metadata.get("aboxSnapshotId"):
-                raise EvidenceNotReady("public macro", macro_metadata)
-            worlds.append(self.macro_world_id)
+                if request.get("preparePartialCheckpoint") is not True:
+                    raise EvidenceNotReady("public macro", macro_metadata)
+                macro_unavailable = True
+            else:
+                worlds.append(self.macro_world_id)
         versions = {key: read_evidence_stage("snapshot-before", lambda: self.source.snapshot_id(key)) for key in worlds}
         if not all(versions.values()) or versions[world] != metadata["aboxSnapshotId"]:
             raise EvidenceContractError("graph changed before capture")
-        if self.macro_world_id and versions[self.macro_world_id] != macro_metadata["aboxSnapshotId"]:
+        if self.macro_world_id in versions and versions[self.macro_world_id] != macro_metadata["aboxSnapshotId"]:
             raise EvidenceContractError("public macro graph changed before capture")
         candidates = []
         for key in worlds:
@@ -107,6 +111,8 @@ class ObservationEvidenceReader:
             "capturedAt": self.clock().isoformat().replace("+00:00", "Z"),
             "facts": facts, "coverage": coverage, "availableFactCount": sum(row["available"] for row in coverage.values()),
             "includedFactCount": len(facts), "requiresMatchedRule": False}
+        if macro_unavailable:
+            packet["macroCoverage"] = "public-macro-graph-not-ready"
         packet["quoteAssessment"] = quote_clock_assessment(facts, packet["capturedAt"])
         validate_evidence_packet(packet)
         return ObservationEvidenceSession(packet, candidates)

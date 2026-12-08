@@ -78,6 +78,8 @@ def render_document(report):
         parts.append(f'<p class="meta">자료 {coverage["available"]}건 중 {coverage["read"]}건 확인 · 미열람 {coverage["unread"]}건</p>')
         if coverage.get("graphLimitation"):
             parts.append('<p class="gap">검증된 그래프 자료를 확보하지 못한 항목이 있습니다. 저장된 과거 조사와 계좌 자료의 범위로 제한했습니다.</p>')
+        if coverage.get("macroCoverage") == "public-macro-graph-not-ready":
+            parts.append('<p class="gap">종목별 검증 자료를 읽었으며 공용 거시경제 자료는 확보하지 못했습니다.</p>')
         if coverage.get("memoryCoverage", {}).get("caseReadLimitReached"):
             parts.append('<p class="gap">과거 질문 조회 상한에 도달했습니다. 모든 과거 조사 이력을 읽은 것은 아닙니다.</p>')
         parts.append('</section>')

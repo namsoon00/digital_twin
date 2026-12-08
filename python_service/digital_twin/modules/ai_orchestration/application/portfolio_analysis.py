@@ -47,6 +47,8 @@ class PortfolioAnalysisWorker:
                 "graphLimitation": limitation, "memoryCoverage": subject["coverage"]}
             if checkpoint_conditions:
                 metadata[subject["symbol"]]["checkpointConditions"] = checkpoint_conditions
+            if packet.get("macroCoverage"):
+                metadata[subject["symbol"]]["macroCoverage"] = packet["macroCoverage"]
             if compact:
                 metadata[subject["symbol"]]["quoteUse"] = quote_use_assessment(packet)
         batch = {"subjects": [{k: s[k] for k in ("symbol", "name", "scope")} for s in subjects],

@@ -163,3 +163,9 @@ the collection. The existing attempt, material and route gates still govern
 admission. A review that depends entirely on future publications records
 the materials already available and waits for changed evidence. Pending
 explorations resume from their frozen collection contract.
+
+When the public macro world has no published generation, the checkpoint
+producer can retain the independently verified subject inventory. Daily
+reports can read that inventory and disclose the macro coverage gap in
+their summary and full views. A partial checkpoint does not emit the
+ready event or wake ordinary observation consumers.

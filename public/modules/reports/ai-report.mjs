@@ -159,6 +159,7 @@ function renderAnalysis(report) {
       <p class="meta">분석 ${e(reportDate(s.analyzedAt))} · 확보 자료 ${e(s.sourceCoverage.available)}건 중 ${e(s.sourceCoverage.read)}건 확인</p>
       ${claimsView(s.claims, dimensions, s.sources)}
       ${s.sourceCoverage.graphLimitation ? '<p class="boundary">검증된 그래프 자료를 확보하지 못한 항목이 있어 과거 조사와 계좌 자료 범위로 제한했습니다.</p>' : ""}
+      ${s.sourceCoverage.macroCoverage === "public-macro-graph-not-ready" ? '<p class="boundary">종목별 검증 자료를 읽었으며 공용 거시경제 자료는 확보하지 못했습니다.</p>' : ""}
       ${s.sourceCoverage.memoryCoverage?.caseReadLimitReached ? '<p class="boundary">과거 질문 조회 상한에 도달해 모든 이력을 포함하지 못했습니다.</p>' : ""}
       <h3>아직 열린 질문</h3>${lines((s.openQuestions || []).map(q => q.question))}</section>`).join("")}
     <footer class="meta">보고서 ${e(report.reportId)}<br>검증된 내용 해시 ${e(report.contentHash)}</footer>`;

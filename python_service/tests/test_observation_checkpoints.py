@@ -29,6 +29,37 @@ def session():
 
 
 class CheckpointContractTests(unittest.TestCase):
+    def test_partial_checkpoint_serves_reports_without_resuming_strict_consumers(self):
+        from digital_twin.infrastructure.transactions.observation_checkpoint_publication import publish_checkpoint
+        artifact = freeze(session())
+        artifact["packet"]["macroCoverage"] = "public-macro-graph-not-ready"
+        req = {**SUBJECT, "capability": "portfolio-report"}
+        report_session = reopen(artifact, req, BINDING, NOW)
+        self.assertEqual("report", report_session.report_index()[0]["factId"])
+        with self.assertRaises(CheckpointNotReady) as failure:
+            reopen(artifact, {**SUBJECT, "capability": "market-observe"}, BINDING, NOW)
+        self.assertEqual(["public-macro-graph-not-ready"], failure.exception.conditions)
+        with self.assertRaises(CheckpointNotReady):
+            reopen(artifact, req, BINDING, NOW + timedelta(days=2))
+        with patch("digital_twin.infrastructure.transactions.observation_checkpoint_publication.active_observation_binding",
+                   return_value=BINDING), patch(
+                   "digital_twin.infrastructure.transactions.observation_checkpoint_publication.wake_checkpoint_waiters") as wake, patch(
+                   "digital_twin.infrastructure.transactions.observation_checkpoint_publication.insert_domain_event_with_connection") as event:
+            publish_checkpoint(Mock(), {"binding": BINDING}, artifact, "material", True)
+        wake.assert_not_called()
+        event.assert_not_called()
+
+        store, reader = Mock(), Mock()
+        store.claim.return_value = {"scopeId": scope(SUBJECT, BINDING), "request": SUBJECT, "binding": BINDING}
+        store.read.return_value = (freeze(session()), {"status": "processing"})
+        reader.capture_session.return_value = report_session
+        producer = ObservationCheckpointService(store, reader, lambda: BINDING, lambda: [SUBJECT], clock=lambda: NOW)
+        self.assertEqual("retained-complete-checkpoint", producer.run_once()["reason"])
+        store.complete.assert_not_called()
+        store.read.return_value[0]["packet"]["capturedAt"] = (NOW - timedelta(days=2)).isoformat()
+        self.assertEqual("prepared", producer.run_once()["status"])
+        store.complete.assert_called_once()
+
     def test_newer_known_evidence_requires_refresh_but_an_old_event_does_not(self):
         store = Mock()
         artifact = freeze(session())

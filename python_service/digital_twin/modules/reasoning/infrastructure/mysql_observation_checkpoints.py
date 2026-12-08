@@ -126,6 +126,9 @@ class MySQLObservationCheckpointStore(MySQLOperationalConnection):
             raise EvidenceContractError("checkpoint exceeds bounded inventory")
         digest = content_hash(artifact)
         material = evidence_change_identity(packet, [])
+        partial = bool(packet.get("macroCoverage"))
+        if partial:
+            material = content_hash([material, packet["macroCoverage"]])
         now = datetime.now(timezone.utc)
         with self.transaction() as connection:
             row = connection.execute("SELECT material_hash FROM observation_evidence_checkpoints WHERE scope_id=%s "
@@ -136,7 +139,7 @@ class MySQLObservationCheckpointStore(MySQLOperationalConnection):
             connection.execute("UPDATE observation_evidence_checkpoints SET status='ready',artifact_hash=%s,material_hash=%s,"
                 "artifact_gzip=%s,captured_at=%s,available_at=%s,updated_at=%s,failures=0,last_error='',lease_token='',lease_until='' "
                 "WHERE scope_id=%s", (digest, material, gzip.compress(raw), packet["capturedAt"],
-                stamp(now + timedelta(seconds=REFRESH_SECONDS)), stamp(now), job["scopeId"]))
+                stamp(now + timedelta(seconds=900 if partial else REFRESH_SECONDS)), stamp(now), job["scopeId"]))
             if self.publisher:
                 self.publisher(connection, job, artifact, material, row["material_hash"] != material)
         return True

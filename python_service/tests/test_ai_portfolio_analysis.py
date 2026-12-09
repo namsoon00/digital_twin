@@ -30,7 +30,8 @@ def response(envelope, input_id):
                 for key in c.synthesis_keys(envelope["protocolVersion"])}
     result = {}
     for subject in data["subjects"]:
-        key = next(k for k, r in data["selectedSources"].items() if r["symbol"] == subject["symbol"])
+        key = next(k for k, r in data["selectedSources"].items()
+                   if r["symbol"] == subject["symbol"] and r["kind"] == "position")
         result[subject["symbol"]] = {d: {"text": "사업 판단을 뒷받침할 공시가 아직 없습니다.", "status": "unknown", "refs": [], "missing": ["기업 공시"]} for d in c.DIMENSIONS}
         result[subject["symbol"]]["portfolio"] = {"text": "계좌 자료에서 보유 수량을 확인했습니다.", "status": "partial", "refs": [{"sourceId": key, "field": "quantity"}], "missing": ["최신 가치 근거"]}
     if envelope["protocolVersion"] == c.CITED_VERSION:

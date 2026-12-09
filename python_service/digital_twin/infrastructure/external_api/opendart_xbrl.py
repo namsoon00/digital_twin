@@ -14,7 +14,7 @@ import zipfile
 from digital_twin.modules.news_intelligence.domain.statement_period import DART_STATEMENT_TAGS
 
 XBRL_INSTANCE_VERSION = "opendart-xbrl-candidate-facts-v3-statement-period"
-STATEMENT_PARTITION_VERSION = "xbrl-statement-period-v2"
+STATEMENT_PARTITION_VERSION = "xbrl-v2:statement-period-v2"
 XBRL_INSTANCE_NAMESPACE = "http://www.xbrl.org/2003/instance"
 XBRL_DIMENSION_NAMESPACE = "http://xbrl.org/2006/xbrldi"
 XSI_NAMESPACE = "http://www.w3.org/2001/XMLSchema-instance"

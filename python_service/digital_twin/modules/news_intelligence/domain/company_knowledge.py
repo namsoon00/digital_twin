@@ -594,7 +594,6 @@ def dart_xbrl_statement_periods(payload: Mapping[str, object]) -> List[Dict[str,
             "scope": "CFS",
             "receiptNo": receipt,
             "fiscalYear": business_year,
-            "reportCode": _clean(source.get("reportCode")),
             "accountingStandard": "K-IFRS",
             "sourceUrl": source_url,
             "archiveHash": archive_hash,
@@ -1040,8 +1039,7 @@ def _sec_fact_periods(
                 "scope": "official-filing",
                 "official": True,
                 "durationBasis": (
-                    "instant" if str(field) in {"cash", "totalDebt", "totalAssets", "totalLiabilities", "equity"} and not value.get("start")
-                    else "annual"
+                    "annual"
                     if frequency == "annual"
                     else interim_duration_basis
                 ),
@@ -1424,7 +1422,6 @@ def _material_revision_payload(payload: Mapping[str, object]) -> Dict[str, objec
     # Only the selected reports own current semantics, not polling lineage
     # retained with alternative whole reports for source audit.
     result.pop("financialReportCandidates", None)
-    result.pop("statementReportCandidates", None)
     financials = result.get("financials") if isinstance(result.get("financials"), Mapping) else {}
     result["financials"] = {
         frequency: [
@@ -1517,10 +1514,9 @@ def merge_company_knowledge_rows(*rows: Mapping[str, object]) -> Dict[str, objec
         "schemaVersion": COMPANY_KNOWLEDGE_VERSION,
         "symbol": _clean(next((row.get("symbol") for row in reversed(valid) if row.get("symbol")), "")).upper(),
     }
-    from .financial_report_selection import retained_reports, retained_statement_candidates, selected_reports
+    from .financial_report_selection import retained_reports, selected_reports
     excluded_financial_periods: List[Dict[str, object]] = []
     report_candidates = []
-    statement_candidates = []
     for source_index, row in enumerate(valid):
         if _nonempty(row.get("companyName")):
             result["companyName"] = row.get("companyName")
@@ -1552,7 +1548,6 @@ def merge_company_knowledge_rows(*rows: Mapping[str, object]) -> Dict[str, objec
         incoming_financials = row.get("financials") if isinstance(row.get("financials"), Mapping) else {}
         financials = result.get("financials") if isinstance(result.get("financials"), Mapping) else {}
         report_candidates.extend(row.get("financialReportCandidates") or [])
-        statement_candidates.extend(row.get("statementReportCandidates") or [])
         for frequency in ("annual", "interim", "quarterly"):
             incoming_periods = incoming_financials.get(frequency) if isinstance(incoming_financials.get(frequency), list) else []
             if incoming_periods:
@@ -1578,7 +1573,6 @@ def merge_company_knowledge_rows(*rows: Mapping[str, object]) -> Dict[str, objec
                     continue
 
                 report_candidates.extend(eligible_periods)
-        statement_candidates = retained_statement_candidates([*statement_candidates, *report_candidates])
         report_candidates = retained_reports(report_candidates, normalize=enrich_financial_periods)
         for frequency in ("annual", "interim", "quarterly"):
             selected = selected_reports(report_candidates, frequency)
@@ -1586,7 +1580,6 @@ def merge_company_knowledge_rows(*rows: Mapping[str, object]) -> Dict[str, objec
                 financials[frequency] = enrich_financial_periods(selected)
         result["financials"] = financials
         result["financialReportCandidates"] = report_candidates
-        result["statementReportCandidates"] = statement_candidates
         incoming_candidates = (
             row.get("valuationFinancialCandidates")
             if isinstance(row.get("valuationFinancialCandidates"), list)

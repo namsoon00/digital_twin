@@ -296,7 +296,7 @@ def build_company_report_evidence(symbol, external_signals, *, include_statement
     statement_candidates = {}
     statement_policy_data = {}
     if include_statement_policy:
-        for row in (rows(company.get("statementReportCandidates")) + rows(company.get("financialReportCandidates"))
+        for row in (rows(company.get("financialReportCandidates"))
                     + rows(company.get("valuationFinancialCandidates"))
                     + [row for reports in financials.values() for row in rows(reports)]):
             normalized = _financial_row(row, company)

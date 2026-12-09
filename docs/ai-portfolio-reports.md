@@ -204,7 +204,9 @@ is displayed without presenting its value as an established fact.
 
 No schema rewrite or historical report rebasing is needed. Existing eligible
 collector jobs can be refreshed by normal SEC and OpenDART discovery against
-the new partition versions. Before a wider historical backfill, measure
+the new partition versions. Portfolio capture reads saved financial originals
+independently of the account snapshot, and admits only evidence available by
+the analysis cutoff. Before a wider historical backfill, measure
 eligible receipts by issuer and currency, track missing originals, unresolved
 corrections and candidates excluded for capacity, then replay a fixed cutoff
 and compare the approved citation IDs. Use the existing provider limits and

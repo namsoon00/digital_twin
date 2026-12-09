@@ -25,7 +25,7 @@ def build_portfolio_report_service(*, writable=False, settings=None):
         # Every symbol uses the same captured account snapshot; no live reload.
         query = InstrumentValuationQueryService(monitor_store=SimpleNamespace(previous={account_id: state}), settings=read_settings)
         payload = query.query(InstrumentValuationQuery(symbol=symbol, account_id=account_id),
-                              statement_document_reader=statement_documents.read)
+                              statement_source_reader=statement_documents.capture)
         return build_company_change_report(payload) if payload.get("companyReportEvidence") else {}
 
     reports = MySQLPortfolioReportStore(read_settings, initialize=writable)

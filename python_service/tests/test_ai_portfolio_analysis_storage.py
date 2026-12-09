@@ -63,8 +63,11 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
         try:
             reader = PortfolioStatementDocuments({**self.settings, "_skipOperationalSchemaBootstrap": "1",
                                                    "_skipOperationalHistoryRetention": "1"})
-            signals = {"secFilings": {"STMT": {"latestFiling": {"form": "4"}, "reportFilings": [filing]}}}
-            retained = reader.read("STMT", [filing])
+            from digital_twin.infrastructure.external_api.mysql_stores import MySQLExternalDataStore
+            store = MySQLExternalDataStore(reader.runtime_settings)
+            store.seed_fact("sec.submissions", "STMT", "sec-edgar", "statement-submissions-test", stamp, stamp, 60,
+                            {"secFilings": {"STMT": {"latestFiling": {"form": "4"}, "reportFilings": [filing]}}})
+            signals, retained = reader.capture("STMT", {})
             self.assertEqual([], reader.read("OTHER", [filing]))
             evidence = build_company_report_evidence("STMT", signals, include_statement_policy=True, retained_documents=retained)
             selected = statement_excerpt({"evidence": evidence}, "STMT", "2026-11-03T00:00:00Z")["metrics"]
@@ -74,6 +77,7 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
         finally:
             with self.control.transaction() as db:
                 db.execute("DELETE FROM external_fact_revision WHERE revision_id='statement-storage-test'")
+                db.execute("DELETE FROM external_fact_current WHERE dataset_id='sec.submissions' AND subject_key='STMT'")
 
     def test_timeout_retry_gets_attempt_owned_input_without_erasing_failure(self):
         self.create(); job = self.control.claim(); seen = []

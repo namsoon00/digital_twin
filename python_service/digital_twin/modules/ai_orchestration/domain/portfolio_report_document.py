@@ -3,6 +3,7 @@ from html import escape
 
 from .portfolio_analysis import DIMENSIONS, GLOBAL_DIMENSIONS, field
 from .portfolio_report import verify_report, safe_url
+from .portfolio_report_evidence import statement_link_detail
 
 
 def render_document(report):
@@ -24,10 +25,14 @@ def render_document(report):
                     record = sources[ref["sourceId"]]
                     data = record["data"]
                     value = field(data, ref["field"])
-                    url = safe_url(data.get("sourceUrl") or data.get("url"))
+                    statement = statement_link_detail(record, ref["field"])
+                    url = safe_url(statement["url"] or data.get("sourceUrl") or data.get("url"))
                     label = data.get("title") or data.get("label") or record["kind"]
                     title = '<a rel="noreferrer" href="' + escape(url, quote=True) + '">' + escape(str(label)) + '</a>' if url else escape(str(label))
-                    rows.append('<details><summary>인용 근거 · ' + title + '</summary><p>' + escape(ref["field"]) + ': ' + escape(str(value)) + '</p><p>자료 시각 ' + escape(record["asOf"] or "미확인") + '</p></details>')
+                    basis = '<p class="meta">' + escape(statement["text"]) + '</p>' if statement["text"] else ""
+                    rows.append('<details><summary>인용 근거 · ' + title + '</summary><p>' + escape(ref["field"]) + ': '
+                                + escape(str(value)) + '</p>' + basis + '<p>자료 시각 '
+                                + escape(record["asOf"] or "미확인") + '</p></details>')
         return ''.join(rows)
     c = report["coverage"]
     subject_coverage = f'검토된 설명 {c["withReviewedAnalysis"]}종목 · 부족 항목 {c["withGaps"]}종목'
@@ -67,8 +72,12 @@ def render_document(report):
                 '<p><strong>이전 판단에서 달라진 점</strong><br>' + escape(brief["change"]) + '</p>'])
             if brief["evidence"]:
                 overview.append('<p><strong>확인한 근거</strong></p><ul>' + ''.join('<li>' + escape(
-                    f'{item["label"]} {item["value"]} {item["unit"]} ({item["period"] or item["asOf"] or "시각 미확인"})')
+                    f'{item["label"]} {item["value"]} {item["unit"]} ({item.get("statementDisplay") or item["period"] or item["asOf"] or "시각 미확인"})')
                     + '</li>' for item in brief["evidence"]) + '</ul>')
+            availability = brief.get("statementAvailability", {})
+            if availability and not availability["confirmed"]:
+                overview.append('<p class="meta">재무 근거 미확인 · ' + escape(availability.get("unconfirmedDisplay")
+                                or "기간·연결 범위·통화·단위 미확인") + '</p>')
             overview.append('<p><strong>다시 확인할 조건</strong><br>' + escape(brief["nextCheck"]) + '</p>')
         parts[-1:-1] = [*overview, '</section>']
     for subject in report["subjects"]:
@@ -76,6 +85,11 @@ def render_document(report):
                   '<p class="meta">분석 ' + escape(subject["analyzedAt"]) + '</p>', claims(subject["claims"], DIMENSIONS, subject["sources"])]
         coverage = subject["sourceCoverage"]
         parts.append(f'<p class="meta">자료 {coverage["available"]}건 중 {coverage["read"]}건 확인 · 미열람 {coverage["unread"]}건</p>')
+        if (availability := coverage.get("statementAvailability")) is not None:
+            if availability.get("unconfirmedDisplay"):
+                parts.append('<p class="gap">확정 재무 근거 미확인 · ' + escape(availability["unconfirmedDisplay"]) + '</p>')
+            if availability.get("omittedMetrics") or availability.get("omittedCalculations"):
+                parts.append('<p class="gap">용량 제한으로 일부 재무 수치·계산을 포함하지 않았습니다.</p>')
         if coverage.get("graphLimitation"):
             parts.append('<p class="gap">검증된 그래프 자료를 확보하지 못한 항목이 있습니다. 저장된 과거 조사와 계좌 자료의 범위로 제한했습니다.</p>')
         if coverage.get("macroCoverage") == "public-macro-graph-not-ready":

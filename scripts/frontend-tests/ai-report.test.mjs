@@ -53,4 +53,11 @@ test("whole portfolio report renders every subject, scoped gaps and escaped cita
   assert.match(audited, /사업 설명의 공시 수치 확인/);
   assert.match(audited, /후속 조건의 인용 근거 부족/);
   assert.doesNotMatch(audited, /<script>/);
+  report.subjects[1].sourceCoverage.statementAvailability = {
+    unconfirmedDisplay: "2026-01-01 ~ 2026-06-30 · 누적 · 별도 · KRW · 단위 KRW · <원문 미확인>",
+    omittedMetrics: 2
+  };
+  const withStatementPolicy = renderAIReport(report);
+  assert.match(withStatementPolicy, /누적 · 별도 · KRW · 단위 KRW · &lt;원문 미확인&gt;/);
+  assert.match(withStatementPolicy, /용량 제한으로 일부 재무 수치·계산을 포함하지 않았습니다/);
 });

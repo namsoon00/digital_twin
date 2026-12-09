@@ -68,6 +68,9 @@ DERIVED_EVIDENCE_PAYLOAD_KEYS = {
     "officialDocumentFactPayloadHash",
     "officialDocumentFetchedAt",
     "officialDocumentCollectionSource",
+    "verifiedStatementMetrics",
+    "correctsSourceDocumentId",
+    "acceptedAt",
 }
 
 SOURCE_EVIDENCE_PAYLOAD_KEYS = {
@@ -174,6 +177,9 @@ def merge_derived_evidence_payload(
             "officialDocumentFactPayloadHash",
             "officialDocumentFetchedAt",
             "officialDocumentCollectionSource",
+            "verifiedStatementMetrics",
+            "correctsSourceDocumentId",
+            "acceptedAt",
         ]:
             if key in previous:
                 merged[key] = previous.get(key)

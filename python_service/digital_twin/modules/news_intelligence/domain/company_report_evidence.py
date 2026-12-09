@@ -14,6 +14,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from .financial_reporting import financial_report_contract_assessment, reporting_period_end
+from .statement_period import dart_original_statement_rows
 
 
 METRICS = (
@@ -136,7 +137,7 @@ def _financial_row(row, company):
         metric = {
             "key": field, "label": label, "value": value, "currency": currency,
             "period": period, "durationBasis": duration, "scope": scope,
-            "periodStart": text(provenance.get("periodStart")),
+            "periodStart": text(provenance.get("periodStart") or provenance.get("start")),
             "basisLabel": " · ".join(filter(None, [period, DURATIONS.get(duration, "기간 기준 미확인"), SCOPES.get(scope, scope or "연결·별도 미확인")])),
             "provider": provider, "sourceUrl": source_url,
             "sourceReferences": references, "sourceMetric": text(provenance.get("metric") or provenance.get("tag")),
@@ -144,6 +145,14 @@ def _financial_row(row, company):
             "sourceLabel": "공시 원문" if provenance.get("official") and source_url else "공식 API 집계" if provenance.get("official") else "보조 공급자",
             "sourceDocumentId": text(provenance.get("receiptNo") or provenance.get("accessionNumber")),
         }
+        metric.update({key: provenance[key] for key in ("unit", "unitId", "periodEnd", "publishedAt",
+            "accountingStandard", "form", "reportCode", "archiveHash", "instanceHash", "contextId")
+            if provenance.get(key) not in (None, "")})
+        # Company Facts returns values in the stated XBRL unit. OpenDART
+        # full-statement amounts use the response currency as the base unit.
+        if (not metric.get("unit") and provider in {"SEC EDGAR", "OpenDART", "OpenDART XBRL"}
+                and re.fullmatch(r"[A-Z]{3}", currency)):
+            metric["unit"] = currency
         if field == "cash" and not provenance.get("official"):
             metric["label"] = "현금 관련 자산 (공급자 정의)"
         if field == "totalDebt":
@@ -173,24 +182,31 @@ def _documents(symbol, signals):
     ir = mapping(mapping(signals.get("issuerIrDocuments")).get(symbol))
     dart = mapping(mapping(signals.get("dartDisclosures")).get(symbol))
     sec = mapping(mapping(signals.get("secFilings")).get(symbol))
+    dart_items = rows(dart.get("items"))
     sec_items = []
-    for filing in [mapping(sec.get("latestFiling"))] + rows(sec.get("recentFilings")):
-        if filing.get("form") not in {"10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "40-F"}:
+    for filing in [mapping(sec.get("latestFiling"))] + rows(sec.get("recentFilings")) + rows(sec.get("reportFilings")):
+        if filing.get("form") not in {"10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "20-F/A", "40-F", "40-F/A", "8-K", "6-K"}:
             continue
         sec_items.append({**filing, "documentId": filing.get("accessionNumber"),
                           "title": text(filing.get("form")) + " · " + text(filing.get("reportDate")),
-                          "publishedAt": filing.get("filingDate"),
+                          "publishedAt": filing.get("acceptedAt") or filing.get("acceptanceDateTime") or filing.get("filingDate"),
                           "documentVerified": filing.get("documentTextStatus") == "document-verified"})
     for item in rows(mapping(signals.get("researchEvidence")).get(symbol)):
         source = mapping(item.get("payload"))
-        if (text(item.get("symbol")).upper() != symbol or item.get("kind") != "filing"
-                or not item.get("documentVerified") or source.get("officialDocumentType") not in {"10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "40-F"}):
+        if text(item.get("symbol")).upper() != symbol or not item.get("documentVerified"):
             continue
-        sec_items.insert(0, {**source, "documentId": source.get("accessionNumber"), "url": item.get("url"),
-                            "title": text(item.get("title")) + " · " + text(source.get("reportDate")),
-                            "publishedAt": item.get("publishedAt"), "documentVerified": True})
+        if item.get("kind") == "disclosure" and source.get("sourcePublisher") == "OpenDART" and source.get("receiptNo"):
+            dart_items = [{**source, "url": item.get("url"), "documentVerified": True}, *dart_items]
+        if (item.get("kind") != "filing" or source.get("officialDocumentType") not in
+                {"10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "20-F/A", "40-F", "40-F/A", "8-K", "6-K"}):
+            continue
+        sec_items.append({**source, "documentId": source.get("accessionNumber"), "url": item.get("url"),
+                          "title": text(item.get("title")) + " · " + text(source.get("reportDate")),
+                          "publishedAt": source.get("acceptedAt") or item.get("publishedAt"), "documentVerified": True})
     selected, seen = [], set()
-    for kind, items in (("기업 IR", rows(ir.get("items"))), ("공시", rows(dart.get("items"))), ("SEC 공시", sorted(sec_items, key=lambda item: bool(item.get("documentVerified")), reverse=True))):
+    sec_items.sort(key=lambda item: (bool(item.get("documentVerified")), bool(item.get("verifiedStatementMetrics")),
+                                     bool(item.get("correctsSourceDocumentId"))), reverse=True)
+    for kind, items in (("기업 IR", rows(ir.get("items"))), ("공시", dart_items), ("SEC 공시", sec_items)):
         for item in items:
             url = safe_url(item.get("resolvedUrl") or item.get("url"))
             title = text(item.get("title") or item.get("reportName"))
@@ -202,22 +218,35 @@ def _documents(symbol, signals):
             body = text(item.get("officialDocumentText") or item.get("documentText")) if verified else ""
             # Short, attributed excerpts retain the company's own wording.
             excerpt = body[:400].rsplit(" ", 1)[0] if len(body) > 400 else body
+            form = text(item.get("form") or item.get("officialDocumentType")).upper()
+            correction = text(item.get("correctsSourceDocumentId") or item.get("originalReceiptNo")
+                              or item.get("originalAccessionNumber") or item.get("amendsDocumentId"))
+            preliminary = any(label in title.replace(" ", "") for label in ("잠정실적", "잠정영업실적", "영업(잠정)실적"))
+            periodic = kind == "공시" and bool(re.search(r"(?:^|\s|\])(?:사업|반기|분기)보고서", title))
             selected.append({
                 "documentId": identity, "kind": kind, "reportDate": text(item.get("reportDate")),
                 "textScope": text(item.get("officialDocumentScope") or item.get("documentTextScope")),
-                "observedAt": text(item.get("officialDocumentFetchedAt") or item.get("observedAt")
-                                   or max((text(ref.get("fetchedAt")) for ref in rows(item.get("sourceReferences"))), default="")
-                                   or signals.get("fetchedAt")),
+                "observedAt": text(item.get("officialDocumentFetchedAt") or item.get("statementSourceFetchedAt") or item.get("observedAt")
+                                   or max((text(ref.get("fetchedAt")) for ref in rows(item.get("sourceReferences"))), default="")),
                 "title": title, "publishedAt": date_label(item.get("publishedAt") or item.get("receiptDate")),
                 "url": url, "bodyVerified": verified, "excerpt": excerpt,
                 "passages": rows(item.get("documentPassages")) if verified else [],
-                "sourceRevision": text(item.get("documentHash")) or text((rows(item.get("sourceReferences")) or [{}])[0].get("revisionId")),
+                "sourceRevision": text(item.get("officialDocumentFactRevision") or item.get("documentHash"))
+                                  or text((rows(item.get("sourceReferences")) or [{}])[0].get("revisionId")),
+                "verifiedStatementMetrics": rows(item.get("verifiedStatementMetrics")) if verified else [],
+                "form": form,
+                "items": item.get("items"),
+                "reportClass": "preliminary-results" if preliminary else "periodic-statement" if periodic else "",
+                "publicTime": text(item.get("publishedAt") or item.get("receiptDate")),
+                "correctsSourceDocumentId": correction,
+                "correctionState": "amendment" if correction or form.endswith("/A")
+                                   or (periodic and bool(re.match(r"^\[(?:기재|첨부)?정정\]", title))) else "",
                 "useLabel": ("회사 발표 · 본문 확인" if kind == "기업 IR" else "공시 문서 · 본문 확인") if verified else "문서 목록 확인 · 본문 미검증",
             })
-    return sorted(selected, key=lambda row: row["publishedAt"], reverse=True)[:6]
+    return sorted(selected, key=lambda row: row["publishedAt"], reverse=True)
 
 
-def build_company_report_evidence(symbol, external_signals):
+def build_company_report_evidence(symbol, external_signals, *, include_statement_policy=False):
     """Select existing collected evidence; make no external calls or judgements."""
     signals = mapping(external_signals)
     symbol = text(symbol).upper()
@@ -262,7 +291,27 @@ def build_company_report_evidence(symbol, external_signals):
                 recent.append(normalized)
                 break
     recent.sort(key=lambda item: item["period"], reverse=True)
-    documents = _documents(symbol, signals)
+    all_documents = _documents(symbol, signals)
+    documents = all_documents[:6]
+    statement_candidates = {}
+    statement_policy_data = {}
+    if include_statement_policy:
+        for row in (rows(company.get("statementReportCandidates")) + rows(company.get("financialReportCandidates"))
+                    + rows(company.get("valuationFinancialCandidates"))
+                    + [row for reports in financials.values() for row in rows(reports)]):
+            normalized = _financial_row(row, company)
+            if normalized:
+                statement_candidates[normalized["observationId"]] = normalized
+        xbrl = mapping(mapping(signals.get("dartXbrlFacts")).get(symbol))
+        xbrl_references = [ref for ref in mapping(signals.get("externalDataLineage")).values()
+                           if isinstance(ref, Mapping) and ref.get("datasetId") == "opendart.xbrl_facts"
+                           and ref.get("subjectKey") == symbol]
+        statement_policy_data = {
+            "statementCandidates": list(statement_candidates.values()),
+            "statementOriginals": list(dart_original_statement_rows(xbrl, xbrl_references)),
+            "statementDocuments": [{k: v for k, v in doc.items() if k not in {"passages", "excerpt"}}
+                                   for doc in all_documents],
+        }
     business = text(info.get("longBusinessSummary"))
     company_profile = {key: profile.get(key) for key in ("companyName", "ceoName", "industry", "sector", "website", "employeeCount", "auditFirm", "auditOpinion") if profile.get(key) not in (None, "")}
     coverage_state = (
@@ -283,7 +332,9 @@ def build_company_report_evidence(symbol, external_signals):
         "profile": company_profile,
         "businessDescription": (business[:1000].rsplit(" ", 1)[0] + "…") if len(business) > 1000 else business,
         "businessDescriptionSource": "yfinance" if business else "",
-        "annualFinancials": annual, "recentFinancials": recent, "documents": documents,
+        "annualFinancials": annual, "recentFinancials": recent,
+        "documents": [{k: v for k, v in doc.items() if k != "verifiedStatementMetrics"} for doc in documents],
+        **statement_policy_data,
         "coverage": {
             "state": coverage_state, "label": coverage_labels[coverage_state],
             "annualPeriods": len(annual), "recentPeriods": len(recent),

@@ -16,12 +16,19 @@ from ...external_signal_utils import (
     symbol_assignments,
 )
 from .base import empty_signals, equity_partitions, legacy_provider, observation, position_for, require_payload, source_as_of
-from ..opendart_xbrl import opendart_xbrl_error_response, parse_opendart_xbrl_archive
+from ..opendart_xbrl import STATEMENT_PARTITION_VERSION, opendart_xbrl_error_response, parse_opendart_xbrl_archive
 
 
 def is_korean_equity(subject: ExternalSubject) -> bool:
     symbol = str(subject.symbol or "").strip()
     return symbol.isdigit() and len(symbol) == 6
+
+
+def dart_correction_target(title, text, receipt):
+    if not re.match(r"^\[(?:기재|첨부)?정정\]", title):
+        return ""
+    matches = set(re.findall(r"(?:정정\s*대상\s*공시|원본\s*공시)\s*(?:접수\s*번호|문서\s*번호)\s*[:：]?\s*(\d{14})(?!\d)", text))
+    return next(iter(matches)) if len(matches) == 1 and receipt not in matches else ""
 
 
 def successful_empty_disclosure_result(signals: Dict[str, object], symbol: str) -> Dict[str, object]:
@@ -285,6 +292,8 @@ class OpenDartDocumentAdapter:
             "documentTextQuality": "body" if assessment.document_verified else "insufficient",
             "documentState": assessment.state,
         })
+        if target := dart_correction_target(str(metadata.get("reportName") or ""), assessment.document_text, receipt):
+            metadata["correctsSourceDocumentId"] = target
         row = {
             "provider": "OpenDART",
             "corpName": str(metadata.get("corpName") or job.subject.name or job.subject.symbol),
@@ -343,10 +352,10 @@ class OpenDartXbrlFactsAdapter:
         if job.watermark.get("reports"):
             from ..opendart_xbrl_collection import collect_xbrl_reports
             parsed = collect_xbrl_reports(provider, api_key, job.subject.symbol, job.watermark["reports"])
-            usable = bool(parsed["candidateFactCount"])
+            usable = bool(parsed["candidateFactCount"] or parsed["statementFactCount"])
             return observation(self.descriptor, job.subject.symbol,
                 {"dartXbrlFacts": {job.subject.symbol: parsed}} if usable else {},
-                preferred_revision=receipt + ":xbrl-v2:" + parsed["archiveHash"],
+                preferred_revision=receipt + ":" + STATEMENT_PARTITION_VERSION + ":" + parsed["archiveHash"],
                 preferred_source_as_of=str(job.watermark.get("receiptDate") or ""),
                 watermark={**job.watermark, "terminalUnavailable": not usable,
                            "candidateFactCount": parsed["candidateFactCount"]},
@@ -530,7 +539,7 @@ class OpenDartCompanyFactsAdapter:
         return [
             FollowupCollectionRequest(
                 dataset_id="opendart.xbrl_facts",
-                partition_key=symbol + ":" + receipt + ":xbrl-v2:" + hashlib.sha256(
+                partition_key=symbol + ":" + receipt + ":" + STATEMENT_PARTITION_VERSION + ":" + hashlib.sha256(
                     "|".join(item["receiptNo"] for item in reports).encode()).hexdigest()[:12],
                 subject=ExternalSubject(
                     subject_key=symbol,

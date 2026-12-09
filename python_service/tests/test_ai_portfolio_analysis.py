@@ -2,7 +2,9 @@
 from copy import deepcopy
 from types import SimpleNamespace
 import hashlib
+import io
 import unittest
+import zipfile
 from unittest.mock import Mock
 
 from digital_twin.modules.ai_orchestration.domain import portfolio_analysis as c
@@ -69,6 +71,169 @@ def completed_fixture(count=4, version=c.VERSION):
 
 
 class PortfolioAnalysisTests(unittest.TestCase):
+    def statement_v2_fixture(self):
+        period = {"periodStart": "2026-07-01", "periodEnd": "2026-09-30", "scope": "consolidated",
+                  "currency": "USD", "unit": "USD", "accountingStandard": "US-GAAP"}
+        filing = {"documentId": "0000000001-26-000001", "kind": "SEC 공시", "form": "10-Q",
+                  "publishedAt": "2026-11-01T09:00:00Z", "observedAt": "2026-11-01T10:00:00Z",
+                  "sourceRevision": "original-hash", "bodyVerified": True}
+        rows = [{**period, "key": key, "label": label, "value": value, "durationBasis": "quarterly",
+                 "sourceMetric": key, "sourceDocumentId": filing["documentId"], "provider": "SEC EDGAR"}
+                for key, label, value in (("revenue", "매출액", 100), ("operatingIncome", "영업이익", 30))]
+        filing["verifiedStatementMetrics"] = rows
+        company = {"reportId": "company", "sourceCutoffAt": "2026-11-02T00:00:00Z",
+                   "evidence": {"statementCandidates": [{"metrics": rows}], "statementDocuments": [filing]}}
+        return company, rows, filing
+
+    def test_statement_v2_authority_identity_time_and_budget(self):
+        from digital_twin.modules.ai_orchestration.domain import portfolio_report_batch as b
+        company, metrics, filing = self.statement_v2_fixture()
+        vendor = {**metrics[0], "provider": "yfinance", "sourceDocumentId": "", "value": 999,
+                  "periodStart": "2026-08-01", "periodEnd": "2026-10-31"}
+        separate = {**metrics[0], "scope": "separate", "value": 80}
+        ytd = {**metrics[0], "durationBasis": "year-to-date", "periodStart": "2026-01-01", "value": 220}
+        company["evidence"]["statementCandidates"].append({"metrics": [vendor, separate, ytd]})
+        for item in (separate, ytd):
+            filing["verifiedStatementMetrics"] = [*filing["verifiedStatementMetrics"], item]
+        selected = b.statement_excerpt(company, "S0", "2026-12-01T00:00:00Z")
+        self.assertNotIn(999, [row["value"] for row in selected["metrics"]])
+        self.assertEqual(4, len({row["statementMetricId"] for row in selected["metrics"]}))
+        self.assertEqual([30.0], [row["value"] for row in selected["calculations"]])
+        self.assertEqual([], b.statement_excerpt(company, "S0", "2026-10-01T00:00:00Z")["calculations"])
+        record = c.source_record("S0", "company-report:statements", "test", selected)
+        bounded = b._bounded_statements(record, 450)["data"]
+        self.assertEqual([], bounded["metrics"])
+        self.assertEqual(4, bounded["omittedExcerptMetrics"])
+        self.assertEqual([], bounded["calculations"])
+
+        preview = {**filing, "documentId": "0000000001-26-009999", "form": "8-K", "items": "2.02",
+                   "publishedAt": "2026-11-18T00:00:00Z", "observedAt": "2026-11-18T01:00:00Z"}
+        provisional = {**vendor, "provider": "SEC EDGAR", "sourceDocumentId": preview["documentId"]}
+        unmatched = {**provisional, "sourceDocumentId": filing["documentId"], "periodStart": "",
+                     "periodEnd": "2026-10-31"}
+        company["evidence"]["statementDocuments"].append(preview)
+        company["evidence"]["statementCandidates"] = [{"metrics": [*metrics, vendor, provisional]}]
+        result = b.statement_excerpt(company, "S0", "2026-12-01T00:00:00Z")
+        self.assertNotIn(999, [row["value"] for row in result["metrics"]])
+        company["evidence"]["statementCandidates"] = [{"metrics": [vendor, provisional]}]
+        row = b.statement_excerpt(company, "S0", "2026-12-01T00:00:00Z")["metrics"][0]
+        self.assertEqual(("official-preliminary", "unconfirmed"), (row["sourceClass"], row["statementState"]))
+        company["evidence"]["statementCandidates"] = [{"metrics": [*metrics, unmatched]}]
+        result = b.statement_excerpt(company, "S0", "2026-12-01T00:00:00Z")
+        row = next(row for row in result["metrics"] if row["key"] == "revenue")
+        self.assertEqual(("2026-10-31", "unconfirmed"), (row["periodEnd"], row["statementState"]))
+        self.assertEqual([], result["calculations"])
+
+    def test_statement_v2_correction_conflict_and_no_old_value_revival(self):
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import statement_excerpt
+        company, metrics, filing = self.statement_v2_fixture()
+        amended = {**filing, "documentId": "0000000001-26-000002", "form": "10-Q/A", "correctionState": "amendment",
+                   "reportDate": "2026-09-30", "publishedAt": "2026-11-05T01:00:00Z",
+                   "observedAt": "2026-11-05T03:00:00Z", "sourceRevision": "amended-hash"}
+        new_metric = {**metrics[0], "sourceDocumentId": amended["documentId"], "value": 120}
+        amended["verifiedStatementMetrics"] = [new_metric]
+        company["evidence"]["statementDocuments"].append(amended)
+        candidates = company["evidence"]["statementCandidates"]
+        candidates.append({"metrics": [new_metric]})
+
+        def revenue(cutoff):
+            return next(row for row in statement_excerpt(company, "S0", cutoff)["metrics"] if row["key"] == "revenue")
+
+        self.assertEqual(100, revenue("2026-11-04T03:00:00Z")["value"])
+        self.assertEqual("unconfirmed", revenue("2026-11-06T00:00:00Z")["statementState"])
+        amended["correctsSourceDocumentId"] = filing["documentId"]
+        self.assertEqual((120, "confirmed"), tuple(revenue("2026-11-06T00:00:00Z")[key] for key in ("value", "statementState")))
+        candidates.pop()
+        self.assertIn("replacement-not-confirmed", revenue("2026-11-06T00:00:00Z")["selectionIssues"])
+
+    def test_statement_v2_original_parsers_and_point_in_time(self):
+        from digital_twin.infrastructure.external_api.opendart_xbrl import parse_opendart_xbrl_archive
+        from digital_twin.infrastructure.sec_statement_facts import sec_statement_facts
+        from digital_twin.modules.news_intelligence.domain.company_report_evidence import build_company_report_evidence
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import statement_excerpt
+        raw = """<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+          xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:ifrs="http://xbrl.ifrs.org/taxonomy/2025-03-27/ifrs-full">
+          <xbrli:context id="a"><xbrli:entity><xbrli:segment>
+          <xbrldi:explicitMember dimension="ReportingScopeAxis">dart:ConsolidatedMember</xbrldi:explicitMember>
+          </xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate>
+          <xbrli:endDate>2026-06-30</xbrli:endDate></xbrli:period></xbrli:context>
+          <xbrli:unit id="won"><xbrli:measure>iso4217:KRW</xbrli:measure></xbrli:unit>
+          <ifrs:Revenue contextRef="a" unitRef="won">220</ifrs:Revenue></xbrli:xbrl>"""
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("statement.xbrl", raw)
+        document = parse_opendart_xbrl_archive(buffer.getvalue(), receipt_no="20260814000001",
+                                               symbol="000660", report_code="11012")
+        self.assertEqual(1, len(document["statementFacts"]))
+        reference = {"datasetId": "opendart.xbrl_facts", "revisionId": "immutable", "subjectKey": "000660",
+                     "revisionPersistence": "retained", "providerRevision": "20260814000001:" + document["archiveHash"],
+                     "fetchedAt": "2026-08-14T06:01:00Z"}
+        signals = {"dartXbrlFacts": {"000660": document}, "externalDataLineage": {"fact": reference}}
+        company = {"evidence": build_company_report_evidence("000660", signals, include_statement_policy=True)}
+        self.assertEqual([], statement_excerpt(company, "000660", "2026-08-14T09:00:00Z")["metrics"])
+        row = statement_excerpt(company, "000660", "2026-08-15T00:00:00Z")["metrics"][0]
+        self.assertEqual(("confirmed", "year-to-date", "consolidated", "KRW", 220),
+                         tuple(row[key] for key in ("statementState", "durationBasis", "scope", "unit", "value")))
+        company["evidence"]["statementOriginals"][0]["sourceReferences"] = []
+        self.assertEqual("unconfirmed", statement_excerpt(company, "000660", "2026-08-15T00:00:00Z")["metrics"][0]["statementState"])
+        inline = """<h2>Consolidated Statements</h2><xbrli:context id="a">
+          <xbrli:identifier>0000000001</xbrli:identifier>
+          <xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate>
+          </xbrli:context><xbrli:unit id="u"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+          <ix:nonfraction name="us-gaap:OperatingIncomeLoss" contextref="a" unitref="u" scale="3">1,025</ix:nonfraction>
+          <ix:nonfraction name="us-gaap:OperatingIncomeLoss" contextref="a" unitref="u" scale="3">10,25</ix:nonfraction>"""
+        self.assertEqual([1025000], [fact["value"] for fact in sec_statement_facts(inline, "1")])
+        self.assertEqual([], sec_statement_facts(inline, "2"))
+
+    def test_statement_v2_runs_write_review_synthesis_and_final_validation(self):
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_evidence import citation_catalog
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_quality import review_new_report
+
+        company, _, _ = self.statement_v2_fixture()
+        worker, runs, model, job = fake_worker(1, c.CITED_VERSION)
+        runs.state["financialPeriodPolicy"] = c.STATEMENT_PERIOD_POLICY
+        runs.state["source"]["subjects"][0]["companyReport"] = company
+
+        def reply(envelope, input_id):
+            c.validate_input(envelope)
+            phase, data = envelope["phase"], envelope["data"]
+            self.assertEqual(c.STATEMENT_PERIOD_POLICY, data["financialPeriodPolicy"])
+            result = response(envelope, input_id)
+            if phase == "write":
+                refs = citation_catalog(data)[1]
+                metric = next(key for key, ref in refs.items() if ref["field"] == "metrics.0.value")
+                calculation = next(key for key, ref in refs.items() if ref["field"] == "calculations.0.value")
+                result["S0"]["business"] = {"text": "영업이익률을 확인했습니다.", "status": "supported",
+                                             "refs": [calculation], "missing": []}
+                result["S0"]["value"] = {"text": "매출이 증가했습니다.", "status": "supported", "refs": [metric], "missing": []}
+            if phase == "review" and "S0" in data["draft"]:
+                self.assertEqual("unknown", data["draft"]["S0"]["value"]["status"])
+                cited = [field for source in data["citedSources"].values() for field in source["fields"].values()]
+                self.assertTrue(any(field["context"].get("operation") == "operatingMargin" for field in cited))
+            if phase == "synthesis":
+                ref = next(key for key, ref in citation_catalog(data)[1].items() if ref["field"] == "claims.business.text")
+                result["portfolio"]["overview"] = {"text": "영업이익률을 확인했습니다.", "status": "supported",
+                                                    "refs": [int(ref[1:])], "missing": []}
+            return result
+
+        model.side_effect = reply
+        while True:
+            _, children = worker(job)
+            if not children:
+                break
+            job = children[0]
+            runs.state["taskId"] = job["taskId"]
+        report = runs.state["report"]
+        self.assertTrue(review_new_report(report)["holdings"][0]["datedBusinessEvidence"])
+        self.assertEqual("supported", report["overall"]["overview"]["status"])
+        self.assertIn("단일 분기 · 연결 · USD · 단위 USD", render_document(report))
+        self.assertIn("단일 분기 · 연결 · USD · 단위 USD", report_summary(report)["body"])
+        for record in report["subjects"][0]["sources"].values():
+            if record["kind"] == "company-report:statements":
+                record["data"]["calculations"][0]["value"] = 90
+        with self.assertRaisesRegex(ValueError, "calculation"):
+            review_new_report(report)
+
     def test_recent_financials_use_statement_period_and_traceable_metrics_within_budget(self):
         from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import recent_financial_record
 

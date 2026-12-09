@@ -97,6 +97,18 @@ const globalDimensions = {overview: "전체 판단", market: "시장·산업의 
 function referenceValue(source, path) {
   return path.split(".").reduce((value, key) => value?.[key], source?.data);
 }
+function reportStatementDetail(source, path) {
+  const parts = path.split(".");
+  if (source.kind === "company-report:statements") {
+    const row = source.data[parts[0]]?.[Number(parts[1])];
+    return {text: row?.statementDisplay || "", url: row?.sourceUrl || row?.operands?.[0]?.sourceUrl};
+  }
+  if (source.kind === "reviewed-report-section" && parts[0] === "claims") {
+    const witnesses = source.data.claims?.[parts[1]]?.evidence || [];
+    return {text: [...new Set(witnesses.map(w => w.context?.statementDisplay).filter(Boolean))].join(" / ")};
+  }
+  return {text: ""};
+}
 function claimsView(claims, titles, sources = {}) {
   return Object.entries(titles).map(([key, title]) => {
     const claim = claims[key];
@@ -105,9 +117,11 @@ function claimsView(claims, titles, sources = {}) {
       ${claim.missing.length ? `<div class="boundary">추가 확인${lines(claim.missing)}</div>` : ""}
       ${(claim.refs || []).filter(r => sources[r.sourceId]).map(ref => {
         const source = sources[ref.sourceId];
+        const statement = reportStatementDetail(source, ref.field);
         return `<details><summary>인용 근거 · ${e(source.data.title || source.data.label || source.kind)}</summary>
           <p>${e(ref.field)}: ${e(String(referenceValue(source, ref.field)))}</p>
-          <p class="meta">자료 시각 ${e(reportDate(source.asOf))}</p>${sourceLink({...source.data, factId: source.originalId})}</details>`;
+          ${statement.text ? `<p class="meta">${e(statement.text)}</p>` : ""}
+          <p class="meta">자료 시각 ${e(reportDate(source.asOf))}</p>${sourceLink({...source.data, sourceUrl: statement.url || source.data.sourceUrl, factId: source.originalId})}</details>`;
       }).join("")}</article>`;
   }).join("");
 }
@@ -140,9 +154,10 @@ function renderAnalysis(report) {
   const holdingBriefs = (report.holdingBriefs || []).map(brief => {
     const index = report.subjects.findIndex(row => row.symbol === brief.symbol);
     const weight = Number.isFinite(brief.weightPct) ? ` · 계좌 비중 ${e(brief.weightPct)}%` : " · 계좌 비중 미확인";
-    const basis = (brief.evidence || []).map(item => `${item.label} ${item.value}${item.unit ? " " + item.unit : ""} (${item.period || reportDate(item.asOf)})`);
+    const basis = (brief.evidence || []).map(item => `${item.label} ${item.value}${item.unit ? " " + item.unit : ""} (${item.statementDisplay || item.period || reportDate(item.asOf)})`);
     return `<article><h3>${e(brief.name)}${weight}</h3><p><strong>이전 판단에서 달라진 점</strong><br>${e(brief.change)}</p>
       ${basis.length ? `<p><strong>확인한 근거</strong></p>${lines(basis)}` : ""}
+      ${brief.statementAvailability && !brief.statementAvailability.confirmed ? `<p class="meta">재무 근거 미확인 · ${e(brief.statementAvailability.unconfirmedDisplay || "기간·연결 범위·통화·단위 미확인")}</p>` : ""}
       <p><strong>다시 확인할 조건</strong><br>${e(brief.nextCheck)}</p>
       ${index >= 0 ? `<a href="#subject-${index}">${basis.length ? "인용 근거와 종목 분석 보기" : "보류 이유와 종목 분석 보기"}</a>` : ""}</article>`;
   });
@@ -158,6 +173,8 @@ function renderAnalysis(report) {
     ${report.subjects.map((s, i) => `<section class="subject" id="subject-${i}"><header><span class="tag">${s.scope === "holding" ? "보유" : "관심"}</span><h2>${e(s.name)} <small>${e(s.symbol)}</small></h2></header>
       <p class="meta">분석 ${e(reportDate(s.analyzedAt))} · 확보 자료 ${e(s.sourceCoverage.available)}건 중 ${e(s.sourceCoverage.read)}건 확인</p>
       ${claimsView(s.claims, dimensions, s.sources)}
+      ${s.sourceCoverage.statementAvailability?.unconfirmedDisplay ? `<p class="boundary">확정 재무 근거 미확인 · ${e(s.sourceCoverage.statementAvailability.unconfirmedDisplay)}</p>` : ""}
+      ${s.sourceCoverage.statementAvailability?.omittedMetrics || s.sourceCoverage.statementAvailability?.omittedCalculations ? '<p class="boundary">용량 제한으로 일부 재무 수치·계산을 포함하지 않았습니다.</p>' : ""}
       ${s.sourceCoverage.graphLimitation ? '<p class="boundary">검증된 그래프 자료를 확보하지 못한 항목이 있어 과거 조사와 계좌 자료 범위로 제한했습니다.</p>' : ""}
       ${s.sourceCoverage.macroCoverage === "public-macro-graph-not-ready" ? '<p class="boundary">종목별 검증 자료를 읽었으며 공용 거시경제 자료는 확보하지 못했습니다.</p>' : ""}
       ${s.sourceCoverage.memoryCoverage?.caseReadLimitReached ? '<p class="boundary">과거 질문 조회 상한에 도달해 모든 이력을 포함하지 못했습니다.</p>' : ""}

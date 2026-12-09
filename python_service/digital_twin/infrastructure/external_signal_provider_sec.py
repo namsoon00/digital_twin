@@ -309,6 +309,8 @@ class ExternalSignalSecMixin:
         return {
             "form": str(forms[selected_index] or ""),
             "filingDate": recent_value("filingDate"),
+            "acceptedAt": recent_value("acceptanceDateTime"),
+            "items": recent_value("items"),
             "reportDate": recent_value("reportDate"),
             "accessionNumber": accession,
             "primaryDocument": primary_document,
@@ -318,7 +320,8 @@ class ExternalSignalSecMixin:
     def recent_sec_filings(self, payload: Dict[str, object], cik: str, limit: int = 20) -> List[Dict[str, object]]:
         recent = payload.get("filings", {}).get("recent", {}) if isinstance(payload.get("filings"), dict) else {}
         forms = recent.get("form") if isinstance(recent.get("form"), list) else []
-        selected_forms = {"10-K", "10-Q", "8-K", "20-F", "40-F", "6-K", "3", "4", "5", "13F-HR", "13F-HR/A"}
+        selected_forms = {"10-K", "10-K/A", "10-Q", "10-Q/A", "8-K", "20-F", "20-F/A", "40-F", "40-F/A",
+                          "6-K", "3", "4", "5", "13F-HR", "13F-HR/A"}
         cik_path = str(int(cik)) if cik and cik.isdigit() else cik.lstrip("0")
 
         def value(key: str, index: int) -> str:
@@ -341,6 +344,8 @@ class ExternalSignalSecMixin:
             result.append({
                 "form": str(form or ""),
                 "filingDate": value("filingDate", index),
+                "acceptedAt": value("acceptanceDateTime", index),
+                "items": value("items", index),
                 "reportDate": value("reportDate", index),
                 "accessionNumber": accession,
                 "primaryDocument": primary_document,

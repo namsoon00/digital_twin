@@ -55,6 +55,8 @@ def bind_external_event_lineage(fragment: Dict[str, object], fact_row: Dict[str,
     if not source_reference:
         return result
     subject = str(fact_row.get("subjectKey") or "").upper().strip()
+    dataset_id = str(fact_row.get("datasetId") or "")
+    document_clock = {"statementSourceFetchedAt": str(fact_row.get("fetchedAt") or "")}
 
     corporate_groups = {
         symbol: dict(events) if isinstance(events, dict) else events
@@ -89,7 +91,7 @@ def bind_external_event_lineage(fragment: Dict[str, object], fact_row: Dict[str,
         items = disclosure.get("items") if isinstance(disclosure.get("items"), list) else []
         disclosure["items"] = [
             bind_company_event_contract(
-                item,
+                {**item, **document_clock} if dataset_id == "opendart.document" else item,
                 symbol=symbol or subject,
                 kind="disclosure",
                 title=item.get("reportName") or item.get("report_name"),
@@ -119,7 +121,7 @@ def bind_external_event_lineage(fragment: Dict[str, object], fact_row: Dict[str,
         latest = filing_group.get("latestFiling") if isinstance(filing_group.get("latestFiling"), dict) else {}
         if latest:
             filing_group["latestFiling"] = bind_company_event_contract(
-                latest,
+                {**latest, **document_clock} if dataset_id == "sec.document" else latest,
                 symbol=symbol or subject,
                 kind="filing",
                 title=latest.get("form"),
@@ -129,7 +131,7 @@ def bind_external_event_lineage(fragment: Dict[str, object], fact_row: Dict[str,
         recent = filing_group.get("recentFilings") if isinstance(filing_group.get("recentFilings"), list) else []
         filing_group["recentFilings"] = [
             bind_company_event_contract(
-                item,
+                {**item, **document_clock} if dataset_id == "sec.document" else item,
                 symbol=symbol or subject,
                 kind="filing",
                 title=item.get("form"),

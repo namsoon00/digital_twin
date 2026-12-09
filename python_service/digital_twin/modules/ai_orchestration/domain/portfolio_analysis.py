@@ -6,6 +6,7 @@ import re
 
 from digital_twin.modules.decisions.contracts import narrative_presentation_errors
 from digital_twin.modules.reasoning.contracts import EvidenceContractError
+from digital_twin.modules.news_intelligence.contracts import STATEMENT_PERIOD_POLICY
 from .portfolio_report import digest, known
 from .insight_schema import obj, array, choice
 
@@ -149,6 +150,11 @@ def prompt(phase, data, version=VERSION):
                         "단일 분기 손익과 연초 누적 현금흐름은 각각의 기간을 밝혀 설명한다. "
                         "서로 다른 기간의 금액으로 이익의 현금 전환율이나 증감을 판단할 수 없다. "
                         "공식 집계 수치와 원문에서 직접 확인한 사실을 구분한다.")
+    if data.get("financialPeriodPolicy") == STATEMENT_PERIOD_POLICY:
+        instruction += ("\n확정 재무 판단에는 원문과 기간·연결·통화·단위·회계 기준이 확인된 근거만 사용한다. "
+                        "재무 비율, 증감 및 수치 간 비교는 서버 계산 근거를 인용하고 직접 계산하지 않는다. "
+                        "미확인·충돌·용량 제외 자료는 판단을 보류하고 missing에 사유를 남긴다. "
+                        "종합에서는 검토된 설명의 인용 근거와 확인 범위를 유지한다.")
     if phase == "write" and data.get("holdingQuestion"):
         instruction += ("\nholdingQuestion은 우선 추적하는 기존 보유 종목 질문이다. question과 need는 조사 목표이며 사실 근거가 아니다. "
                         "해당 질문의 검토 답변과 부족분을 먼저 대조한다. retainResearchFor에 든 종목은 기존 검토가 보존되므로 research를 다시 작성하지 않는다.")
@@ -205,7 +211,7 @@ def validate_draft(value, data, *, synthesis=False, reference_limit=6, version=V
         limited = synthesis and version in SCOPED_VERSIONS and symbol == "scoped"
         if not isinstance(claims, dict) or set(claims) != set(dims):
             raise ValueError("report dimension coverage mismatch")
-        for claim in claims.values():
+        for dimension, claim in claims.items():
             if (not isinstance(claim, dict) or set(claim) != {"text", "status", "refs", "missing"}
                     or not isinstance(claim["text"], str) or not 1 <= len(claim["text"]) <= (160 if limited else 500)
                     or claim["status"] not in {"supported", "partial", "unknown"}
@@ -233,6 +239,9 @@ def validate_draft(value, data, *, synthesis=False, reference_limit=6, version=V
                     if symbol not in source.get("publicMarketFor", []) or not shared_market(source):
                         raise ValueError("report citation crossed subject scope")
                 field(source["data"], ref["field"])
+            if data.get("financialPeriodPolicy") == STATEMENT_PERIOD_POLICY:
+                from .portfolio_report_evidence import validate_statement_claim
+                validate_statement_claim(dimension, claim, records, synthesis=synthesis)
     return deepcopy(value)
 
 
@@ -340,7 +349,8 @@ def source_record(symbol, kind, original_id, data, at=""):
             "originalId": original_id, "asOf": at, "data": deepcopy(data)}
 
 
-def inventory(subject, session, cutoff, *, snapshot_at="", include_company=False, prioritize=False):
+def inventory(subject, session, cutoff, *, snapshot_at="", include_company=False, prioritize=False, financial_policy="",
+              statement_cutoff=""):
     records = []
     if session:
         for fact in session.checkpoint_inventory():
@@ -364,10 +374,15 @@ def inventory(subject, session, cutoff, *, snapshot_at="", include_company=False
     if subject.get("position"):
         records.append(source_record(subject["symbol"], "position", subject["symbol"], subject["position"], snapshot_at or cutoff))
     if include_company:
-        from .portfolio_report_batch import financial_excerpt
+        from .portfolio_report_batch import financial_excerpt, statement_excerpt
         company = subject.get("companyReport") or {}
         company_at = company.get("sourceCutoffAt", "")
-        if known(company_at, cutoff):
+        if financial_policy == STATEMENT_PERIOD_POLICY:
+            point = statement_cutoff or cutoff
+            excerpt = statement_excerpt(company if known(company_at, point) else {}, subject["symbol"], point)
+            records.append(source_record(subject["symbol"], "company-report:statements",
+                company.get("reportId") or subject["symbol"], excerpt, company_at or cutoff))
+        elif known(company_at, cutoff):
             for group in ("recentFinancials", "annualFinancials"):
                 for entry in (company.get("evidence") or {}).get(group, [])[:4]:
                     if not isinstance(entry, dict) or (entry.get("publishedAt") and not known(entry["publishedAt"], cutoff)):
@@ -450,7 +465,9 @@ def synthesis_data(run):
         item = source_record(result["symbol"], "reviewed-report-section", result["symbol"],
                              {"claims": claims, "position": position, "sourceCoverage": coverage}, result["analyzedAt"])
         sources[item["sourceId"]] = item
-    return {"subjects": [{k: s[k] for k in ("symbol", "name", "scope")} for s in run["source"]["subjects"]],
+    policy = ({"financialPeriodPolicy": STATEMENT_PERIOD_POLICY}
+              if run.get("financialPeriodPolicy") == STATEMENT_PERIOD_POLICY else {})
+    return {**policy, "subjects": [{k: s[k] for k in ("symbol", "name", "scope")} for s in run["source"]["subjects"]],
             "snapshotAt": run["source"]["snapshotAt"], "selectedSources": sources,
             "boundary": "모든 대상 종목을 포함하되 읽지 않은 자료까지 검토했다고 주장하지 않는다. 추가 웹 조사는 이 보고서가 수행한 것으로 세지 않는다."}
 
@@ -487,6 +504,8 @@ def build_analysis_report(run, overall, now):
     if run["version"] == CITED_VERSION:
         from .portfolio_report_evidence import briefing
         report["holdingBriefs"] = [briefing(row) for row in results if row["scope"] == "holding"]
+    if run.get("financialPeriodPolicy") == STATEMENT_PERIOD_POLICY:
+        report["financialPeriodPolicy"] = STATEMENT_PERIOD_POLICY
     if synthesis_version == NUMBERED_SYNTHESIS_VERSION:
         from .portfolio_report_evidence import company_highlights
         report["companyHighlights"] = company_highlights(results)

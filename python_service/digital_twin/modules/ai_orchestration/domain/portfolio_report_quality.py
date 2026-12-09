@@ -3,6 +3,8 @@ from .portfolio_analysis import field
 from .portfolio_report import instant, known
 from .portfolio_report_batch import shared_market
 from .portfolio_report_evidence import context
+from .portfolio_report_evidence import statement_citation, validate_statement_claim
+from digital_twin.modules.news_intelligence.contracts import STATEMENT_PERIOD_POLICY
 
 
 def _citations(subject, claim, cutoff):
@@ -30,6 +32,12 @@ def _financial(citation, cutoff):
     source, path, value, details = citation
     if not source["kind"].startswith("company-report:") or type(value) not in (int, float):
         return False
+    if source["kind"] == "company-report:statements":
+        try:
+            statement_citation(source, path)
+        except ValueError:
+            return False
+        return True
     period = details.get("previousPeriod") if path.endswith("previousValue") else details.get("period")
     published = details.get("publishedAt")
     return bool(
@@ -86,6 +94,16 @@ def review_new_report(report, previous=None):
     overall = report["overall"]
     focus = report.get("researchFocus") or {}
     trace = {}
+    if report.get("financialPeriodPolicy") == STATEMENT_PERIOD_POLICY:
+        cutoff = report.get("analysisStartedAt") or report["createdAt"]
+        for subject in report["subjects"]:
+            for dimension, claim in subject["claims"].items():
+                if _reviewed(claim):
+                    validate_statement_claim(dimension, claim, subject["sources"], cutoff=cutoff)
+        for dimension, claim in overall.items():
+            if _reviewed(claim):
+                validate_statement_claim(dimension, claim, report["overallSources"], synthesis=True, cutoff=cutoff)
+        trace["financialPeriodPolicy"] = STATEMENT_PERIOD_POLICY
     if plan := focus.get("evidencePlan"):
         sources = {s["factId"] for s in focus["sources"] if s.get("sourceUrl") or s.get("documentHash")
                    or (s.get("reportObservationId") and s.get("evidenceId"))}

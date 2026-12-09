@@ -95,6 +95,13 @@ def analysis_summary(report):
             continue
         lines += ["보유 · " + brief["name"] + weight, "이전 판단에서 달라진 점 · " + brief["change"],
                   "다시 확인할 조건 · " + brief["nextCheck"], ""]
+        if report.get("financialPeriodPolicy") == "statement-period-v2":
+            value = next((row for row in brief["evidence"] if row.get("statementDisplay")), None)
+            if value:
+                lines.insert(-1, f'재무 근거 · {value["label"]} {value["value"]} {value["unit"]} · {value["statementDisplay"]}')
+            else:
+                basis = brief.get("statementAvailability", {}).get("unconfirmedDisplay")
+                lines.insert(-1, "재무 인용 근거 미확인 · " + (basis or "기간·연결 범위·통화·단위는 보고서에서 확인"))
     if "companyHighlights" in report:
         subjects = {s["symbol"]: s for s in report["subjects"]}
         if report["companyHighlights"]:

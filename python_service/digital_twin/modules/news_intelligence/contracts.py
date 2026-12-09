@@ -4,6 +4,14 @@ from digital_twin.modules._exports import resolve_export
 
 
 _EXPORTS = {
+ 'STATEMENT_PERIOD_POLICY': ('digital_twin.modules.news_intelligence.domain.statement_period', 'POLICY'),
+ 'statement_metric': ('digital_twin.modules.news_intelligence.domain.statement_period', 'statement_metric'),
+ 'original_statement_rows': ('digital_twin.modules.news_intelligence.domain.statement_period', 'original_statement_rows'),
+ 'select_statements': ('digital_twin.modules.news_intelligence.domain.statement_period', 'select_statements'),
+ 'statement_calculation': ('digital_twin.modules.news_intelligence.domain.statement_period', 'calculation'),
+ 'statement_numeric_eligible': ('digital_twin.modules.news_intelligence.domain.statement_period', 'statement_numeric_eligible'),
+ 'STATEMENT_RATIOS': ('digital_twin.modules.news_intelligence.domain.statement_period', 'RATIOS'),
+ 'STATEMENT_CALCULATION_LABELS': ('digital_twin.modules.news_intelligence.domain.statement_period', 'CALCULATION_LABELS'),
  'bind_summary_report_lineage': ('digital_twin.modules.news_intelligence.domain.financial_report_selection', 'bind_summary_report_lineage'),
  'cash_flow_bridge_field_usable': ('digital_twin.modules.news_intelligence.domain.cash_flow_bridge', 'cash_flow_bridge_field_usable'),
  'assess_disclosure_document': ('digital_twin.modules.news_intelligence.domain.disclosure_quality', 'assess_disclosure_document'),

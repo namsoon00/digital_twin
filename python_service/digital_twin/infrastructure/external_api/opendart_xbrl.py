@@ -11,8 +11,10 @@ from typing import Dict, List, Mapping
 from xml.etree import ElementTree
 import zipfile
 
+from digital_twin.modules.news_intelligence.domain.statement_period import DART_STATEMENT_TAGS
 
-XBRL_INSTANCE_VERSION = "opendart-xbrl-candidate-facts-v2-cash-flow"
+XBRL_INSTANCE_VERSION = "opendart-xbrl-candidate-facts-v3-statement-period"
+STATEMENT_PARTITION_VERSION = "xbrl-statement-period-v2"
 XBRL_INSTANCE_NAMESPACE = "http://www.xbrl.org/2003/instance"
 XBRL_DIMENSION_NAMESPACE = "http://xbrl.org/2006/xbrldi"
 XSI_NAMESPACE = "http://www.w3.org/2001/XMLSchema-instance"
@@ -86,6 +88,8 @@ def _contexts(root) -> Dict[str, Dict[str, object]]:
                 str(instant.text or "").strip() if instant is not None else ""
             ),
             "dimensions": dimensions,
+            "typedDimensions": context.find(".//" + xbrldi + "typedMember") is not None,
+            "instant": instant is not None and start is None and end is None,
         }
     return result
 
@@ -116,6 +120,43 @@ def opendart_xbrl_error_response(raw: object) -> Dict[str, str]:
     status = str(root.findtext("status") or "").strip()
     message = str(root.findtext("message") or "").strip()
     return {key: value for key, value in {"status": status, "message": message}.items() if value}
+
+
+def _statement_fact(element, context, measures, report_code):
+    tag = _local_name(element.tag)
+    namespace = str(element.tag).split("}", 1)[0]
+    if tag not in DART_STATEMENT_TAGS or not (
+            namespace.startswith("{http://xbrl.ifrs.org/taxonomy/")
+            or (tag == "OperatingIncomeLoss" and re.match(r"\{https?://(?:www\.)?dart\.fss\.or\.kr/", namespace))):
+        return None
+    if (context["typedDimensions"] or len(measures) != 1
+            or not re.fullmatch(r"iso4217:[A-Z]{3}", measures[0])):
+        return None
+    members = [_local_name(item["member"]) for item in context["dimensions"]]
+    scopes = {"ConsolidatedMember": "consolidated", "SeparateMember": "separate"}
+    declared = [scopes[member] for member in members if member in scopes]
+    if len(declared) != 1 or any(member not in {*scopes, "ReportedAmountMember"} for member in members):
+        return None
+    start, end = context["start"], context["end"]
+    try:
+        span = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1 if start else 0
+    except ValueError:
+        return None
+    if context["instant"] and tag in {"Assets", "Liabilities", "Equity"}:
+        basis = "instant"
+    elif report_code == "11011" and 350 <= span <= 385:
+        basis = "annual"
+    elif report_code != "11011" and 75 <= span <= 300:
+        basis = "quarterly" if span <= 105 and tag not in CASH_FLOW_TAGS else "year-to-date"
+    else:
+        return None
+    value = _number(element.text)
+    if value is None:
+        return None
+    currency = measures[0].split(":")[1]
+    return {"sourceMetric": tag, "periodStart": start, "periodEnd": end, "durationBasis": basis,
+            "scope": declared[0], "currency": currency, "unit": currency, "accountingStandard": "K-IFRS",
+            "value": value, "contextId": element.attrib["contextRef"]}
 
 
 def parse_opendart_xbrl_archive(
@@ -156,7 +197,7 @@ def parse_opendart_xbrl_archive(
 
     contexts = _contexts(root)
     units = _units(root)
-    facts = []
+    facts, statement_facts, seen_statements = [], [], set()
     duplicate_guard = set()
     for element in sorted(root.iter(), key=lambda item: _local_name(item.tag) not in CASH_FLOW_TAGS):
         context_id = str(element.attrib.get("contextRef") or "").strip()
@@ -165,6 +206,15 @@ def parse_opendart_xbrl_archive(
         if not context or not unit_id:
             continue
         if str(element.attrib.get("{" + XSI_NAMESPACE + "}nil") or "").lower() == "true":
+            continue
+        if len(statement_facts) <= MAX_CANDIDATE_FACTS:
+            statement = _statement_fact(element, context, units.get(unit_id) or [], report_code)
+            if statement:
+                identity = tuple(statement.values())
+                if identity not in seen_statements:
+                    seen_statements.add(identity)
+                    statement_facts.append(statement)
+        if len(facts) >= MAX_CANDIDATE_FACTS:
             continue
         start, end = str(context.get("start") or ""), str(context.get("end") or "")
         try:
@@ -204,8 +254,6 @@ def parse_opendart_xbrl_archive(
             continue
         duplicate_guard.add(identity)
         facts.append(row)
-        if len(facts) >= MAX_CANDIDATE_FACTS:
-            break
 
     periods = sorted({str(item.get("periodEnd") or "") for item in facts if item.get("periodEnd")})
     return {
@@ -221,5 +269,6 @@ def parse_opendart_xbrl_archive(
         "periods": periods,
         "candidateFacts": facts,
         "candidateFactCount": len(facts),
+        "statementFacts": statement_facts if len(statement_facts) <= MAX_CANDIDATE_FACTS else [],
         "sourceUrl": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=" + str(receipt_no or "").strip(),
     }

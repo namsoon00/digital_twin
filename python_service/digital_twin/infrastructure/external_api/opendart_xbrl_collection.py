@@ -34,4 +34,5 @@ def collect_xbrl_reports(provider, api_key, symbol, reports):
     return {"schemaVersion": "opendart-xbrl-reports-v2", "symbol": symbol, "provider": "OpenDART XBRL",
             "documents": documents, "unavailableReports": unavailable,
             "candidateFactCount": sum(d["candidateFactCount"] for d in documents),
+            "statementFactCount": sum(len(d["statementFacts"]) for d in documents),
             "archiveHash": revision}

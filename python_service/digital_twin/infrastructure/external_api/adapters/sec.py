@@ -7,8 +7,12 @@ from digital_twin.modules.news_intelligence.domain.disclosure_quality import ass
 from ...external_signal_provider_sec import DEFAULT_SEC_COMPANY_CIKS, sec_document_text
 from ...external_signal_utils import symbol_assignments
 from ...sec_report_passages import REPORT_FORMS, REPORT_TEXT_VERSION, report_passages
+from ...sec_statement_facts import sec_statement_facts
 from digital_twin.modules.market_data.contracts import ExternalCallDeferred
 from .base import empty_signals, equity_partitions, legacy_provider, observation, position_for, require_payload, source_as_of
+
+
+STATEMENT_DOCUMENT_VERSION = REPORT_TEXT_VERSION + ":statement-v2"
 
 
 def is_us_equity(subject: ExternalSubject) -> bool:
@@ -115,7 +119,7 @@ class SecSubmissionsAdapter:
             seen.add(accession)
             requests.append(FollowupCollectionRequest(
                 dataset_id="sec.document",
-                partition_key=symbol + ":" + accession + (":" + REPORT_TEXT_VERSION if item.get("form") in REPORT_FORMS else ":body-v1"),
+                partition_key=symbol + ":" + accession + (":" + STATEMENT_DOCUMENT_VERSION if item.get("form") in REPORT_FORMS else ":body-v1"),
                 subject=ExternalSubject(
                     subject_key=symbol,
                     symbol=symbol,
@@ -129,7 +133,7 @@ class SecSubmissionsAdapter:
                     "cik": str(row.get("cik") or ""),
                     "companyName": str(row.get("companyName") or symbol),
                     "metadata": dict(item),
-                    "documentTextVersion": REPORT_TEXT_VERSION if item.get("form") in REPORT_FORMS else "body-v1",
+                    "documentTextVersion": STATEMENT_DOCUMENT_VERSION if item.get("form") in REPORT_FORMS else "body-v1",
                 },
                 priority=72 if not requests else 68,
             ))
@@ -183,6 +187,8 @@ class SecDocumentAdapter:
         # SEC block/error pages are not filing evidence, even if they are long.
         rejected = any(marker in str(raw).lower() for marker in ("undeclared automated tool", "request rate threshold exceeded", "access denied"))
         assessment = assess_disclosure_document(text, "unavailable" if rejected else "body")
+        statements = sec_statement_facts(raw, job.watermark.get("cik")) if (
+            assessment.document_verified and metadata.get("form") in REPORT_FORMS) else []
         metadata.update({
             "accessionNumber": accession,
             "url": url,
@@ -190,10 +196,11 @@ class SecDocumentAdapter:
             "documentTextPreview": assessment.document_text[:700],
             "documentTextQuality": "body" if assessment.document_verified else "insufficient",
             "documentTextStatus": assessment.state,
-            "documentTextVersion": REPORT_TEXT_VERSION,
+            "documentTextVersion": STATEMENT_DOCUMENT_VERSION if metadata.get("form") in REPORT_FORMS else REPORT_TEXT_VERSION,
             "documentTextScope": "selected-passages" if passages else "prefix-only",
             "documentPassages": passages if assessment.document_verified else [],
             "documentHash": hashlib.sha256(str(raw).encode()).hexdigest(),
+            "verifiedStatementMetrics": statements,
         })
         row = {
             "provider": "SEC EDGAR",
@@ -208,14 +215,14 @@ class SecDocumentAdapter:
             self.descriptor,
             job.subject.symbol,
             {"secFilings": {job.subject.symbol: row}},
-            preferred_revision=accession + ":" + digest,
+            preferred_revision=accession + ":" + metadata["documentHash"] if statements else accession + ":" + digest,
             preferred_source_as_of=str(metadata.get("filingDate") or metadata.get("reportDate") or ""),
             watermark={"accessionNumber": accession, "documentHash": digest},
             quality={
                 "dataUsable": bool(assessment.document_verified),
                 "provider": "sec-edgar",
                 "documentState": assessment.state,
-                "documentTextVersion": REPORT_TEXT_VERSION,
+                "documentTextVersion": STATEMENT_DOCUMENT_VERSION if metadata.get("form") in REPORT_FORMS else REPORT_TEXT_VERSION,
             },
         )
 

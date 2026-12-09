@@ -61,6 +61,19 @@ def retained_reports(rows, normalize=lambda rows: rows):
     return deepcopy(result)
 
 
+def retained_statement_candidates(rows):
+    """Preserve alternative statement observations before legacy series merging."""
+    families = defaultdict(dict)
+    for row in rows:
+        if not financial_report_contract_assessment(row).get("eligible"):
+            continue
+        report = row["reportContract"]
+        key = (*report_family(row), tuple(report.get("durationBases", [])))
+        families[key][report["observationId"]] = row
+    return [deepcopy(row) for family in families.values()
+            for row in sorted(family.values(), key=lambda r: (report_end(r), observation_order(r)), reverse=True)[:32]]
+
+
 def selected_reports(rows, frequency):
     families = defaultdict(list)
     for row in rows:

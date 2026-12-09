@@ -169,3 +169,44 @@ producer can retain the independently verified subject inventory. Daily
 reports can read that inventory and disclose the macro coverage gap in
 their summary and full views. A partial checkpoint does not emit the
 ready event or wake ordinary observation consumers.
+
+## Financial Evidence: statement-period-v2
+
+New AI analysis runs pin the policy in the saved run. Historical reports,
+already-frozen prompts, and in-progress runs with no policy or the v1 policy
+retain their previous interpretation. This policy covers the AI portfolio
+report pipeline, not the TypeDB rules or the separate company change report.
+
+| Existing source | Migration and admission |
+| --- | --- |
+| OpenDART full-statement API | Receipt, report code, scope, currency and amount are helpful metadata. An omitted start date or an unmatched original remains unconfirmed. Do not infer the start from the report code. |
+| OpenDART XBRL | The versioned collector retains eligible original facts separately from the existing valuation candidates. Only explicitly declared reporting scope, dates, taxonomy, monetary unit and an archived receipt/instance/context with matching source lineage can confirm a value. |
+| SEC Company Facts / submissions | Company Facts provides dates, unit, accession and filing form but not consolidation scope. Submissions provides acceptance time when present. Exact original iXBRL facts corroborate the supported tags; matching also requires the same report, currency and basis. |
+| SEC EDGAR original | A new document partition version reprocesses eligible retained forms under normal collection limits. The original parser admits only supported US-GAAP monetary tags from undimensioned issuer contexts in documents identifying consolidated statements. |
+| Preliminary / vendor aggregates | Official preliminary filings and external aggregates are distinct reference classes. Neither can replace a confirmed filing or supply an operand for a confirmed calculation. |
+
+The metric identity covers the issuer, metric, start, end, duration, scope,
+currency, unit and accounting standard. Document ID, revision and public time
+identify the observation independently. A date-only filing becomes usable
+after the local filing day has elapsed. A correction requires an explicit
+original ID and a verified newer source revision. A conflicting or unresolved
+amendment, or a correction without the metric in the replacement, withholds
+the affected value. It cannot fall back to the original.
+
+The server selects authorities and resolves corrections before truncating
+evidence. It issues citation IDs for complete confirmed values and computed
+results only. Ratios use two same-document operands and identical dimensions.
+Year-over-year changes require the same definition, currency, basis and
+scope, comparable dates, and a positive prior amount. Operands travel with
+the result through citation admission, review and synthesis; the final check
+recomputes the result and checks the publication cutoff. Unavailable evidence
+is displayed without presenting its value as an established fact.
+
+No schema rewrite or historical report rebasing is needed. Existing eligible
+collector jobs can be refreshed by normal SEC and OpenDART discovery against
+the new partition versions. Before a wider historical backfill, measure
+eligible receipts by issuer and currency, track missing originals, unresolved
+corrections and candidates excluded for capacity, then replay a fixed cutoff
+and compare the approved citation IDs. Use the existing provider limits and
+do not infer gaps or rebuild archived reports. Original formats, taxonomies
+or amendment links not supported by these readers remain unconfirmed.

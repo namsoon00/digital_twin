@@ -20,6 +20,7 @@ class PortfolioAnalysisWorker:
     def _prepare(self, run):
         compact = run["version"] in contract.COMPACT_VERSIONS
         prioritize = run["version"] == contract.CITED_VERSION
+        policy = run.get("financialPeriodPolicy", "")
         size = batched.BATCH_SIZE if compact else contract.BATCH_SIZE
         start = run["batchIndex"] * size
         subjects = run["source"]["subjects"][start:start + size]
@@ -41,7 +42,8 @@ class PortfolioAnalysisWorker:
             packet = session.packet() if session else {}
             captured = now()
             records.update(contract.inventory(subject, session, captured, snapshot_at=run["source"]["snapshotAt"],
-                                              include_company=compact, prioritize=prioritize))
+                                              include_company=compact, prioritize=prioritize, financial_policy=policy,
+                                              statement_cutoff=run["createdAt"]))
             metadata[subject["symbol"]] = {"capturedAt": captured, "sourceSnapshots": packet.get("sourceSnapshots", {}),
                 "quoteAssessment": packet.get("quoteAssessment", {}), "coverage": packet.get("coverage", {}),
                 "graphLimitation": limitation, "memoryCoverage": subject["coverage"]}
@@ -55,9 +57,29 @@ class PortfolioAnalysisWorker:
                  "metadata": metadata, "trace": [], "draft": {}}
         if compact:
             if prioritize:
-                batch["financialPeriodPolicy"] = "statement-period-v1"
+                batch["financialPeriodPolicy"] = policy or "statement-period-v1"
             focus = run.get("researchFocus") or {}
-            selected, read = batched.select(records, metadata, prioritize=prioritize, focus=focus)
+            selected, read = batched.select(records, metadata, prioritize=prioritize, focus=focus, financial_policy=policy)
+            if policy == contract.STATEMENT_PERIOD_POLICY:
+                for symbol in metadata:
+                    statements = next((r["data"] for r in selected.values()
+                                       if r["symbol"] == symbol and r["kind"] == "company-report:statements"), None)
+                    original = next(r["data"] for r in records.values()
+                                    if r["symbol"] == symbol and r["kind"] == "company-report:statements")
+                    if not statements:
+                        statements = {"omittedExcerptMetrics": len(original["metrics"]),
+                                      "omittedCalculations": len(original["calculations"])}
+                    metrics = statements.get("metrics", [])
+                    unavailable = [m for m in original["metrics"] if m["statementState"] != "confirmed"]
+                    candidate = unavailable[0] if unavailable else None
+                    metadata[symbol]["statementAvailability"] = {
+                        "confirmed": sum(m["statementState"] == "confirmed" for m in metrics),
+                        "unconfirmed": len(unavailable),
+                        "issues": sorted({issue for m in unavailable for issue in m["selectionIssues"]}),
+                        "omittedMetrics": statements.get("omittedExcerptMetrics", 0),
+                        "omittedCalculations": statements.get("omittedCalculations", 0),
+                        **({"unconfirmedDisplay": candidate["statementDisplay"]} if candidate else {}),
+                    }
             if focus.get("symbol") in metadata:
                 from ..domain.portfolio_research_focus import reusable_claim
                 claim = reusable_claim(focus, run.get("priorResearch"), selected)
@@ -84,6 +106,8 @@ class PortfolioAnalysisWorker:
                     hint["holdingQuestion"]["decisionRelevance"] = plan["decisionRelevance"]
             if "financialPeriodPolicy" in batch:
                 hint["financialPeriodPolicy"] = batch["financialPeriodPolicy"]
+            if hint.get("financialPeriodPolicy") == contract.STATEMENT_PERIOD_POLICY:
+                hint["statementAvailability"] = {s: m["statementAvailability"] for s, m in batch["metadata"].items()}
             return {**hint, **({"retainResearchFor": list(batch["retainedResearch"])} if batch.get("retainedResearch") else {}),
                     "subjects": batch["subjects"], "snapshotAt": run["source"]["snapshotAt"],
                     "selectedSources": {k: v for k, v in batch["selected"].items() if k not in batch.get("retainedSourceIds", ())}, "quoteUse": {s: m["quoteUse"] for s, m in batch["metadata"].items()},

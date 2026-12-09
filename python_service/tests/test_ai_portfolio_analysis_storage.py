@@ -42,6 +42,39 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
             lambda: [{"accountId": "analysis-test", **s} for s in source()["subjects"]], model,
             lambda report: None, lambda: [{"accountId": "analysis-test"}])
 
+    def test_retained_statement_is_joined_by_accession_after_a_nonperiodic_filing(self):
+        from digital_twin.infrastructure.portfolio_statement_documents import PortfolioStatementDocuments, STATEMENT_DOCUMENT_VERSION
+        from digital_twin.modules.news_intelligence.domain.company_report_evidence import build_company_report_evidence
+        from digital_twin.modules.ai_orchestration.domain.portfolio_report_batch import statement_excerpt
+        accession = "9999999999-26-000001"
+        stamp = "2026-11-02T05:00:00+00:00"
+        fact = dict(sourceMetric="RevenueFromContractWithCustomerExcludingAssessedTax", value=314,
+                    periodStart="2026-07-01", periodEnd="2026-09-30", scope="consolidated",
+                    currency="USD", unit="USD", accountingStandard="US-GAAP")
+        filing = dict(accessionNumber=accession, form="10-Q", reportDate="2026-09-30", acceptedAt=stamp)
+        stored = {"secFilings": {"STMT": {"latestFiling": {**filing, "documentTextStatus": "document-verified",
+                                                            "verifiedStatementMetrics": [fact]}}}}
+        with self.control.transaction() as db:
+            db.execute("INSERT INTO external_fact_revision (revision_id,dataset_id,subject_key,provider_id,source_revision,"
+                       "payload_hash,fetched_at,payload_json,quality_json,created_at) VALUES "
+                       "('statement-storage-test','sec.document','STMT','sec-edgar',%s,%s,%s,%s,%s,%s)",
+                       (accession + ":hash", "a" * 64, stamp, json.dumps(stored),
+                        json.dumps({"documentTextVersion": STATEMENT_DOCUMENT_VERSION}), stamp))
+        try:
+            reader = PortfolioStatementDocuments({**self.settings, "_skipOperationalSchemaBootstrap": "1",
+                                                   "_skipOperationalHistoryRetention": "1"})
+            signals = {"secFilings": {"STMT": {"latestFiling": {"form": "4"}, "reportFilings": [filing]}}}
+            retained = reader.read("STMT", [filing])
+            self.assertEqual([], reader.read("OTHER", [filing]))
+            evidence = build_company_report_evidence("STMT", signals, include_statement_policy=True, retained_documents=retained)
+            selected = statement_excerpt({"evidence": evidence}, "STMT", "2026-11-03T00:00:00Z")["metrics"]
+            self.assertEqual([(314, "confirmed", "statement-storage-test")], [
+                (row["value"], row["statementState"], row["documentRevision"]) for row in selected])
+            self.assertEqual([], statement_excerpt({"evidence": evidence}, "STMT", "2026-11-01T00:00:00Z")["metrics"])
+        finally:
+            with self.control.transaction() as db:
+                db.execute("DELETE FROM external_fact_revision WHERE revision_id='statement-storage-test'")
+
     def test_timeout_retry_gets_attempt_owned_input_without_erasing_failure(self):
         self.create(); job = self.control.claim(); seen = []
         def model(env, input_id):

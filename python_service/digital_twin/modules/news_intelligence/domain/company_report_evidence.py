@@ -178,13 +178,13 @@ def _financial_row(row, company):
     return {"period": assessment["period"], "frequency": assessment["frequency"], "observationId": assessment["observationId"], "publishedAt": text(contract.get("publishedAt")), "metrics": metrics} if metrics else {}
 
 
-def _documents(symbol, signals):
+def _documents(symbol, signals, retained_documents=()):
     ir = mapping(mapping(signals.get("issuerIrDocuments")).get(symbol))
     dart = mapping(mapping(signals.get("dartDisclosures")).get(symbol))
     sec = mapping(mapping(signals.get("secFilings")).get(symbol))
     dart_items = rows(dart.get("items"))
     sec_items = []
-    for filing in [mapping(sec.get("latestFiling"))] + rows(sec.get("recentFilings")) + rows(sec.get("reportFilings")):
+    for filing in [*retained_documents, mapping(sec.get("latestFiling")), *rows(sec.get("recentFilings")), *rows(sec.get("reportFilings"))]:
         if filing.get("form") not in {"10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "20-F/A", "40-F", "40-F/A", "8-K", "6-K"}:
             continue
         sec_items.append({**filing, "documentId": filing.get("accessionNumber"),
@@ -204,8 +204,9 @@ def _documents(symbol, signals):
                           "title": text(item.get("title")) + " · " + text(source.get("reportDate")),
                           "publishedAt": source.get("acceptedAt") or item.get("publishedAt"), "documentVerified": True})
     selected, seen = [], set()
-    sec_items.sort(key=lambda item: (bool(item.get("documentVerified")), bool(item.get("verifiedStatementMetrics")),
-                                     bool(item.get("correctsSourceDocumentId"))), reverse=True)
+    sec_items.sort(key=lambda item: (not bool(item.get("officialDocumentFactRevision") and item.get("statementSourceFetchedAt")),
+                                     not bool(item.get("documentVerified")), not bool(item.get("verifiedStatementMetrics")),
+                                     not bool(item.get("correctsSourceDocumentId"))))
     for kind, items in (("기업 IR", rows(ir.get("items"))), ("공시", dart_items), ("SEC 공시", sec_items)):
         for item in items:
             url = safe_url(item.get("resolvedUrl") or item.get("url"))
@@ -246,7 +247,7 @@ def _documents(symbol, signals):
     return sorted(selected, key=lambda row: row["publishedAt"], reverse=True)
 
 
-def build_company_report_evidence(symbol, external_signals, *, include_statement_policy=False):
+def build_company_report_evidence(symbol, external_signals, *, include_statement_policy=False, retained_documents=()):
     """Select existing collected evidence; make no external calls or judgements."""
     signals = mapping(external_signals)
     symbol = text(symbol).upper()
@@ -291,7 +292,7 @@ def build_company_report_evidence(symbol, external_signals, *, include_statement
                 recent.append(normalized)
                 break
     recent.sort(key=lambda item: item["period"], reverse=True)
-    all_documents = _documents(symbol, signals)
+    all_documents = _documents(symbol, signals, retained_documents)
     documents = all_documents[:6]
     statement_candidates = {}
     statement_policy_data = {}

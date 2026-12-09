@@ -67,7 +67,7 @@ class InstrumentValuationQueryService:
         self.report_research_reader = report_research_reader
         self.preparation_reader = preparation_reader
 
-    def query(self, query: InstrumentValuationQuery, *, include_statement_policy=False) -> Dict[str, object]:
+    def query(self, query: InstrumentValuationQuery, *, statement_document_reader=None) -> Dict[str, object]:
         request = query.normalized()
         if not request.symbol:
             raise ValueError("symbol is required")
@@ -398,8 +398,16 @@ class InstrumentValuationQueryService:
                 ),
             },
         }
+        retained_documents = []
+        if statement_document_reader is not None:
+            filing = (external_signals.get("secFilings") or {}).get(source_symbol) or {}
+            retained_documents = statement_document_reader(source_symbol, [
+                *(filing.get("reportFilings") or []), filing.get("latestFiling"),
+                *(filing.get("recentFilings") or []),
+            ])
         payload["companyReportEvidence"] = build_company_report_evidence(
-            source_symbol, external_signals, include_statement_policy=include_statement_policy)
+            source_symbol, external_signals, include_statement_policy=statement_document_reader is not None,
+            retained_documents=retained_documents)
         if self.report_insight_reader is not None:
             payload["companyReportInsight"] = self.report_insight_reader.query(
                 account_id, source_symbol, compact_financial_evidence(stored_company),

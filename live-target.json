@@ -2,7 +2,7 @@
   "version": 1,
   "status": "available",
   "provider": "cloudflared",
-  "baseUrl": "https://name-urban-pens-prague.trycloudflare.com",
-  "revision": "e4b7b05fc551",
-  "updatedAt": "2026-12-08T19:57:41.517Z"
+  "baseUrl": "https://system-pixel-explosion-data.trycloudflare.com",
+  "revision": "da8039b9320f",
+  "updatedAt": "2026-12-09T01:57:48.266Z"
 }

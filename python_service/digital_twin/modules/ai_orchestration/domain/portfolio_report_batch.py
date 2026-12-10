@@ -229,8 +229,11 @@ def select(records, subjects, *, prioritize=False, focus=None, financial_policy=
                     for group in SOURCE_GROUPS))
     if financial_policy == STATEMENT_PERIOD_POLICY:
         legacy = {"company-report:recentFinancials", "company-report:annualFinancials", "graph:company-financial-state"}
-        groups = (("position",), ("company-report:statements",),
-                  *(tuple(kind for kind in group if kind not in legacy | {"position"}) for group in groups))
+        core = (("position",), ("reviewed-research",), ("graph:stock", "graph:crypto-asset", "graph:quote"),
+                ("graph:macro-print",))
+        reserved = legacy | {kind for group in core for kind in group}
+        groups = (*core, ("company-report:statements",),
+                  *(tuple(kind for kind in group if kind not in reserved) for group in groups))
     for symbol, candidates in by_subject.items():
         candidates.sort(key=lambda r: r["asOf"] or "", reverse=True)
         if focus and symbol == focus.get("symbol"):
@@ -253,8 +256,13 @@ def select(records, subjects, *, prioritize=False, focus=None, financial_policy=
                     counts[symbol] += 1
                     break
                 size = len(encoded(record).encode()) + 100
-                if size > remaining or (prioritize and record["kind"] == "reviewed-research" and size > 3000):
+                if size > remaining:
                     continue
+                if prioritize and record["kind"] == "reviewed-research":
+                    tracked = (financial_policy == STATEMENT_PERIOD_POLICY and focus
+                               and symbol == focus.get("symbol") and record["originalId"] == focus["caseId"])
+                    if size > (4200 if tracked else 3000):
+                        continue
                 source_id = record["sourceId"]
                 chosen[source_id] = record
                 if identity:

@@ -72,6 +72,30 @@ def completed_fixture(count=4, version=c.VERSION):
 
 
 class PortfolioAnalysisTests(unittest.TestCase):
+    def test_statement_bundle_leaves_room_for_focused_answer_and_quote(self):
+        from digital_twin.modules.ai_orchestration.domain import portfolio_report_batch as batch
+
+        company, _, _ = self.statement_v2_fixture()
+        statements = batch.statement_excerpt(company, "S0", "2026-12-01T00:00:00Z")
+        statements["metrics"] *= 12
+        records = [
+            c.source_record("S0", "position", "holding", {"quantity": 5}),
+            c.source_record("S0", "reviewed-research", "focus",
+                            {"answer": "검토를 마친 원문 답변", "sources": ["a" * 3000]}, "2026-11-01"),
+            c.source_record("S0", "reviewed-research", "other", {"answer": "다른 질문에 대한 답변"}, "2026-11-02"),
+            c.source_record("S0", "graph:stock", "quote", {"currentPrice": 100, "sourceAsOf": "2026-11-28"}),
+            c.source_record("S0", "company-report:statements", "company", statements),
+        ]
+        selected, counts = batch.select({r["sourceId"]: r for r in records}, ["S0"], prioritize=True,
+                                        focus={"symbol": "S0", "caseId": "focus"},
+                                        financial_policy=c.STATEMENT_PERIOD_POLICY)
+        self.assertEqual({"holding", "focus", "quote", "company"}, {r["originalId"] for r in selected.values()})
+        self.assertEqual({"S0": 4}, counts)
+        excerpt = selected[records[-1]["sourceId"]]["data"]
+        self.assertTrue(excerpt["metrics"])
+        self.assertGreater(excerpt["omittedExcerptMetrics"], 0)
+        self.assertLessEqual(sum(len(c.encoded(r).encode()) + 100 for r in selected.values()), batch.SUBJECT_BYTES)
+
     def statement_v2_fixture(self):
         period = {"periodStart": "2026-07-01", "periodEnd": "2026-09-30", "scope": "consolidated",
                   "currency": "USD", "unit": "USD", "accountingStandard": "US-GAAP"}

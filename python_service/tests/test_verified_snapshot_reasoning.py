@@ -390,23 +390,32 @@ class VerifiedSnapshotReasoningTests(unittest.TestCase):
         # A later unchanged collection must not inherit that cycle's pending
         # scheduling marker. The durable anchor still records unfinished work.
         from digital_twin.modules.market_data.domain.monitoring import RealtimeMonitor
-        from digital_twin.modules.market_data.domain.market_observations import MARKET_OBSERVATION_CANDIDATES_KEY, market_observation_reasoning_symbols
-        stable = snapshot()
-        stable.metadata[MARKET_OBSERVATION_CANDIDATES_KEY] = [
-            {"symbol": "AAPL", "marketObservation": {"currentPrice": 100.0}},
-        ]
-        stable.metadata["marketObservationBaselines"] = {
-            "AAPL": {"price": 80.0, "outboxPrice": 80.0, "pendingReasoningPrice": 100.0, "pendingReasoningEventId": "already-queued"},
-        }
-        from digital_twin.modules.market_data.domain.market_observations import QUOTE_BASELINE_VERSION
-        stable.metadata["marketObservationBaselines"]["AAPL"]["quoteBaselineVersion"] = QUOTE_BASELINE_VERSION
-        prior_state = stable.to_monitor_state()
-        stable.generated_at = "2026-07-29T00:04:00Z"
+        from digital_twin.modules.market_data.domain.market_observations import (
+            MARKET_OBSERVATION_CANDIDATES_KEY, market_observation_reasoning_symbols,
+            QUOTE_BASELINE_VERSION, scoped_quote_witness,
+        )
+        stable = snapshot(generated_at="2026-07-29T14:03:00Z")
         for item in stable.positions:
             item.source_as_of = stable.generated_at
             item.source_timestamp_state = "provider"
             item.freshness_status = "fresh"
             item.data_quality = "actual"
+            item.quote_source = "Toss"
+            item.market_session = "regular"
+        anchor_at = "2026-07-29T14:01:00Z"
+        anchor = {**stable.positions[0].to_dict(), "current_price": 80.0, "source_as_of": anchor_at}
+        stable.metadata[MARKET_OBSERVATION_CANDIDATES_KEY] = [
+            {"symbol": "AAPL", "marketObservation": {"currentPrice": 100.0}},
+        ]
+        stable.metadata["marketObservationBaselines"] = {
+            "AAPL": {"price": 80.0, "outboxPrice": 80.0, "pendingReasoningPrice": 100.0,
+                     "pendingReasoningEventId": "already-queued", "quoteBaselineVersion": QUOTE_BASELINE_VERSION,
+                     "quoteWitness": scoped_quote_witness(anchor, {"generatedAt": anchor_at})},
+        }
+        prior_state = stable.to_monitor_state()
+        stable.generated_at = "2026-07-29T14:04:00Z"
+        for item in stable.positions:
+            item.source_as_of = stable.generated_at
         monitor = RealtimeMonitor({})
         candidates = monitor.market_observation_events(stable, prior_state)
         self.assertTrue(candidates)

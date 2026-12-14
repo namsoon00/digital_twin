@@ -558,7 +558,8 @@ class TestSuiteGovernanceTests(unittest.TestCase):
         # One notification contract distinguishes a failed range from another rule's current measurements.
         # Four paper-study contracts cover scope, net returns, missing quotes, durable scheduling and owner access.
         # One compiled observation checkpoint checks source identity, scope and independent readiness.
-        self.assertLessEqual(total, 3131 + 33 + 8 + 5 + 1 + 2 + 9 + 2 + 3 + 10 + 2 + 1 + 2 + 1 + 2 + 1 + 1 + 1 + 4 + 1)
+        # Thirteen market quote regressions cover evidence, share changes, old alerts and delivery receipts.
+        self.assertLessEqual(total, 3131 + 33 + 8 + 5 + 1 + 2 + 9 + 2 + 3 + 10 + 2 + 1 + 2 + 1 + 2 + 1 + 1 + 1 + 4 + 1 + 13)
 
     def test_no_single_module_recreates_a_monolithic_regression_suite(self):
         counts = {

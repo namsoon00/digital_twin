@@ -142,6 +142,25 @@ types, disable quiet hours, or reset cooldowns. Existing state fingerprints,
 similarity history, source event IDs and dedupe keys are unchanged. Replays marked
 `notificationReplayPreserveOriginal` keep their original bodies and envelopes.
 
+## Price observation and delivery records
+
+The price section uses the selected quote's price, source, source clock and
+daily return as one observation. A conflicting or absent daily return is
+unavailable. The cumulative move is displayed alongside its own prices and
+anchor clock. New cumulative and Smart Price comparisons require a common
+currency, source, trading date, trading session and price basis. On an
+incompatible basis or an official effective share change, collect a new anchor.
+Ordinary daily prices and corporate-action announcements cannot establish a
+cross-session comparison while corporate-action coverage is incomplete.
+
+An Outbox registration advances the comparison anchor and controls duplicate
+admission. Successful delivery is recorded by a verified receipt for the same
+account and channel. On restart a verified receipt finalizes the stored message
+without a new send. A partially delivered Telegram message resumes from the
+saved checkpoint, using the frozen body. Telegram acceptance before any
+checkpoint or receipt was durably saved remains ambiguous. Stored v1 snapshots
+and original replays retain their saved presentation.
+
 ## Maintenance
 
 Own kind names/icons in `domain/notification/presentation.py` and formatting in

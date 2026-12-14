@@ -3,9 +3,9 @@ from copy import deepcopy
 from datetime import timedelta
 from statistics import median
 
-from .market_time_series import parse_timestamp, market_timezone
+from .market_time_series import parse_timestamp, market_timezone, market_session_date
 from .market_hours import source_session_observation
-from .price_observation_windows import finite, positions, source_point, price_windows, observed_range
+from .price_observation_windows import basis_boundary, finite, positions, source_point, price_windows, observed_range
 
 STATE_KEY = "marketPriceContext"
 VERSION = "price-context-v1"
@@ -45,14 +45,15 @@ def provider_session_prices(item, point):
     return {}
 
 
-def day_context(item, point, old, scope):
+def day_context(item, point, old, scope, boundary):
     previous = old.get("day") or {}
     clock = parse_timestamp(point["at"])
     local = clock.astimezone(market_timezone(item.get("market"), item.get("currency")))
     key = [local.date().isoformat(), str(item.get("market_session") or "")]
     if previous.get("key") != key:
         previous = {}
-    authoritative = provider_session_prices(item, point)
+    action_date = market_session_date(boundary, item.get("market"), item.get("currency"))
+    authoritative = {} if action_date == key[0] else provider_session_prices(item, point)
     price = point["price"]
     day = {"key": key, "firstAt": previous.get("firstAt", point["at"]),
            "high": max(price, previous.get("high", price)), "low": min(price, previous.get("low", price))}
@@ -138,7 +139,10 @@ def advance_price_context(current, previous, paths):
             continue
         scope = [str(item.get(key) or "") for key in ("currency", "quote_source", "market_session", "price_history_adjustment")]
         prior_scope = old.get("scope") or []
-        if old.get("version") != VERSION or len(prior_scope) != 4 or any(prior_scope[i] != scope[i] for i in (0, 1, 3)):
+        boundary = max(basis_boundary(current, symbol, item), str(old.get("basisBoundary") or ""))
+        if (old.get("version") != VERSION or len(prior_scope) != 4
+                or any(prior_scope[i] != scope[i] for i in (0, 1, 3))
+                or (old and boundary != str(old.get("basisBoundary") or ""))):
             old = {}
         elif prior_scope[2] != scope[2]:
             # A session change resets today's range, but keeps labelled history.
@@ -151,7 +155,7 @@ def advance_price_context(current, previous, paths):
             states[symbol] = old
             facts[symbol] = {"version": VERSION, "status": "unchanged-or-older-source"}
             continue
-        day, daily = day_context(item, point, old, scope)
+        day, daily = day_context(item, point, old, scope, boundary)
         path = paths.get(symbol) or {}
         cutoff = parse_timestamp(point["at"]) - timedelta(days=HISTORY_DAYS)
         retained = {key: [row for row in rows if cutoff <= parse_timestamp(row[0]) < parse_timestamp(point["at"])][-MAX_SAMPLES:]
@@ -171,5 +175,6 @@ def advance_price_context(current, previous, paths):
         facts[symbol] = {"version": VERSION, "status": "available", "symbol": symbol,
                          "sourceAsOf": point["at"], "currentPrice": point["price"],
                          "daily": daily, "priorRange": interval, "comparisons": comparisons}
-        states[symbol] = {"version": VERSION, "scope": scope, "lastAt": point["at"], "day": day, "samples": samples}
+        states[symbol] = {"version": VERSION, "scope": scope, "lastAt": point["at"], "day": day, "samples": samples,
+                          "basisBoundary": boundary}
     return states, facts

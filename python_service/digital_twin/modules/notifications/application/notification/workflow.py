@@ -2,6 +2,7 @@ import logging
 import time
 from contextlib import ExitStack
 from datetime import datetime
+from hashlib import sha256
 from typing import Callable, Dict, List
 from zoneinfo import ZoneInfo
 
@@ -10,7 +11,7 @@ from digital_twin.modules.news_intelligence.contracts import local_disclosure_an
 from digital_twin.modules.decisions.contracts import decision_episode_from_context
 from digital_twin.modules.read_models.contracts import INVESTMENT_FLOW_VERSION, investment_flow_id
 from digital_twin.modules.decisions.contracts import PUBLISH_TYPEDB
-from digital_twin.modules.notifications.domain.message_types import INVESTMENT_INSIGHT, OPERATOR_REASONING_REPORT
+from digital_twin.modules.notifications.domain.message_types import INVESTMENT_INSIGHT, MARKET_OBSERVATION, OPERATOR_REASONING_REPORT
 from digital_twin.modules.market_data.contracts import RealtimeMonitor
 from digital_twin.modules.decisions.contracts import enrich_notification_ai_context
 from digital_twin.modules.notifications.domain.notification_ai_delivery import final_ai_delivery_decision, reconciled_ai_delivery_decision
@@ -382,6 +383,9 @@ class NotificationQueueRunner:
             self.active_job = job
             self.active_job_index = index
             self.active_job_stage = "claimed"
+            if self.skip_market_delivery(job):
+                processed += 1
+                continue
             from digital_twin.modules.ai_orchestration.contracts import legacy_route_retired, RETIRED_REASON
             from digital_twin.modules.notifications.domain.typedb_publication import independent_typedb_publication
             if job.message_type == INVESTMENT_INSIGHT and legacy_route_retired(self.settings) and not independent_typedb_publication(job.context, account_id=job.account_id):
@@ -525,6 +529,38 @@ class NotificationQueueRunner:
             if self.send_gap_seconds and processed < len(jobs):
                 time.sleep(self.send_gap_seconds)
         return processed
+
+    def skip_market_delivery(self, job):
+        if self.dry_run or job.message_type != MARKET_OBSERVATION:
+            return False
+        lock = getattr(self.queue, "delivery_named_lock", None)
+        if not callable(lock):
+            return False
+        key = "quote-send:" + sha256(job.job_id.encode()).hexdigest()[:48]
+        if not self.delivery_scope.enter_context(lock(key)):
+            # The first worker still owns delivery. Do not overwrite its state.
+            self.last_run_details.append(self.job_detail(job, "deferred", "another worker is sending this price notification"))
+            return True
+        if not self.queue.owns_market_delivery_claim(job):
+            self.last_run_details.append(self.job_detail(job, "deferred", "price notification claim has changed"))
+            return True
+        if job.attempts < 2:
+            return False
+        receipt = self.queue.verified_market_delivery_receipt(job)
+        if not receipt:
+            return False
+        self.active_job_stage = "delivered"
+        job.text = receipt["message"]
+        job.context.update(deliveryAttemptId=receipt["attemptId"], deliveryProvider=receipt["provider"],
+                           deliveryAudience="account", deliveryChannel="accountNotification",
+                           deliveryReceiptAt=receipt["completedAt"])
+        if receipt.get("detail"):
+            job.context["priceCurrentDetailText"] = receipt["detail"]
+        self.queue.mark_done(job)
+        self.active_job_stage = "done"
+        self.record_operational_delivery(job, "done")
+        self.last_run_details.append(self.job_detail(job, "done", "verified delivery receipt recovered"))
+        return True
 
     def prepare_delivery_comparison(self, job):
         if self.dry_run or job.message_type != INVESTMENT_INSIGHT:

@@ -13,7 +13,7 @@ from typing import Dict, Iterable
 from digital_twin.modules.market_data.domain.market_data import number
 from digital_twin.modules.notifications.contracts import MARKET_OBSERVATION, MIN_CADENCE_MINUTES
 from digital_twin.modules.portfolio.contracts import AlertEvent
-from .price_observation_windows import source_point
+from .price_observation_windows import basis_boundary, quote_clock, scope_for, source_point
 
 
 MARKET_OBSERVATION_BASELINES_KEY = "marketObservationBaselines"
@@ -37,6 +37,33 @@ def quote_witness(item, observed_at):
                 "values": {"currentPrice": (execution.get("values") or {}).get("currentPrice")},
             }
     return {**witness, "observedAt": observed_at, "version": QUOTE_BASELINE_VERSION}
+
+
+def scoped_quote_witness(item, state):
+    witness = quote_witness(item, state.get("generatedAt"))
+    if not witness:
+        return {}
+    point, _ = source_point(witness, witness["observedAt"])
+    witness["priceBasis"] = scope_for(item, point, basis_boundary(state, witness["symbol"], item))
+    return witness
+
+
+def comparable_quote_witness(anchor, current, expected_price):
+    """Require a real older trade on a comparable share and currency basis."""
+    if not anchor or not current:
+        return False
+    older, newer = quote_clock(anchor.get("source_as_of")), quote_clock(current.get("source_as_of"))
+    scope, current_scope = anchor.get("priceBasis") or [], current.get("priceBasis") or []
+    return bool(
+        older and newer and older < newer
+        and observation_quote_verified({"quoteWitness": anchor, "currency": current.get("currency"),
+                                        "currentPrice": expected_price}, current.get("symbol"))
+        and len(scope) >= 6 and len(current_scope) >= 6 and scope[0] and scope[1]
+        and scope[2] in {"regular", "pre", "after", "continuous"}
+        # Keep cumulative alerts inside a proven trade date/session. No
+        # exhaustive effective corporate-action feed can certify an overnight bridge.
+        and scope == current_scope
+    )
 
 
 def observation_quote_verified(observation, symbol):
@@ -165,6 +192,29 @@ def market_observation_delivery_admission(
     witness = metadata["marketObservation"]["quoteWitness"]
     if not source_point(witness, event.generated_at)[0]:
         return {"accepted": False, "reasonCode": "observation-quote-outside-event-window"}
+    observation = metadata["marketObservation"]
+    baseline_witness = observation.get("baselineQuoteWitness")
+    if observation.get("comparisonVersion") == "scoped-cumulative-v1" and not baseline_witness:
+        return {"accepted": False, "reasonCode": "missing-observation-anchor-proof"}
+    if baseline_witness:
+        latest = _state_positions(authoritative_state or {}).get(event.symbol) or {}
+        latest_at = quote_clock(latest.get("source_as_of"))
+        observed_at = quote_clock(witness.get("source_as_of"))
+        latest_point, _ = source_point(latest, (authoritative_state or {}).get("generatedAt"))
+        if latest_point and (latest_at > observed_at or
+                             (latest_at == observed_at and latest_point["price"] != number(observation.get("currentPrice")))):
+            return {"accepted": False, "reasonCode": "stale-observation-quote"}
+        price = number(observation.get("baselinePrice"))
+        if (observation.get("baselineObservedAt") != baseline_witness.get("source_as_of")
+                or not comparable_quote_witness(baseline_witness, witness, price)
+                or (not metadata.get("deliveryDeferred") and number(observation.get("outboxBaselinePrice")) != price)):
+            return {"accepted": False, "reasonCode": "incompatible-observation-anchor"}
+        calculated = (number(observation.get("currentPrice")) / price - 1) * 100
+        if not isclose(calculated, number(observation.get("changePct")), rel_tol=0, abs_tol=0.000051):
+            return {"accepted": False, "reasonCode": "inconsistent-observation-change"}
+    if ((authoritative_state or {}).get("accountId")
+            and authoritative_state["accountId"] != event.account_id):
+        return {"accepted": False, "reasonCode": "market-observation-account-mismatch"}
     if bool(metadata.get("deliveryDeferred")):
         return {"accepted": True, "reasonCode": "delivery-deferred"}
     from .price_observation_episodes import admit_transition
@@ -207,6 +257,11 @@ def market_observation_delivery_admission(
         return {**details, "accepted": False, "reasonCode": "invalid-market-observation"}
     if authoritative_anchor <= 0:
         return {**details, "accepted": True, "reasonCode": "no-authoritative-anchor"}
+    if baseline_witness:
+        durable = baseline.get("quoteWitness") if baseline.get("outboxPrice") else baseline.get("initialQuoteWitness") or baseline.get("quoteWitness")
+        if durable and (durable.get("source_as_of") != baseline_witness.get("source_as_of")
+                        or durable.get("priceBasis") != baseline_witness.get("priceBasis")):
+            return {**details, "accepted": False, "reasonCode": "stale-outbox-anchor-clock"}
     if not isclose(candidate_anchor, authoritative_anchor, rel_tol=1e-9, abs_tol=1e-8):
         return {**details, "accepted": False, "reasonCode": "stale-outbox-anchor"}
     change_pct = (current_price - authoritative_anchor) / abs(authoritative_anchor) * 100.0
@@ -245,7 +300,7 @@ def hydrate_market_observation_baselines(
     # slower monitor before another worker queued a newer observation.
     for symbol, durable in market_observation_baselines(previous_state or {}).items():
         if durable.get("quoteBaselineVersion") == QUOTE_BASELINE_VERSION:
-            for key in ("initialPrice", "outboxPrice", "outboxQueuedAt", "currency", "source",
+            for key in ("initialPrice", "initialQuoteWitness", "outboxPrice", "outboxQueuedAt", "currency", "source",
                         "quoteBaselineVersion", "quoteWitness", "deliveryAnchorResetReason", "deliveryAnchorResetAt"):
                 inherited[symbol].pop(key, None)
                 if key in durable:
@@ -258,26 +313,35 @@ def hydrate_market_observation_baselines(
         baseline_currency = str(baseline.get("currency") or "").upper().strip()
         if baseline_currency and currency and baseline_currency != currency:
             baseline = {}
-        witness = quote_witness(item, updated.get("generatedAt"))
+        witness = scoped_quote_witness(item, updated)
         if not witness:
             if baseline:
                 baselines[symbol] = baseline
             continue
-        if baseline and baseline.get("quoteBaselineVersion") != QUOTE_BASELINE_VERSION:
-            # Legacy delivery anchors have no price/source proof. Rebase once,
-            # without sending an alert or claiming reasoning completion.
-            baseline.update(initialPrice=current_price,
-                            quoteBaselineVersion=QUOTE_BASELINE_VERSION, quoteWitness=witness,
-                            deliveryAnchorResetReason="legacy-quote-unverified",
-                            deliveryAnchorResetAt=updated.get("generatedAt"))
-            baseline.pop("outboxPrice", None)
-            baseline.pop("outboxQueuedAt", None)
+        if baseline:
+            saved = baseline.get("quoteWitness") or {}
+            old_at, new_at = quote_clock(saved.get("source_as_of")), quote_clock(witness.get("source_as_of"))
+            if old_at and new_at <= old_at:
+                baselines[symbol] = baseline
+                continue
+            anchor_price = number(baseline.get("outboxPrice")) or number(baseline.get("initialPrice"))
+            if (baseline.get("quoteBaselineVersion") != QUOTE_BASELINE_VERSION
+                    or not comparable_quote_witness(saved, witness, anchor_price)):
+                baseline = {"price": current_price, "reasoningPrice": current_price, "initialPrice": current_price,
+                            "currency": currency, "quoteBaselineVersion": QUOTE_BASELINE_VERSION,
+                            "quoteWitness": witness, "initialQuoteWitness": witness,
+                            "deliveryAnchorResetReason": ("unproven-or-incompatible-quote-basis" if saved
+                                                          else "legacy-quote-unverified"),
+                            "deliveryAnchorResetAt": updated.get("generatedAt")}
         if number(baseline.get("price")) <= 0:
             previous_item = previous_positions.get(symbol) or {}
             previous_currency = _position_currency(previous_item)
             previous_price = _position_price(previous_item)
-            previous_witness = quote_witness(previous_item, (previous_state or {}).get("generatedAt"))
-            if not previous_witness:
+            previous_witness = scoped_quote_witness(previous_item, previous_state or {})
+            # Apply an effective action already known by the current capture.
+            if previous_witness and basis_boundary(updated, symbol, item) != basis_boundary(updated, symbol, previous_item):
+                previous_witness = {}
+            if not comparable_quote_witness(previous_witness, witness, previous_price):
                 previous_price = 0.0
             if previous_currency and currency and previous_currency != currency:
                 previous_price = 0.0
@@ -293,6 +357,7 @@ def hydrate_market_observation_baselines(
                 "initializedAt": str(updated.get("generatedAt") or ""),
                 "quoteBaselineVersion": QUOTE_BASELINE_VERSION,
                 "quoteWitness": previous_witness if previous_price else witness,
+                "initialQuoteWitness": previous_witness if previous_price else witness,
             }
         else:
             reasoning_price = number(baseline.get("reasoningPrice")) or number(baseline.get("price"))
@@ -335,6 +400,10 @@ def apply_market_observation_outbox_baselines(
         if not symbol or price <= 0 or not observation_quote_verified(observation, symbol):
             continue
         previous = dict(baselines.get(symbol) or {})
+        accepted_at = quote_clock(observation["quoteWitness"].get("source_as_of"))
+        stored_at = quote_clock((previous.get("quoteWitness") or {}).get("source_as_of"))
+        if stored_at and accepted_at < stored_at:
+            continue
         baselines[symbol] = {
             **previous,
             "price": number(previous.get("reasoningPrice")) or number(previous.get("price")) or price,

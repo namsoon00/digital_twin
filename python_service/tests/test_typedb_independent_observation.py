@@ -25,7 +25,7 @@ from digital_twin.modules.notifications.domain.notification_delivery_explanation
 from digital_twin.modules.notifications.application.notification_service import NotificationQueueRunner
 
 
-def independent_fixture(queue=None, material=True, account_id="main", data_change=False, reassessment=False, source_clock=None, qualified=True, source_evaluation_recorder=None):
+def independent_fixture(queue=None, material=True, account_id="main", data_change=False, reassessment=False, source_clock=None, qualified=True, source_evaluation_recorder=None, retry=False):
     case = subject_case("subject:independent", action_authority="originate", eligible=("hypothesis:fixture",), outcome="READY")
     case.account_id = account_id
     case.synthesis = replace(case.synthesis, account_id=account_id)
@@ -79,7 +79,9 @@ def independent_fixture(queue=None, material=True, account_id="main", data_chang
                                              source_evaluation_recorder=source_evaluation_recorder)
     event = alert(case, context, "independent")
     event.account_id = account_id
-    result = service.dispatch([event])
+    result = service.dispatch([deepcopy(event)])
+    if retry:
+        result = service.dispatch([event])
     return result, queue, handoff, case
 
 
@@ -148,6 +150,17 @@ def delivered_baseline(context, unavailable=False):
 
 
 class IndependentTypeDBTests(unittest.TestCase):
+    def test_retry_reuses_the_independent_observation_proof_and_job(self):
+        result, queue, handoff, case = independent_fixture(retry=True)
+
+        self.assertEqual("typedb-notification-already-recorded", result["outcomes"][0]["status"])
+        self.assertEqual("alert:independent:typedb-stage", result["outcomes"][0]["eventKey"])
+        self.assertEqual(1, len(queue.jobs))
+        self.assertEqual([], handoff.events)
+        job = next(iter(queue.jobs.values()))
+        self.assertTrue(independent_typedb_publication(job.context, account_id=job.account_id))
+        self.assertEqual(case.inference_dispatch_decision.to_dict(), job.context["inferenceDispatchDecision"])
+
     def test_same_source_reassessment_is_archived_without_customer_delivery(self):
         result, queue, handoff, _ = independent_fixture(reassessment=True)
         self.assertEqual(0, result["typedbPublishedCount"])
@@ -322,7 +335,9 @@ class IndependentTypeDBTests(unittest.TestCase):
         # refreshed. The send path must bind it to the final frozen packet.
         from digital_twin.modules.notifications.application.notification.rendering import NotificationRenderingService
         from digital_twin.modules.notifications.domain.notifications import NotificationJob
-        job = NotificationJob.create("fallback", message_type="investmentInsight", context=context)
+        job = NotificationJob.create(
+            "fallback", account_id=context["accountId"], message_type="investmentInsight", context=context,
+        )
         from digital_twin.modules.notifications.domain.notification_templates import NotificationTemplate, render_notification
         renderer = NotificationRenderingService(template_renderer=lambda job: render_notification(NotificationTemplate.default("investmentInsight"), job.context))
         first = renderer.render(job)

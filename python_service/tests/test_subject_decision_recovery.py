@@ -10,8 +10,12 @@ from digital_twin.modules.decisions.domain.investment_reasoning.subject_case imp
     SUBJECT_OBSERVATION,
     SUBJECT_READY,
     SUBJECT_REVIEW_ONLY,
+    SUPPRESSED,
 )
-from digital_twin.modules.decisions.domain.investment_reasoning import CASE_DECISION_SYNTHESIZED
+from digital_twin.modules.decisions.domain.investment_reasoning import (
+    CASE_DECISION_SYNTHESIZED, PUBLISH_TYPEDB, InferenceDispatchDecision,
+)
+from test_investment_insight_dispatch_service import subject_case
 
 
 class Repository:
@@ -85,6 +89,30 @@ class SubjectStore:
 
 
 class SubjectDecisionRecoveryTests(unittest.TestCase):
+    def test_stale_recovery_preserves_an_existing_publication_route(self):
+        for state in ("not-requested", "queued", "delivered"):
+            with self.subTest(state=state):
+                subject = subject_case(
+                    "subject:stale-publish", action_authority="originate",
+                    eligible=("hypothesis:stale",), outcome=SUBJECT_READY,
+                )
+                subject.publication = None
+                dispatch = InferenceDispatchDecision.create(subject, PUBLISH_TYPEDB, "material", "Notify")
+                subject.record_inference_dispatch(dispatch)
+                admitted = state != "not-requested"
+                if admitted:
+                    subject.notification_job_id = "notification:existing"
+                    subject.mark_delivery(state, "Existing delivery")
+                store = SubjectStore(subject)
+                orchestrator = InvestmentReasoningOrchestrator(Repository(), subject_case_repository=store)
+
+                self.assertEqual((subject,), orchestrator.recover_stale_subject_cases())
+                self.assertEqual(dispatch, subject.inference_dispatch_decision)
+                self.assertEqual(state if admitted else "archived", subject.delivery_state)
+                self.assertEqual("notification:existing" if admitted else "", subject.notification_job_id)
+                self.assertEqual(OBSERVATION if admitted else SUPPRESSED, subject.publication.outcome_kind)
+                self.assertEqual((), orchestrator.recover_stale_subject_cases())
+
     def assert_subject_delivery_keeps_actual_outbox_reason_separate_from_hypothesis_readiness(self):
         subject = StaleCase()
         store = SubjectStore(subject)

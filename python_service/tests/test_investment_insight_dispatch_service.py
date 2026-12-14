@@ -1,6 +1,6 @@
 import unittest
 from copy import deepcopy
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from digital_twin.modules.decisions.application.investment_insight_dispatch_service import InvestmentInsightDispatchService
 from digital_twin.modules.notifications.application.notification.rendering import NotificationRenderingService
@@ -13,6 +13,7 @@ from digital_twin.modules.decisions.domain.investment_reasoning import (
     CandidateSetSnapshot,
     DecisionPublication,
     DecisionSynthesis,
+    InferenceDispatchDecision,
     SubjectDecisionCase,
     inference_dispatch_decision,
 )
@@ -275,6 +276,47 @@ class FakeAIHandoff:
 
 
 class InvestmentInsightDispatchServiceTests(unittest.TestCase):
+    def test_retry_reuses_persisted_route_after_enqueue_failure_and_deduplicates(self):
+        case = subject_case("subject:publish-retry")
+        queue = FakeNotificationQueue()
+        orchestrator = DetachedRecordOrchestrator([case])
+        service = InvestmentInsightDispatchService(FakeIngress(), queue, None, orchestrator)
+        context = context_observation(case)
+        with patch.object(queue, "enqueue", side_effect=RuntimeError("queue unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "queue unavailable"):
+                service.dispatch([alert(case, context, "retry")])
+
+        persisted = orchestrator.required_subject(case.subject_case_id).inference_dispatch_decision
+        self.assertEqual(PUBLISH_TYPEDB, persisted.route)
+        changed_route = InferenceDispatchDecision.create(case, ARCHIVE, "changed-baseline", "Web only")
+        with patch(
+            "digital_twin.modules.decisions.application.investment_insight_dispatch_service.inference_dispatch_decision",
+            return_value=changed_route,
+        ) as choose:
+            admitted = service.dispatch([alert(case, context, "retry")])
+            repeated = service.dispatch([alert(case, context, "retry")])
+        choose.assert_not_called()
+        self.assertEqual("typedb-notification-queued", admitted["outcomes"][0]["status"])
+        self.assertEqual("typedb-notification-already-recorded", repeated["outcomes"][0]["status"])
+        self.assertEqual(1, len(queue.jobs))
+        job = next(iter(queue.jobs.values()))
+        self.assertEqual(persisted.to_dict(), job.context["inferenceDispatchDecision"])
+
+    def test_retry_does_not_promote_a_recorded_archive_to_publication(self):
+        case = subject_case("subject:archive-retry")
+        archived = InferenceDispatchDecision.create(case, ARCHIVE, "web-history", "Web only")
+        case.record_inference_dispatch(archived)
+        queue = FakeNotificationQueue()
+        service = InvestmentInsightDispatchService(FakeIngress(), queue, None, FakeOrchestrator([case]))
+        context = context_observation(case)
+        self.assertEqual(PUBLISH_TYPEDB, inference_dispatch_decision(context, case).route)
+
+        result = service.dispatch([alert(case, context, "archive-retry")])
+
+        self.assertEqual(ARCHIVE, result["outcomes"][0]["route"])
+        self.assertEqual({}, queue.jobs)
+        self.assertEqual(archived, case.inference_dispatch_decision)
+
     def assert_event_envelope_is_bound_before_observation_admission(self):
         for conflict in (None, "event-account", "event-symbol", "metadata-account", "metadata-symbol",
                          "missing-account", "missing-symbol"):

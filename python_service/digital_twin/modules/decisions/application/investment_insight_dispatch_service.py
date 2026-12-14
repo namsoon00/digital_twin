@@ -127,25 +127,32 @@ class InvestmentInsightDispatchService:
             metadata["investmentSubjectDecisionCaseId"] = subject_case_id
             metadata.setdefault("messageType", str(getattr(event, "rule", "") or ""))
             source_event = investment_inference_episode_completed_event(subject_case)
-            decision = inference_dispatch_decision(
+            recorded = subject_case.inference_dispatch_decision
+            decision = recorded or inference_dispatch_decision(
                 metadata,
                 subject_case,
                 source_event_id=source_event.event_id,
             )
             route_counts[decision.route] += 1
-            self._request_source_recheck(decision.details.get("semanticDeliveryDecision"), event)
+            if recorded is None:
+                self._request_source_recheck(decision.details.get("semanticDeliveryDecision"), event)
             metadata["inferenceDispatchDecision"] = decision.to_dict()
             event.metadata = metadata
 
             if decision.route == PUBLISH_TYPEDB:
-                outcome = self._publish_typedb(
-                    event,
-                    source_event,
-                    decision,
-                    account_contexts.get(str(getattr(event, "account_id", "") or ""), {}),
-                )
-                if outcome.get("queued"):
-                    typedb_queued_events.append(event)
+                if decision.details.get("parentDispatchRoute") == HANDOFF_AI:
+                    outcome, publication_event = self._publish_ai_handoff_typedb_observation(
+                        event, source_event, subject_case, decision,
+                        account_contexts.get(event_account, {}),
+                        independent=True, recorded_publication=decision,
+                    )
+                else:
+                    outcome = self._publish_typedb(
+                        event, source_event, decision, account_contexts.get(event_account, {}),
+                    )
+                    publication_event = event
+                if outcome.get("queued") and publication_event is not None:
+                    typedb_queued_events.append(publication_event)
                 outcomes.append(outcome)
                 continue
 
@@ -167,14 +174,17 @@ class InvestmentInsightDispatchService:
                         outcome["route"] = ARCHIVE
                         route_counts[PUBLISH_TYPEDB] -= 1
                         route_counts[ARCHIVE] += 1
-                        archived = InferenceDispatchDecision.create(
-                            subject_case, ARCHIVE, outcome["reasonCode"], outcome["reason"],
-                            source_event_id=source_event.event_id,
-                            details={"semanticDeliveryDecision": outcome.get("semanticDeliveryDecision") or {}},
-                        )
-                        self.reasoning_orchestrator.record_inference_dispatch(
-                            subject_case_id, archived, delivery_state="archived",
-                        )
+                        if recorded is None:
+                            archived = InferenceDispatchDecision.create(
+                                subject_case, ARCHIVE, outcome["reasonCode"], outcome["reason"],
+                                source_event_id=source_event.event_id,
+                                details={"semanticDeliveryDecision": outcome.get("semanticDeliveryDecision") or {}},
+                            )
+                            self.reasoning_orchestrator.record_inference_dispatch(
+                                subject_case_id, archived, delivery_state="archived",
+                            )
+                        else:
+                            self.reasoning_orchestrator.decision_delivery_reconciled(event.metadata, outcome)
                     if outcome.get("queued") and observation_event is not None:
                         typedb_queued_events.append(observation_event)
                     continue
@@ -305,6 +315,7 @@ class InvestmentInsightDispatchService:
         account_context: Mapping[str, object],
         *,
         independent: bool = False,
+        recorded_publication: InferenceDispatchDecision = None,
     ):
         """Publish verified graph evidence, optionally without any AI handoff."""
 
@@ -378,9 +389,13 @@ class InvestmentInsightDispatchService:
             "outcomeKind": "OBSERVATION",
             "fingerprint": str(getattr(candidate, "fingerprint", "") or ""),
         }
-        semantic_delivery = context_observation_delivery_decision(context)
-        self._request_source_recheck(semantic_delivery, event)
-        if str(semantic_delivery.get("decision") or "").strip().lower() != "send":
+        semantic_delivery = (
+            _mapping(recorded_publication.details.get("semanticDeliveryDecision"))
+            if recorded_publication is not None else context_observation_delivery_decision(context)
+        )
+        if recorded_publication is None:
+            self._request_source_recheck(semantic_delivery, event)
+        if recorded_publication is None and str(semantic_delivery.get("decision") or "").strip().lower() != "send":
             return self._typedb_companion_suppression(
                 event,
                 subject_case,
@@ -395,7 +410,7 @@ class InvestmentInsightDispatchService:
                 semantic_delivery=semantic_delivery,
             ), None
 
-        companion_decision = InferenceDispatchDecision.create(
+        companion_decision = recorded_publication or InferenceDispatchDecision.create(
             subject_case,
             PUBLISH_TYPEDB,
             "material-typedb-stage-observation",
@@ -415,7 +430,9 @@ class InvestmentInsightDispatchService:
             source_event,
             companion_decision,
             account_context,
-            record_subject=independent,
+            record_subject=independent and (
+                subject_case.inference_dispatch_decision is None or recorded_publication is not None
+            ),
             reconcile_subject=independent,
         )
         if not independent:

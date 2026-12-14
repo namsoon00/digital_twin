@@ -282,10 +282,16 @@ class InvestmentReasoningOrchestrator:
                 continue
             dispatch = getattr(subject_case, "inference_dispatch_decision", None)
             if dispatch is None or str(getattr(dispatch, "route", "") or "") != HANDOFF_AI:
+                published = (
+                    dispatch is not None and dispatch.route == PUBLISH_TYPEDB
+                    and bool(subject_case.notification_job_id or subject_case.delivery_state == "delivered")
+                )
                 self._complete_undispatched_subject(
                     subject_case,
-                    "AI 대상으로 선택되지 않은 TypeDB 종목 결과를 웹 이력으로 종료했습니다.",
-                    "typedb-undispatched-recovery",
+                    "기록된 TypeDB 관찰 알림의 발송 상태를 유지하고 종목 분석을 종료했습니다."
+                    if published else "AI 대상으로 선택되지 않은 TypeDB 종목 결과를 웹 이력으로 종료했습니다.",
+                    "typedb-publication-recovery" if published else "typedb-undispatched-recovery",
+                    publication_admitted=published,
                 )
                 recovered.append(subject_case)
                 continue
@@ -327,15 +333,17 @@ class InvestmentReasoningOrchestrator:
         subject_case: SubjectDecisionCase,
         reason: str,
         source: str,
+        *,
+        publication_admitted: bool = False,
     ) -> SubjectDecisionCase:
-        """Finalize one synthesis that was not selected for downstream delivery."""
+        """Finalize one synthesis without replacing its route or delivery record."""
 
         disposition_code = str(
             getattr(subject_case.candidate_set, "disposition_code", "") or ""
         ).upper()
         outcome = (
             OBSERVATION
-            if disposition_code in {
+            if publication_admitted or disposition_code in {
                 CONTEXT_OBSERVATION,
                 NO_MATERIAL_PREDICTIVE_RULE_MATCH,
             }
@@ -356,22 +364,18 @@ class InvestmentReasoningOrchestrator:
             outcome,
             explanation_snapshot={"reason": str(reason or ""), **details},
         )
-        dispatch = InferenceDispatchDecision.create(
-            subject_case,
-            ARCHIVE,
-            str(source or "typedb-undispatched") + "-web-history",
-            str(reason or "TypeDB 결과를 웹 이력에 저장합니다."),
-            details=details,
-        )
-        subject_case.record_inference_dispatch(dispatch)
-        _mark_subject_delivery(
-            subject_case,
-            "archived",
-            reason,
-            eligible=False,
-            reason_code=dispatch.reason_code,
-            value_class="web-history",
-        )
+        reason_code = str(source or "typedb-undispatched") + "-web-history"
+        if subject_case.inference_dispatch_decision is None:
+            subject_case.record_inference_dispatch(InferenceDispatchDecision.create(
+                subject_case, ARCHIVE, reason_code,
+                str(reason or "TypeDB 결과를 웹 이력에 저장합니다."),
+                details=details,
+            ))
+        if not subject_case.notification_job_id and subject_case.delivery_state != "delivered":
+            _mark_subject_delivery(
+                subject_case, "archived", reason, eligible=False,
+                reason_code=reason_code, value_class="web-history",
+            )
         self._persist_subject(subject_case)
         return subject_case
 
@@ -945,6 +949,8 @@ class InvestmentReasoningOrchestrator:
             context,
             connection=connection,
         )
+        if subject_case.delivery_state == "delivered":
+            return subject_case
         outcome = _mapping(delivery_outcome)
         queued = bool(outcome.get("queued"))
         notification_job_id = str(outcome.get("notificationJobId") or "")

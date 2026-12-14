@@ -134,7 +134,42 @@ def _named_counter_reason(events, current):
             + "’ 신호가 이번 판단에서 빠졌습니다. 시장 상황이 개선됐다는 뜻은 아닙니다.")
 
 
-def _alert_reason(events, current, groups, *, rate_and_stock):
+def _relative_counter_reason(events, active, judgment, currency):
+    if not events or any(e.get("changeKind") != "counter-added" for e in events):
+        return ""
+    owners = {rid for event in events for rid in event.get("sourceRuleIds") or []}
+    if len(owners) != 1:
+        return ""
+    owner, = owners
+    if any(not event.get("sourceRuleIds") or not any(
+            (rid := (row.get("evidence") or {}).get("ruleId")) and rid != owner
+            for change in event.get("evidenceChanges") or [] if change.get("kind") == "counter-added"
+            for row in change.get("evidence") or []) for event in events):
+        return ""
+    rule = active.get(owner) or {}
+    if (not rule_notice_execution_proven(rule) or rule.get("matched") is not True
+            or rule.get("evidenceUsableForJudgement") is not True or rule.get("referenceOnly")):
+        return ""
+    comparisons = []
+    for selected in selected_measurements(judgment, {}, [{"sourceRuleIds": [owner]}], currency,
+                                           limit=None, cause_only=True, rule_labels={}):
+        if selected["ruleId"] != owner or selected["field"] != "relativeReturnPct":
+            continue
+        row = selected["measurement"]
+        context = row.get("context") or {}
+        value, target = numeric(row.get("observedValue")), numeric(row.get("expectedValue"))
+        compare = NUMBER_OPERATORS.get(row.get("operator"))
+        if (context.get("comparisonWindow") == "session-change" and context.get("proxySymbol")
+                and all(numeric(context.get(k)) is not None for k in ("stockChangeRate", "proxyChangeRate"))
+                and value and target is not None and compare and compare(value, target)):
+            comparisons.append(selected)
+    if len(comparisons) != 1:
+        return ""
+    values, _ = compact_market_values(comparisons, currency)
+    return values[0] + ". 다만 이 가설에 반대되는 다른 근거가 추가됐습니다."
+
+
+def _alert_reason(events, current, groups, *, rate_and_stock, relative_counter):
     topics = {hypothesis_words(event.get("hypothesis") or {})[0] for event in events}
     kinds = {event.get("changeKind") for event in events}
     crossing = next((g["observationReason"] for g in groups if g["showsCrossing"]), "")
@@ -143,6 +178,8 @@ def _alert_reason(events, current, groups, *, rate_and_stock):
         reason = concrete
     elif named := _named_counter_reason(events, current):
         reason = named
+    elif relative_counter:
+        reason = relative_counter
     elif removal := evidence_removal_reason(events, current):
         reason = removal
     elif rate_and_stock and kinds <= CONFIRMING_KINDS:
@@ -346,7 +383,8 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     original = {key: (title, rows) for key, title, rows in summary["sections"]}
     observations = list(dict.fromkeys(observations))
     shows_rate_and_stock = len(observations) == 1 and all(event.get("changeKind") in CONFIRMING_KINDS for event in events)
-    evidence_reason, reason = _alert_reason(events, current, groups, rate_and_stock=shows_rate_and_stock)
+    evidence_reason, reason = _alert_reason(events, current, groups, rate_and_stock=shows_rate_and_stock,
+                                            relative_counter=_relative_counter_reason(events, active, judgment, currency))
     if shows_rate_and_stock:
         lead = observations[0] + " " + lead
     recovery_with_wait = any(g["buyWaitBand"] for g in groups) and any(

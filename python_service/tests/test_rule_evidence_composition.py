@@ -932,6 +932,34 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         relationship["opposingDirections"] = True
         self.assertIn("서로 반대되는 근거", compact_rulebox_summary(packet)["lead"])
 
+    def test_relative_counter_reason_shows_scoped_comparison_without_changing_rule_roles(self):
+        from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
+
+        packet = observation_packet()
+        current = packet["current"]
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects")
+        for rule in current["rules"]:
+            rule.update(matched=True, claimContract={"claimType": "market-hypothesis"})
+        event = packet["customerEvents"][0]
+        event.update(changeKind="counter-added", sourceRuleIds=[RELATIVE], evidenceChanges=[
+            {"kind": "counter-added", "evidence": [{"evidence": {"ruleId": RATE}}]},
+        ], decisionImpact={"status": "unchanged"})
+        options = {"lead": "매수나 매도를 결정하지 않았습니다."}
+        before = deepcopy(packet)
+        result = grouped_rule_notice({"sections": []}, packet, brief["judgment"], "USD", **options)
+        reason = result["ruleDecisionStory"]["reason"]
+        self.assertIn("IEF보다 수익률이 3%p 높았습니다.", reason)
+        self.assertIn("각 공급자 기준 등락률: 종목 +0.5% · IEF -2.5%", reason)
+        self.assertIn("가설에 반대되는 다른 근거가 추가됐습니다.", reason)
+        self.assertIn("새로 정한 매매 대응은 없습니다.", reason)
+        self.assertEqual([RATE], [g["ruleId"] for g in result["ruleChecks"] if g["trigger"]])
+        self.assertEqual(options["lead"], result["lead"])
+        self.assertEqual(before, packet)
+        next(r for r in current["rules"] if r["id"] == RELATIVE)["evidenceUsableForJudgement"] = False
+        result = grouped_rule_notice({"sections": []}, packet, brief["judgment"], "USD", **options)
+        self.assertNotIn("IEF보다", result["ruleDecisionStory"]["reason"])
+
     def test_counter_evidence_leads_with_account_limits_and_groups_shared_measurements(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
         packet = observation_packet()

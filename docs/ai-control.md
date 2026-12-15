@@ -1353,6 +1353,19 @@ without clearing their usage, failure counters or source-research checkpoints.
 Call metrics retain the prompt version and charged pool; cached input and reasoning
 tokens remain subsets of input and output.
 
+The daily portfolio report takes its normal turn in the capability cycle.
+When question work is ready or waiting for today's hourly allocation, report
+model calls leave up to three call slots and 300,000 released tokens for
+question work, within the configured daily limits. Question calls and charged
+tokens consume that reservation. The report keeps its saved stage if it must
+wait. The call and token counters share a transactional admission check.
+
+The V5 research planner sends due questions and a short reference for any
+identical merge target. Its input retains the original contract, confirmed
+answer, remaining requirements and prior source failures. The planner reads
+these records to choose follow-up work. Original documents and full judgment
+history stay with their owners. Frozen V1–V4 planning inputs remain replayable.
+
 Macro data remains in the readable catalog but is no longer automatically inserted
 into every final judgment under the new policy. Required memory and evidence
 provenance remain frozen. A source-dated explanation may omit numerical price

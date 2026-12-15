@@ -165,7 +165,7 @@ class InsightSourceProgressTests(unittest.TestCase):
         self.assertEqual("completed", service.run_once()["status"])
         store.fail.assert_not_called(); self.assertEqual(1, planner.call_count)
         frozen = store.save_execution_input.call_args.args[1]
-        self.assertFalse(frozen["researchCases"][0]["planDue"])
+        self.assertEqual([], frozen["researchCases"])
         self.assertEqual(job["researchGaps"], frozen["gaps"])
         self.assertTrue(research_repeat.admission(old, "planned"))
 

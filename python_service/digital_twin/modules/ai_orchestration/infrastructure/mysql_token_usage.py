@@ -33,17 +33,32 @@ class AITokenUsagePersistence:
         self._save_execution_state(connection, key, {"signature": signature, "complete": len(rows) < 100,
                                                      "lastWakeCount": len(rows)}, now)
 
-    def reserve_tokens(self, connection, workload, now, pool, prompt_version=""):
+    @staticmethod
+    def question_work_pending(connection, now, reset_at):
+        clock = now.isoformat().replace("+00:00", "Z")
+        return bool(connection.execute(
+            "SELECT task_id FROM ai_control_tasks FORCE INDEX(ai_control_due) WHERE status='pending' "
+            "AND available_at<%s AND capability IN ('observe','research','research-plan') "
+            "AND (available_at<=%s OR last_error='ai-token-allocation-budget-exhausted') LIMIT 1",
+            (reset_at, clock),
+        ).fetchone() or connection.execute(
+            "SELECT task_id FROM ai_control_tasks FORCE INDEX(ai_control_due) WHERE status='processing' "
+            "AND lease_until>=%s AND capability IN ('observe','research','research-plan') LIMIT 1", (clock,),
+        ).fetchone())
+
+    def reserve_tokens(self, connection, workload, now, pool, prompt_version="", *, task_capability="", call_state=None):
         clock = datetime.fromisoformat(now.replace("Z", "+00:00"))
         scope = "token-usage:" + now[:10]
         state = self._locked_execution_state(connection, scope, clock)
         from ..domain.portfolio_analysis import COMPACT_VERSIONS
-        report = prompt_version.startswith(tuple(version + "-" for version in COMPACT_VERSIONS))
+        compact_report = prompt_version.startswith(tuple(version + "-" for version in COMPACT_VERSIONS))
+        report = task_capability == "portfolio-report" or compact_report
+        question_work = task_capability in {"observe", "research", "research-plan"}
         protect_report = False
         view = token_budget.usage_view(self.runtime_settings, state, clock)
         allocation = view.get("allocation", {})
         headroom = allocation.get("releasedTokens", 0) - allocation.get("chargedTokens", 0) if allocation else view["remainingTokens"]
-        if not report and view["enabled"] and headroom < 3 * token_budget.RESERVATION:
+        if not (report or question_work) and view["enabled"] and headroom < 3 * token_budget.RESERVATION:
             # Only reserve runway for a requested report that can run now or
             # at the next hourly release. A provider outage holds no runway.
             deadline = (clock + timedelta(hours=1)).isoformat().replace("+00:00", "Z")
@@ -52,16 +67,18 @@ class AITokenUsagePersistence:
                 "AND available_at<=%s AND capability='portfolio-report' AND last_error IN "
                 "('','ai-token-allocation-budget-exhausted') LIMIT 1", (deadline,),
             ).fetchone())
+        protect_questions = bool(report and self.question_work_pending(connection, clock, view["resetAt"]))
         state = token_budget.reserve(self.runtime_settings, state, workload, clock, pool,
-            owner_report=report, report_pair=report and prompt_version.endswith(("-write", "-synthesis")),
-            protect_report=protect_report)
+            owner_report=compact_report, report_pair=compact_report and prompt_version.endswith(("-write", "-synthesis")),
+            protect_report=protect_report, question_work=question_work, protect_questions=protect_questions,
+            call_state=call_state)
         self._save_execution_state(connection, scope, state, clock)
 
-    def settle_tokens(self, connection, call, usage, now, not_started=False, pool=None, failed=False):
+    def settle_tokens(self, connection, call, usage, now, not_started=False, pool=None, failed=False, *, question_work=False):
         clock = datetime.fromisoformat(now.replace("Z", "+00:00"))
         scope = "token-usage:" + call["started_at"][:10]
         state = self._locked_execution_state(connection, scope, clock)
-        state = token_budget.settle(state, call["workload"], usage, not_started, pool, failed)
+        state = token_budget.settle(state, call["workload"], usage, not_started, pool, failed, question_work=question_work)
         self._save_execution_state(connection, scope, state, clock)
 
     def token_usage(self, connection, now):

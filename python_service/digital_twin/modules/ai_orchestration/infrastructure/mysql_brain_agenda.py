@@ -400,7 +400,10 @@ class MySQLBrainAgendaStore(MySQLOperationalConnection):
         gaps = outstanding_requirements(reviewed) if reviewed.get("answerStatus") == "partial" else []
         missing = [gap["requirement"] for gap in gaps]
         if not missing and (recovery_key or route_key):
-            missing = (case.get("evidenceProgress") or {}).get("missingRequirements", [])[:8]
+            missing = next((record["missingRequirements"][:8] for record in (
+                case.get("evidenceProgress") or {}, case.get("questionAssessment") or {},
+                case.get("answerResolution") or {}, case.get("latestSourceAnswer") or {},
+            ) if record.get("missingRequirements")), [])
         children.append({**{key: job[key] for key in ("accountId", "symbol", "worldId", "name")},
             "taskId": task_id, "capability": "research", "question": case["question"], "brainCaseId": case["caseId"],
             "researchRequest": copy.deepcopy(case.get("researchRequest", {})),

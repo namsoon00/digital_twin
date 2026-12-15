@@ -179,11 +179,9 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
                          service.schedule_daily("analysis-test"))
         self.assertIsNone(service.schedule_daily("analysis-test"))
 
-    def test_daily_account_report_uses_available_capacity_before_other_work(self):
-        from digital_twin.modules.ai_orchestration.domain.budget import AIControlBudgetWait
-
+    def test_daily_account_report_yields_to_existing_and_new_research_work(self):
         self.control.runtime_settings.update(aiPortfolioDailyReportAccountId="analysis-test",
-                                             aiControlBudgetEnabled="true", aiControlDailyTaskBudget=5)
+                                             aiControlBudgetEnabled="true", aiControlDailyTaskBudget=7)
         run = self.runs.create("analysis-test", "portfolio-daily-2026-11-10", source(), True)
         observation = {"taskId": "background-observation", "accountId": "analysis-test", "symbol": "S0",
                        "worldId": "w", "capability": "observe"}
@@ -191,18 +189,73 @@ class PortfolioAnalysisStorageTests(unittest.TestCase):
             self.control.insert(db, observation)
         worker = self.worker(response)
         worker.publisher = Mock()
+        first = self.control.claim()
+        self.assertEqual(observation["taskId"], first["taskId"])
+        self.assertTrue(self.control.complete(first, {"status": "unchanged"}, []))
         for step in range(5):
             job = self.control.claim()
             self.assertEqual(run["analysisId"], job["analysisId"])
             self.assertEqual(step, job["step"])
             result, children = worker(job)
             self.assertTrue(self.control.complete(job, result, children))
+            if step == 0:
+                with self.control.transaction() as db:
+                    self.control.insert(db, {**observation, "taskId": "source-plan", "capability": "research-plan"})
+                research = self.control.claim()
+                self.assertEqual("source-plan", research["taskId"])
+                self.assertTrue(self.control.complete(research, {"status": "research-plan-obsolete"}, []))
         worker.publisher.assert_called_once()
-        with self.assertRaises(AIControlBudgetWait):
-            self.control.claim()
         with self.control.connect() as db:
             row = db.execute("SELECT status,attempts FROM ai_control_tasks WHERE task_id=%s", (observation["taskId"],)).fetchone()
-            self.assertEqual({"status": "pending", "attempts": 0}, row)
+            self.assertEqual({"status": "completed", "attempts": 1}, row)
+
+    def test_report_model_cannot_spend_slots_and_tokens_reserved_for_due_questions(self):
+        from datetime import datetime, timezone
+        from digital_twin.modules.ai_orchestration.domain.budget import AIControlBudgetWait
+
+        self.create()
+        # Claim the report before a question arrives, to check the hard gate at call time.
+        job = self.control.claim()
+        self.control.runtime_settings.update(aiControlBudgetEnabled="true", aiControlDailyTaskBudget=24,
+            aiControlDailyCallBudget=12, aiTokenBudgetEnabled="true", aiDailyTokenBudget=600_000,
+            aiTokenBudgetPolicy="paced-completion-v1")
+        now = datetime(2026, 12, 15, 10, tzinfo=timezone.utc)
+        with self.control.transaction() as db:
+            self.control.insert(db, {"taskId": "question-ready", "accountId": "analysis-test", "symbol": "S0",
+                "worldId": "w", "capability": "observe", "availableAt": "2000-01-01T00:00:00Z"})
+            self.control._locked_execution_state(db, "token-usage:2026-12-15", now)
+            self.control._save_execution_state(db, "token-usage:2026-12-15",
+                {"workloads": {"independent-observation": {"input_tokens": 128_725}}}, now)
+            db.execute("INSERT INTO ai_control_budget(day_key,used_count) VALUES ('calls:2026-12-15',6)")
+            view = self.control.token_usage(db, now)
+            self.assertEqual(500_000, view["allocation"]["releasedTokens"])
+            self.assertTrue(self.control.question_work_pending(db, now, view["resetAt"]))
+
+        seen = []
+        def model(env, input_id):
+            seen.append((env, input_id))
+            with patch("digital_twin.modules.ai_orchestration.infrastructure.mysql_control.stamp",
+                       return_value="2026-12-15T10:00:00Z"):
+                self.control.begin_call("independent-observation", env["promptHash"], job["taskId"], input_id)
+
+        with self.assertRaises(AIControlBudgetWait) as blocked:
+            self.worker(model)(job)
+        self.assertEqual("ai-report-question-token-reserve-budget-exhausted", blocked.exception.code)
+        env, input_id = seen[0]
+        with self.control.transaction() as db:
+            row = db.execute("SELECT used_count FROM ai_control_budget WHERE day_key='calls:2026-12-15'").fetchone()
+            self.assertEqual(6, row["used_count"])
+            db.execute("UPDATE ai_control_budget SET used_count=9 WHERE day_key='calls:2026-12-15'")
+            self.control._save_execution_state(db, "token-usage:2026-12-15", {}, now)
+        with patch("digital_twin.modules.ai_orchestration.infrastructure.mysql_control.stamp",
+                   return_value="2026-12-15T10:00:00Z"), self.assertRaises(AIControlBudgetWait) as blocked:
+            self.control.begin_call("independent-observation", env["promptHash"], job["taskId"], input_id)
+        self.assertEqual("ai-report-question-call-reserve-budget-exhausted", blocked.exception.code)
+        with self.control.transaction() as db:
+            db.execute("UPDATE ai_control_tasks SET available_at='2099' WHERE task_id='question-ready'")
+        with patch("digital_twin.modules.ai_orchestration.infrastructure.mysql_control.stamp", return_value="2026-12-15T10:00:00Z"):
+            call = self.control.begin_call("independent-observation", env["promptHash"], job["taskId"], input_id)
+        self.control.finish_call(call, metrics={"usage": {"input_tokens": 1200, "output_tokens": 100}})
 
     def test_expired_worker_cannot_checkpoint_and_terminal_failure_releases_request(self):
         run = self.create(); job = self.control.claim()

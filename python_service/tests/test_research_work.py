@@ -34,6 +34,34 @@ def answer(task_id, status="answered"):
 
 
 class ResearchWorkTests(unittest.TestCase):
+    def test_live_planner_keeps_due_questions_and_useful_source_context(self):
+        from test_ai_control import AIControlTests
+
+        due = {**case(), "questionContract": CONTRACT, "approvedOpinion": {"summary": "unrelated opinion " * 4000},
+               "questionAssessment": {"status": "partial", "answerParts": {"confirmed": [{"text": "분기 순이익은 확인했습니다."}]}},
+               "latestSourceAnswer": {"status": "partial", "sources": [{"evidenceId": "filing-1", "title": "10-Q"}]},
+               "lastResearch": {"result": {"sourceRecovery": {"issues": [{"cause": "access-denied",
+                   "code": "document-http-403", "host": "sec.gov", "planningAction": "research"}]}}}}
+        not_due = {**due, "caseId": "different-contract", "nextCheckAt": "2099", "questionContract": {**CONTRACT, "period": "2024년"}}
+        target = {**due, "caseId": "merge-target", "nextCheckAt": "2099"}
+        service, store, planner = AIControlTests().runner(research_plan_memory=lambda *_: [not_due, target, due])
+        store.claim.return_value.update(capability="research-plan", **SUBJECT)
+        planner.return_value = plan(due, "blocked")
+        self.assertEqual("completed", service.run_once()["status"])
+        envelope = planner.call_args.args[0]
+        validate_execution_input(envelope)
+        self.assertEqual(["question", "merge-target"], [r["caseId"] for r in envelope["researchCases"]])
+        self.assertLess(len(envelope["prompt"].encode()), 12 * 1024)
+        for content in ("filing-1", "document-http-403", "분기 순이익은 확인", "현금흐름 원문"):
+            self.assertIn(content, envelope["prompt"])
+        self.assertNotIn("unrelated opinion", envelope["prompt"])
+        self.assertNotIn("knownAnswer", envelope["researchCases"][1])
+        merge = plan(due, "merge")
+        merge["reviews"][0]["duplicateOf"] = "merge-target"
+        self.assertEqual("merge-target", work.validate_plan(merge, envelope)["reviews"][0]["duplicateOf"])
+        with self.assertRaises(ValueError):
+            work.validate_plan({"reviews": plan(due)["reviews"] + plan(target)["reviews"], "questions": []}, envelope)
+
     def test_existing_company_handoff_waits_without_a_paid_plan_when_cases_are_not_due(self):
         from test_ai_control import AIControlTests
         from digital_twin.modules.ai_orchestration.domain import company_evidence_wait as company_wait
@@ -313,7 +341,7 @@ class ResearchWorkStorageTests(unittest.TestCase):
             task = fixture.control.claim()
             self.assertEqual(handoff['taskId'], task['taskId'])
             saved['planDue'] = True
-            env = work.freeze(task, [saved], handoff['researchGaps'])
+            env = work.freeze(task, [saved], handoff['researchGaps'], compact=True)
             key = fixture.control.save_execution_input(task, env)
             call = fixture.control.begin_call('independent-observation', env['promptHash'], task['taskId'], key)
             fixture.control.finish_call(call)

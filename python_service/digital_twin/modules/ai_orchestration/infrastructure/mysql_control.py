@@ -147,9 +147,7 @@ class MySQLAIControlStore(RejectionFeedbackPersistence, ReadContinuationPersiste
             budget = connection.execute("SELECT used_count FROM ai_control_budget WHERE day_key=%s FOR UPDATE", (day,)).fetchone()
             calls = connection.execute("SELECT used_count FROM ai_control_budget WHERE day_key=%s", ("calls:" + day,)).fetchone()
             state = budget_state(self.runtime_settings, budget["used_count"], (calls or {}).get("used_count", 0), clock)
-            row, slot, lane = self.select_dispatch(connection, cursor, state, clock, subjects,
-                                                  source_only=bool(provider_wait),
-                                                  report_account=str(self.runtime_settings.get("aiPortfolioDailyReportAccountId") or "").strip())
+            row, slot, lane = self.select_dispatch(connection, cursor, state, clock, subjects, source_only=bool(provider_wait))
             if not row:
                 if provider_wait:
                     raise provider_wait
@@ -522,26 +520,35 @@ class MySQLAIControlStore(RejectionFeedbackPersistence, ReadContinuationPersiste
         confirmation = {}
         with confirmed_transaction(self, lambda c: call_admission_confirmed(c, call_id, confirmation)) as connection:
             prompt_version = ""
+            task_capability = ""
+            call_state = None
             if workload == "independent-observation":
-                frozen = connection.execute("SELECT i.task_id,i.prompt_hash,i.artifact_gzip FROM ai_control_inputs i "
+                frozen = connection.execute("SELECT i.task_id,i.prompt_hash,i.artifact_gzip,t.capability FROM ai_control_inputs i "
                     "JOIN ai_control_tasks t ON t.task_id=i.task_id AND t.attempts=i.attempt "
                     "WHERE i.input_id=%s AND t.status='processing' AND t.lease_until>=%s", (input_id, stamp())).fetchone()
                 if not frozen or frozen["task_id"] != task_id or frozen["prompt_hash"] != prompt_hash:
                     raise ValueError("independent AI call requires exact persisted input")
                 prompt_version = json.loads(gzip.decompress(frozen["artifact_gzip"]))["promptVersion"]
+                task_capability = frozen["capability"]
+            elif task_id:
+                task = connection.execute("SELECT capability FROM ai_control_tasks WHERE task_id=%s", (task_id,)).fetchone()
+                task_capability = task["capability"] if task else ""
             if task_id:
                 day = "calls:" + now[:10]
-                maximum = bounded(self.runtime_settings.get("aiControlDailyCallBudget"), 24, 0, 300)
                 connection.execute("INSERT IGNORE INTO ai_control_budget (day_key,used_count) VALUES (%s,0)", (day,))
                 row = connection.execute("SELECT used_count FROM ai_control_budget WHERE day_key=%s FOR UPDATE", (day,)).fetchone()
-                if budgets_enabled(self.runtime_settings) and int(row["used_count"]) >= maximum:
-                    reset = budget_state(self.runtime_settings, 0, row["used_count"], datetime.fromisoformat(now.replace("Z", "+00:00")))["budgetResetAt"]
-                    raise AIControlBudgetWait("call", reset)
+                call_state = budget_state(self.runtime_settings, 0, row["used_count"],
+                                          datetime.fromisoformat(now.replace("Z", "+00:00")))
+                if call_state["budgetEnabled"] and not call_state["modelCallsRemainingToday"]:
+                    raise AIControlBudgetWait("call", call_state["budgetResetAt"])
                 connection.execute("UPDATE ai_control_budget SET used_count=used_count+1 WHERE day_key=%s", (day,))
             pool = execution_pool(workload, prompt_version)
-            self.reserve_tokens(connection, workload, now, pool, prompt_version)
+            question_work = task_capability in {"observe", "research", "research-plan"}
+            self.reserve_tokens(connection, workload, now, pool, prompt_version,
+                                task_capability=task_capability, call_state=call_state)
             connection.execute("INSERT INTO ai_control_calls (call_id,workload,status,task_id,prompt_hash,started_at) VALUES (%s,%s,'running',%s,%s,%s)", (call_id, workload, task_id[:64], prompt_hash, now))
-            metrics = {"tokenReservation": RESERVATION, "tokenPool": pool, "promptVersion": prompt_version}
+            metrics = {"tokenReservation": RESERVATION, "tokenPool": pool, "promptVersion": prompt_version,
+                       **({"questionResearch": True} if question_work else {})}
             connection.execute("INSERT INTO ai_control_call_metrics (call_id,metrics_json) VALUES (%s,%s)",
                                (call_id, json.dumps(metrics)))
             if input_id:
@@ -575,12 +582,13 @@ class MySQLAIControlStore(RejectionFeedbackPersistence, ReadContinuationPersiste
             not_started = ((metrics or {}).get("processNotStarted") is True
                            and (usage is None or usage["input_tokens"] + usage["output_tokens"] == 0))
             if reserved == RESERVATION:
-                self.settle_tokens(connection, call, usage, stamp(), not_started, admission.get("tokenPool"), bool(error_kind))
+                self.settle_tokens(connection, call, usage, stamp(), not_started, admission.get("tokenPool"),
+                                   bool(error_kind), question_work=admission.get("questionResearch") is True)
             metrics = {**(metrics or {}), **admission, "usage": usage, "usageStatus": "not-started" if not_started else "reported" if usage is not None else "unknown"}
             if metrics:
                 safe = {key: metrics[key] for key in ("stage", "configuredTimeoutSeconds", "promptBytes",
                     "capacityWaitMs", "modelProcessMs", "totalMs", "returnCode", "terminationReason", "failure", "usage", "usageStatus",
-                    "tokenReservation", "tokenPool", "promptVersion") if key in metrics}
+                    "tokenReservation", "tokenPool", "promptVersion", "questionResearch") if key in metrics}
                 model = metrics.get("model")
                 if isinstance(model, str) and model.isascii() and 0 < len(model) <= 48 and model.replace("-", "").replace(".", "").isalnum():
                     safe["model"] = model

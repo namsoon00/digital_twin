@@ -7,12 +7,15 @@ import re
 from .planning import identity
 from .research_request import research_schema, validate_research_request
 from .insight_schema import obj, array, choice
+from . import research_planning_context as compact_context
 
 VERSION = "research-work-v1"
 LEGACY_PROMPT_VERSION = "independent-research-plan-v1"
 PROMPT_VERSION = "independent-research-plan-v2-focused-question"
 PURPOSE_PROMPT_VERSION = "independent-research-plan-v3-question-purpose"
 EXISTING_PROMPT_VERSION = "independent-research-plan-v4-existing-company-gap"
+PROMPT_VERSIONS = {LEGACY_PROMPT_VERSION, PROMPT_VERSION, PURPOSE_PROMPT_VERSION,
+                   EXISTING_PROMPT_VERSION, compact_context.PROMPT_VERSION}
 PRIORITY = 4  # Source planning precedes the recurring observation backlog; collection is 5.
 EMPTY_REQUEST = {"queryTerms": [], "sourceTypes": [], "maxAgeMinutes": 0}
 
@@ -128,20 +131,29 @@ questions는 입력 gaps에 새로운 조사 필요가 있고 기존 질문으�
 """ + evidence_instructions + json.dumps({"current": current, "cases": cases, "gaps": gaps}, ensure_ascii=False, sort_keys=True)
 
 
-def freeze(job, cases, gaps=(), max_bytes=256 * 1024):
+def legacy_prompt_version(job, cases):
+    from .company_evidence_wait import PLAN_FIELD
+    if PLAN_FIELD in job:
+        return EXISTING_PROMPT_VERSION
+    return PURPOSE_PROMPT_VERSION if any(row.get("questionPurpose") for row in cases[:5]) else PROMPT_VERSION
+
+
+def freeze(job, cases, gaps=(), max_bytes=256 * 1024, *, compact=False):
     from .company_evidence_wait import PLAN_FIELD, requested
     current = {key: job[key] for key in ("accountId", "symbol", "worldId", "taskId", "name")}
     if PLAN_FIELD in job:
         if not requested(job):
             raise ValueError("invalid company evidence planning handoff")
         current[PLAN_FIELD] = deepcopy(job[PLAN_FIELD])
-    selected = deepcopy(cases[:5])
-    value = {"protocolVersion": "ai-observation-execution-v1", "promptVersion": PURPOSE_PROMPT_VERSION if any(row.get("questionPurpose") for row in selected) else PROMPT_VERSION,
+    selected = compact_context.select(cases) if compact else deepcopy(cases[:5])
+    value = {"protocolVersion": "ai-observation-execution-v1", "promptVersion": legacy_prompt_version(job, cases),
              "current": current, "researchCases": selected, "gaps": deepcopy(list(gaps)[:4]),
              "promptBudgetBytes": int(max_bytes), "outputSchema": schema(selected)}
     if PLAN_FIELD in current:
-        value["promptVersion"] = EXISTING_PROMPT_VERSION
         value["outputSchema"]["properties"]["questions"]["maxItems"] = 0
+    if compact:
+        value.update(promptVersion=compact_context.PROMPT_VERSION,
+                     promptBudgetBytes=min(value["promptBudgetBytes"], compact_context.MAX_PROMPT_BYTES))
     value["prompt"] = render(value)
     value["promptHash"] = hashlib.sha256(value["prompt"].encode()).hexdigest()
     validate_input(value)
@@ -151,9 +163,10 @@ def freeze(job, cases, gaps=(), max_bytes=256 * 1024):
 def validate_input(value):
     from digital_twin.modules.reasoning.contracts import content_hash
     from .company_evidence_wait import PLAN_FIELD, requested
-    existing = value.get("promptVersion") == EXISTING_PROMPT_VERSION
+    compact = value.get("promptVersion") == compact_context.PROMPT_VERSION
+    existing = existing_only(value)
     fields = {"accountId", "symbol", "worldId", "taskId", "name"}
-    if (value.get("protocolVersion") != "ai-observation-execution-v1" or value.get("promptVersion") not in {PROMPT_VERSION, LEGACY_PROMPT_VERSION, PURPOSE_PROMPT_VERSION, EXISTING_PROMPT_VERSION}
+    if (value.get("protocolVersion") != "ai-observation-execution-v1" or value.get("promptVersion") not in PROMPT_VERSIONS
             or set(value["current"]) != fields | ({PLAN_FIELD} if existing else set())
             or any(not isinstance(value["current"].get(k), str) or not value["current"][k] for k in fields)
             or (existing and not requested(value["current"]))
@@ -170,24 +183,37 @@ def validate_input(value):
         expected_schema["properties"]["questions"]["maxItems"] = 0
     if (rendered != value["prompt"] or hashlib.sha256(rendered.encode()).hexdigest() != value["promptHash"]
             or value["outputSchema"] != expected_schema
-            or len(rendered.encode()) > min(512 * 1024, value["promptBudgetBytes"])):
+            or len(rendered.encode()) > min(compact_context.MAX_PROMPT_BYTES if compact else 512 * 1024, value["promptBudgetBytes"])):
         raise ValueError("research planning input changed")
     return content_hash(value)
 
 
+def existing_only(value):
+    from .company_evidence_wait import PLAN_FIELD
+    return value.get("promptVersion") == EXISTING_PROMPT_VERSION or (
+        value.get("promptVersion") == compact_context.PROMPT_VERSION and PLAN_FIELD in value.get("current", {}))
+
+
 def render(value):
-    existing = value["promptVersion"] == EXISTING_PROMPT_VERSION
+    existing = existing_only(value)
+    compact = value["promptVersion"] == compact_context.PROMPT_VERSION
     prefix = ("이번 작업은 지정된 기존 질문의 부족 자료 재계획입니다. questions=[]이며 새 질문·가설을 만들지 않습니다. "
               "원래 기간·완료 기준과 이미 확인한 답을 유지하고 부족한 항목만 계획하세요. 미래 미공개 자료나 소진된 경로는 wait/blocked입니다.\n" if existing else "")
+    if compact:
+        prefix += ("knownAnswer는 보존한 답변, missingRequirements는 남은 항목, attemptedRoutes는 실제 실패 경로입니다. "
+                   "이 정보로 계획하며 원문 확보나 투자 판단을 선언하지 않습니다. "
+                   "planDue=false 행은 같은 계약을 병합할 대상만 표시하며 reviews에 쓰지 않습니다.\n")
     return prefix + prompt(value["current"], value["researchCases"], value["gaps"],
         focused=value["promptVersion"] != LEGACY_PROMPT_VERSION,
-        purposeful=value["promptVersion"] == PURPOSE_PROMPT_VERSION or (existing and any(c.get("questionPurpose") for c in value["researchCases"])))
+        purposeful=value["promptVersion"] == PURPOSE_PROMPT_VERSION or (
+            (existing or compact) and any(c.get("questionPurpose") for c in value["researchCases"])))
 
 
 def validate_plan(raw, envelope):
     if not isinstance(raw, dict) or set(raw) != {"reviews", "questions"}:
         raise ValueError("invalid research plan fields")
     cases = {row["caseId"]: row for row in envelope["researchCases"]}
+    compact = envelope["promptVersion"] == compact_context.PROMPT_VERSION
     accepted, seen = [], set()
     if not isinstance(raw["reviews"], list) or len(raw["reviews"]) > 5:
         raise ValueError("research plan exceeds review budget")
@@ -195,7 +221,8 @@ def validate_plan(raw, envelope):
         if not isinstance(row, dict) or set(row) != set(schema(list(cases.values()))["properties"]["reviews"]["items"]["properties"]):
             raise ValueError("invalid research review fields")
         key, action = row["caseId"], row["action"]
-        if key not in cases or key in seen or not needs_research_plan(cases[key]) or action not in {"research", "wait", "blocked", "merge"}:
+        if (key not in cases or key in seen or not (cases[key].get("planDue") if compact else needs_research_plan(cases[key]))
+                or action not in {"research", "wait", "blocked", "merge"}):
             raise ValueError("research plan must own an unresolved question")
         if any(not isinstance(row[key], str) or not 8 <= len(row[key].strip()) <= 500 for key in ("reason", "resumeWhen")):
             raise ValueError("research plan requires reason and resumption")
@@ -207,7 +234,7 @@ def validate_plan(raw, envelope):
         if action == "merge":
             target = cases.get(duplicate, {})
             if (duplicate == key or not previous or "미확정" in previous["period"]
-                    or target.get("questionContract") != previous or not needs_research_plan(target)):
+                    or target.get("questionContract") != previous or (not compact and not needs_research_plan(target))):
                 raise ValueError("merge requires an existing identical scoped question contract")
         elif duplicate:
             raise ValueError("only merge can name another question")
@@ -223,7 +250,7 @@ def validate_plan(raw, envelope):
     if any(row["duplicateOf"] in merges for row in accepted):
         raise ValueError("question merge chains are not allowed")
     questions = raw["questions"]
-    if not isinstance(questions, list) or len(questions) > (1 if envelope["gaps"] and envelope["promptVersion"] != EXISTING_PROMPT_VERSION else 0):
+    if not isinstance(questions, list) or len(questions) > (1 if envelope["gaps"] and not existing_only(envelope) else 0):
         raise ValueError("new research requires a captured data gap")
     for row in questions:
         if not isinstance(row, dict) or set(row) != {"question", "contract", "research"}:

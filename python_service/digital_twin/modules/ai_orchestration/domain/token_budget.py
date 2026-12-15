@@ -8,6 +8,7 @@ from .planning import bounded
 RESERVATION = 100_000
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 POLICY = "paced-completion-v1"
+QUESTION_CALL_RESERVE = 3
 
 
 def execution_pool(workload, prompt_version=""):
@@ -91,12 +92,17 @@ def usage_view(settings, state, now):
             "workloads": [{"workload": name, **row} for name, row in sorted(rows.items())],
             "basis": "reported-input-plus-output; cache-and-reasoning-are-subsets",
             "scope": "project-ai-execution-gateway; from-trackedSince-only"}
+    if state.get("questionResearch"):
+        question = state["questionResearch"]
+        view["questionResearch"] = {"startedCalls": question.get("startedCalls", 0),
+                                    "chargedTokens": charged(question)}
     if enabled and settings.get("aiTokenBudgetPolicy") == POLICY:
         view["allocation"] = allocation(settings, state, now, limit)
     return view
 
 
-def reserve(settings, state, workload, now, pool=None, *, owner_report=False, report_pair=False, protect_report=False):
+def reserve(settings, state, workload, now, pool=None, *, owner_report=False, report_pair=False, protect_report=False,
+            question_work=False, protect_questions=False, call_state=None):
     view = usage_view(settings, state, now)
     runway = RESERVATION * (2 if report_pair else 3 if protect_report else 1)
     if view["exhausted"] or (view["enabled"] and view["remainingTokens"] < runway):
@@ -106,6 +112,20 @@ def reserve(settings, state, workload, now, pool=None, *, owner_report=False, re
     if pool not in {"retrieval", "preparation", "completion"}:
         raise ValueError("invalid token allocation pool")
     limits = view.get("allocation")
+    if protect_questions:
+        question = state.get("questionResearch", {})
+        retry = (limits or {}).get("nextReleaseAt", view["resetAt"])
+        if call_state and call_state["budgetEnabled"]:
+            held_calls = max(0, min(QUESTION_CALL_RESERVE, call_state["dailyCallBudget"]) - question.get("startedCalls", 0))
+            if held_calls and call_state["modelCallsRemainingToday"] <= held_calls:
+                raise AIControlBudgetWait("report-question-call-reserve", retry)
+        if view["enabled"]:
+            target = min(QUESTION_CALL_RESERVE * RESERVATION, max(0, view["dailyLimit"] - RESERVATION))
+            held_tokens = max(0, target - charged(question))
+            available = limits["releasedTokens"] if limits else view["dailyLimit"]
+            used = view["dailyLimit"] - view["remainingTokens"]
+            if held_tokens and used + RESERVATION + held_tokens > available:
+                raise AIControlBudgetWait("report-question-token-reserve", retry)
     if limits:
         # Routing must leave at least two call reservations for author/review.
         runway = max(runway, RESERVATION * (3 if pool == "retrieval" else 1))
@@ -124,16 +144,22 @@ def reserve(settings, state, workload, now, pool=None, *, owner_report=False, re
     row = state.setdefault("workloads", {}).setdefault(workload, {})
     row["startedCalls"] = row.get("startedCalls", 0) + 1
     row["reservedTokens"] = row.get("reservedTokens", 0) + RESERVATION
+    if question_work:
+        question = state.setdefault("questionResearch", {})
+        question["startedCalls"] = question.get("startedCalls", 0) + 1
+        question["reservedTokens"] = question.get("reservedTokens", 0) + RESERVATION
     if track_pool:
         bucket = state.setdefault("pools", {}).setdefault(pool, {})
         bucket["reservedTokens"] = bucket.get("reservedTokens", 0) + RESERVATION
     return state
 
 
-def settle(state, workload, usage, not_started=False, pool=None, failed=False):
+def settle(state, workload, usage, not_started=False, pool=None, failed=False, *, question_work=False):
     state = deepcopy(state)
     row = state["workloads"][workload]
     rows = [row]
+    if question_work:
+        rows.append(state["questionResearch"])
     # Calls admitted before pool accounting retain their original reservation.
     # Do not manufacture a pool debit on a rolling deployment or late finish.
     if pool is not None:

@@ -548,7 +548,7 @@ class AIControlService:
                     # Operational source planning has no dependency on graph
                     # readiness, narrative novelty or notification acceptance.
                     stage = "research-planning"
-                    from ..domain.research_work import freeze, validate_plan as validate_research_plan, needs_research_plan
+                    from ..domain.research_work import freeze, legacy_prompt_version, validate_plan as validate_research_plan, needs_research_plan
                     preferred = job.get("holdingResearchCaseId")
                     memories = list(self.research_plan_memory(job["accountId"], job["symbol"], job["worldId"],
                                     **({"preferred_ids": [preferred]} if preferred else {})))
@@ -563,9 +563,8 @@ class AIControlService:
                         if not company_wait.requested(job):
                             raise ValueError("invalid company evidence planning handoff")
                         cases = [row for row in cases if row["caseId"] in job[company_wait.PLAN_FIELD]["caseIds"]]
-                    envelope = freeze(job, cases, job.get("researchGaps", []),
-                                      self.settings.get("aiObservationPromptMaxBytes", 256 * 1024))
-                    plan_key = identity("research-plan-material-v1", self.subject(job), envelope["promptVersion"], envelope["gaps"],
+                    gaps = job.get("researchGaps", [])[:4]
+                    plan_key = identity("research-plan-material-v1", self.subject(job), legacy_prompt_version(job, cases), list(gaps),
                         [{"caseId": r["caseId"], "contract": r.get("questionContract"),
                           "sources": r.get("latestSourceAnswer", {}).get("sources", []),
                           "opportunity": r.get("sourceFollowUpOpportunity"), "route": r.get("sourceRouteOpportunity")}
@@ -576,11 +575,13 @@ class AIControlService:
                         result, children = {"status": "research-plan-obsolete", "reasonCode": "existing-source-work-not-due", "modelCalled": False}, []
                     elif last_plan.get("emptyPlanKey") == plan_key:
                         result, children = {"status": "research-plan-unchanged", "processingOutcome": {**last_plan, "modelCalled": False}}, []
-                    elif (not any(row.get("planDue") for row in cases) and (cases or not envelope["gaps"])
+                    elif (not any(row.get("planDue") for row in cases) and (cases or not gaps)
                           and not insight_progress.source_gap_request(job)):
                         result, children = {"status": "research-plan-obsolete"}, []
                     else:
                         self.store.execution_wait()
+                        envelope = freeze(job, cases, gaps, self.settings.get("aiObservationPromptMaxBytes", 256 * 1024),
+                                          compact=True)
                         input_id = self.store.save_execution_input(job, envelope)
                         if not input_id:
                             return {"status": "lease-lost", "taskId": job["taskId"]}

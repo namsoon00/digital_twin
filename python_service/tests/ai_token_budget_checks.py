@@ -53,6 +53,19 @@ def check_usage_and_budget(test):
                                        owner_report=True, report_pair=True)["pools"])
     with test.assertRaises(AIControlBudgetWait):
         reserve(pair_settings, baseline, "independent-observation", early, "completion", owner_report=True, report_pair=True)
+    # Reproduce the released/charged headroom before the fourth report call.
+    prior = {"workloads": {"independent-observation": {"input_tokens": 128_725}},
+             "pools": {"completion": {"input_tokens": 128_725}}}
+    with test.assertRaises(AIControlBudgetWait) as blocked:
+        reserve(pair_settings, prior, "independent-observation", early, "completion",
+                owner_report=True, protect_questions=True)
+    test.assertEqual("ai-report-question-token-reserve-budget-exhausted", blocked.exception.code)
+    question = reserve(pair_settings, prior, "independent-observation", early, "retrieval", question_work=True)
+    question = settle(question, "independent-observation", {"input_tokens": 7_000, "output_tokens": 800},
+                      pool="retrieval", question_work=True)
+    view = usage_view(pair_settings, question, early)
+    test.assertEqual({"startedCalls": 1, "chargedTokens": 7_800}, view["questionResearch"])
+    test.assertEqual(136_525, view["reportedTokens"])
     for invalid in ({}, {"input_tokens": True, "output_tokens": 2}, {"input_tokens": -1, "output_tokens": 2},
                     {"input_tokens": 1.5, "output_tokens": 2}, {**USAGE, "cached_input_tokens": 90_000}):
         test.assertIsNone(usage_counts(invalid))

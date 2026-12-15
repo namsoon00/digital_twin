@@ -29,16 +29,25 @@ def session():
 
 
 class CheckpointContractTests(unittest.TestCase):
-    def test_partial_checkpoint_serves_reports_without_resuming_strict_consumers(self):
+    def test_partial_checkpoint_serves_reports_and_opted_in_question_reads(self):
         from digital_twin.infrastructure.transactions.observation_checkpoint_publication import publish_checkpoint
         artifact = freeze(session())
         artifact["packet"]["macroCoverage"] = "public-macro-graph-not-ready"
         req = {**SUBJECT, "capability": "portfolio-report"}
         report_session = reopen(artifact, req, BINDING, NOW)
         self.assertEqual("report", report_session.report_index()[0]["factId"])
-        with self.assertRaises(CheckpointNotReady) as failure:
-            reopen(artifact, {**SUBJECT, "capability": "market-observe"}, BINDING, NOW)
-        self.assertEqual(["public-macro-graph-not-ready"], failure.exception.conditions)
+        question = {**SUBJECT, "capability": "observe", "allowQuestionCheckpoint": True}
+        read = reopen(artifact, question, BINDING, NOW + timedelta(minutes=3))
+        self.assertEqual("report", read.report_index()[0]["factId"])
+        self.assertEqual("stale", read.packet()["quoteAssessment"]["quotes"][0]["status"])
+        for strict in ({**question, "capability": "market-observe"}, {**question, "allowQuestionCheckpoint": False}):
+            with self.subTest(strict=strict), self.assertRaises(CheckpointNotReady) as failure:
+                reopen(artifact, strict, BINDING, NOW)
+            self.assertEqual(["public-macro-graph-not-ready"], failure.exception.conditions)
+        with self.assertRaises(EvidenceContractError):
+            reopen(artifact, {**question, "accountId": "other"}, BINDING, NOW)
+        with self.assertRaises(CheckpointNotReady):
+            reopen(artifact, question, BINDING, NOW + timedelta(days=2))
         with self.assertRaises(CheckpointNotReady):
             reopen(artifact, req, BINDING, NOW + timedelta(days=2))
         with patch("digital_twin.infrastructure.transactions.observation_checkpoint_publication.active_observation_binding",
@@ -59,6 +68,57 @@ class CheckpointContractTests(unittest.TestCase):
         store.read.return_value[0]["packet"]["capturedAt"] = (NOW - timedelta(days=2)).isoformat()
         self.assertEqual("prepared", producer.run_once()["status"])
         store.complete.assert_called_once()
+
+    def test_partial_checkpoint_requires_changed_question_work_and_a_selected_scope(self):
+        from digital_twin.modules.ai_orchestration.domain import execution_lanes, question_assessment, scoped_retrieval
+        from digital_twin.modules.ai_orchestration.domain.execution_resilience import AIExecutionDeferred
+        from digital_twin.modules.ai_orchestration.domain.scoped_research import validate_plan
+        from digital_twin.modules.ai_orchestration.domain.validation_diagnostic import PlanValidationError
+
+        store = Mock()
+        artifact = freeze(session())
+        artifact["packet"]["macroCoverage"] = "public-macro-graph-not-ready"
+        store.read.return_value = (artifact, {"status": "ready"})
+        reader = CheckpointEvidenceReader(store, lambda: BINDING, lambda: NOW)
+        case = {"kind": "brain-case", "capability": "research", "caseId": "original-question",
+                "questionContract": {"target": "현금흐름", "period": "공시 분기", "answerCriterion": "현금흐름표 비교"}}
+        known = question_assessment.prepare([case], session().question_work_inventory())[0]
+        assessed = {**case, "questionAssessment": {"workKey": known["questionWorkKey"], "status": "partial",
+                    "at": NOW.isoformat(), "evidenceIds": ["report"]}}
+        for memory, admitted in ((assessed, False), (case, False), (case, True)):
+            with self.subTest(unchanged=memory is assessed, admitted=admitted):
+                service, ledger, author = test_ai_control.AIControlTests().runner(
+                    evidence=reader.capture_session, read_planner=Mock(), brain_memory=lambda *args: [memory])
+                service.settings["aiObservationLanePolicy"] = execution_lanes.VERSION
+                ledger.last_processing_outcome.return_value = {}
+                ledger.defer_execution.return_value = True
+                author.side_effect = AIExecutionDeferred("2099-01-01T00:00:00Z", "quota")
+                scope = {"version": scoped_retrieval.SCOPE_VERSION, "mode": "question-assessment",
+                         "assessmentOnly": admitted, "questions": [
+                            {"caseId": case["caseId"], "status": "waiting", "selectedFactIds": ["report"]}]}
+
+                def retrieved(session, packet, history, research, *args, **kwargs):
+                    return ({**packet, "analysisPurpose": "original-question",
+                             "researchScope": scope, "retrieval": {"status": "ready"}}, history, research, [])
+
+                with patch("digital_twin.modules.ai_orchestration.application.control.retrieve_working_evidence",
+                           side_effect=retrieved) as retrieval, patch(
+                           "digital_twin.modules.ai_orchestration.application.control.freeze_execution_input",
+                           return_value={"stage": "author"}) as freeze_input:
+                    result = service.run_once()
+                if admitted:
+                    self.assertEqual("recovery-wait", result["status"])
+                    author.assert_called_once()
+                    selected = freeze_input.call_args.args[0]
+                    self.assertEqual(scope, selected["researchScope"])
+                    with self.assertRaisesRegex(PlanValidationError, "partial-research-notification"):
+                        validate_plan({"caseReviews": [{"caseId": case["caseId"], "action": "wait"}],
+                                       "notification": {"send": True}}, selected)
+                else:
+                    self.assertEqual("unchanged-wait", result["status"], result)
+                    self.assertEqual(0 if memory is assessed else 1, retrieval.call_count)
+                    author.assert_not_called()
+                    self.assertEqual(["observe"], [job["capability"] for job in ledger.complete.call_args.args[2]])
 
     def test_newer_known_evidence_requires_refresh_but_an_old_event_does_not(self):
         store = Mock()

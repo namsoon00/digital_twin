@@ -7,6 +7,7 @@ from digital_twin.modules.ai_orchestration.application.retrieval import Retrieva
 from .working_retrieval import retrieve_working_evidence
 from ..domain.observation_wait import retry_key, disposition, unchanged_wait
 from ..domain import opinion_memory, insight_progress, retrieval_budget
+from ..domain.scoped_research import has_question_assessment
 from ..domain import research_repeat as repeat, execution_lanes as lanes, evidence_readiness, evidence_purpose, company_value
 from digital_twin.modules.ai_orchestration.domain.planning import enabled, identity, stamp, validate_plan, observation_fingerprint
 from digital_twin.modules.ai_orchestration.domain.execution_input import LANE_PROMPT_VERSION, freeze_execution_input, freeze_review_input, freeze_repair_input, PROMPT_VERSION
@@ -113,9 +114,15 @@ class AIControlService:
                     self.store.execution_wait()
                     stage = "evidence-capture"
                     self.store.record_activity(job, "evidence-started")
-                    capture = self.evidence({**job, "marketWorldId": current_subject.get("marketWorldId", "")})
+                    request = {**job, "marketWorldId": current_subject.get("marketWorldId", "")}
+                    question_checkpoint_allowed = (job["capability"] == "observe" and lanes.enabled(self.settings)
+                                                   and self.read_planner is not None)
+                    if question_checkpoint_allowed:
+                        request["allowQuestionCheckpoint"] = True
+                    capture = self.evidence(request)
                     session = capture if isinstance(capture, ObservationEvidenceSession) else None
                     packet = session.packet() if session else capture
+                    question_only = packet.get("macroCoverage") == "public-macro-graph-not-ready"
                     if not packet.get("facts") or not packet.get("sourceSnapshotId"):
                         raise ValueError("current verified graph facts unavailable")
                     self.store.record_activity(job, "evidence-ready", factCount=len(packet["facts"]))
@@ -277,8 +284,8 @@ class AIControlService:
                             and not retrieval_budget.retry_allowed(previous_outcome, packet)
                             and not any(row.get("transitionVerified") for row in packet["followUpEvaluations"])):
                         return self.complete_wait(job, packet, previous_outcome, [], "unchanged-wait")
-                    if (lanes.identified(packet) and not lanes.market(packet) and packet.get("questionWorkPolicy")
-                            and not packet.get("questionWorkPending")):
+                    if (not packet.get("questionWorkPending") and (question_only or
+                            (lanes.identified(packet) and not lanes.market(packet) and packet.get("questionWorkPolicy")))):
                         state = disposition(packet, retry_identity, "data-wait", ["새 원문 또는 아직 평가하지 않은 원래 연구 질문을 기다립니다."])
                         return self.complete_wait(job, packet, state, [], "unchanged-wait")
                     previous = history[0] if history else {}
@@ -359,6 +366,11 @@ class AIControlService:
                             if routing_wait:
                                 state["companyRoutingWait"] = routing_wait
                             return self.complete_wait(job, packet, state, retrieval_trace)
+                    if question_only and not (question_checkpoint_allowed and has_question_assessment(packet)):
+                        state = disposition(packet, retry_identity, "data-wait",
+                            ["원래 질문을 평가할 근거가 선택될 때까지 기업별 검토를 보류합니다."])
+                        state.update(reasonCode="question-assessment-scope-missing", authorCalled=False)
+                        return self.complete_wait(job, packet, state, retrieval_trace, "unchanged-wait")
                     source_progress = insight_progress.assessment(packet, previous, research)
                     if source_progress.get("skipAuthor"):
                         state = disposition(packet, retry_identity, "data-wait",

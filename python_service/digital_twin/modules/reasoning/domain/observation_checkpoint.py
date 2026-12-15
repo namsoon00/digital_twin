@@ -93,7 +93,10 @@ def reopen(artifact, request, binding, now, producer=None):
     maximum = 900 if request.get("capability") == "market-observe" else REPORT_MAX_AGE_SECONDS
     if age < 0 or age > maximum:
         raise CheckpointNotReady("checkpoint-expired", producer)
-    if packet.get("macroCoverage") == "public-macro-graph-not-ready" and request.get("capability") != "portfolio-report":
+    capability = request.get("capability")
+    question_read = capability == "observe" and request.get("allowQuestionCheckpoint") is True
+    if (packet.get("macroCoverage") == "public-macro-graph-not-ready"
+            and capability != "portfolio-report" and not question_read):
         raise CheckpointNotReady("public-macro-graph-not-ready", producer)
     original_time = packet["capturedAt"]
     packet["capturedAt"] = now.isoformat().replace("+00:00", "Z")

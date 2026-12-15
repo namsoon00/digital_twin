@@ -87,11 +87,18 @@ def select(source, previous):
     focus.pop("open")
     focus["state"] = ("resolved" if focus["answerStatus"] == "answered" else "unreviewed" if not row["reviewKey"]
                       else "baseline" if not same else "waiting" if old.get("reviewKey") == row["reviewKey"] else "updated")
-    hashes = {s.get("documentHash") for s in focus["sources"]}
-    prior_hashes = {s.get("documentHash") for s in old.get("sources", [])}
-    focus["citedDocumentChange"] = ("unmeasured" if not same or not hashes or not prior_hashes or not all(hashes | prior_hashes)
-                                    else "added-or-revised" if hashes - prior_hashes
-                                    else "unchanged" if hashes == prior_hashes else "fewer-citations")
+    def document_versions(row):
+        return {(s.get("documentHash"), s.get("sourceRevision") or "") for s in row.get("sources", [])}
+
+    versions = document_versions(focus)
+    prior_versions = document_versions(old)
+    focus["citedDocumentChange"] = (
+        "unmeasured" if not same or not versions or not prior_versions or not all(key for key, _ in versions | prior_versions)
+        else "added-or-revised" if versions - prior_versions
+        else "unchanged" if versions == prior_versions else "fewer-citations")
+    if (focus["citedDocumentChange"] == "added-or-revised" and old.get("lastConclusion")
+            and focus.get("lastConclusion") and old["lastConclusion"] != focus["lastConclusion"]):
+        focus["previousConclusion"] = old["lastConclusion"]
     focus["resolvedSincePrevious"] = focus["state"] == "resolved"
     focus["opinionChangeSincePrevious"] = (focus["impact"] if focus["state"] in {"updated", "resolved"}
                                           and focus["impact"] in {"강화", "약화", "철회"} else "")
@@ -99,14 +106,14 @@ def select(source, previous):
         def source_versions(row):
             return {s["factId"]: (s.get("documentHash") or s["factId"], s.get("sourceRevision") or "")
                     for s in row["sources"]}
-        prior_versions, current_versions = source_versions(old), source_versions(focus)
-        prior_parts = {(part["text"], frozenset(prior_versions[k] for k in part["evidenceIds"]))
+        prior_sources, current_sources = source_versions(old), source_versions(focus)
+        prior_parts = {(part["text"], frozenset(prior_sources[k] for k in part["evidenceIds"]))
                        for part in old["evidencePlan"]["confirmed"]}
-        prior_coverage = set(prior_versions.values())
+        prior_coverage = set(prior_sources.values())
         for part in focus["evidencePlan"]["confirmed"]:
-            versions = frozenset(current_versions[k] for k in part["evidenceIds"])
-            part["comparison"] = ("new-citation" if versions - prior_coverage else
-                                  "retained" if (part["text"], versions) in prior_parts else "changed-explanation")
+            citations = frozenset(current_sources[k] for k in part["evidenceIds"])
+            part["comparison"] = ("new-citation" if citations - prior_coverage else
+                                  "retained" if (part["text"], citations) in prior_parts else "changed-explanation")
     focus["answerSetKey"] = digest(sorted(digest(a) for a in subject.get("answers", [])))
     return focus
 
@@ -173,10 +180,13 @@ def report_progress(focus, results):
     if at and focus["impact"]:
         day = at.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
         lines.append(f"마지막 검토 의견 · {focus['impact']} ({day} KST)")
+    if focus.get("previousConclusion") and len(focus["previousConclusion"]) <= 250:
+        lines.append("이전 판단 · " + focus["previousConclusion"])
     if focus.get("lastConclusion") and (plan or len(focus["lastConclusion"]) <= 250):
-        lines.append("당시 판단 · " + focus["lastConclusion"])
+        label = "새 근거 검토 후 판단" if focus.get("previousConclusion") else "당시 판단"
+        lines.append(label + " · " + focus["lastConclusion"])
     if focus.get("citedDocumentChange") == "added-or-revised":
-        lines.append("직전 검토 답변에 없던 문서 본문이 인용됐습니다.")
+        lines.append("직전 답변과 비교해 새 문서 또는 개정본을 인용했습니다.")
     if focus["state"] != "resolved":
         lines.append("확인할 자료 · " + focus["need"])
         gap = next(iter(plan.get("gaps", [])), {})

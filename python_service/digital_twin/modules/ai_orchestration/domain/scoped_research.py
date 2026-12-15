@@ -18,6 +18,13 @@ def research_only(packet):
     return scope.get("version") == SCOPE_VERSION and (scope.get("mode") == "research-only" or scope.get("assessmentOnly") is True)
 
 
+def has_question_assessment(packet):
+    scope = packet.get("researchScope") or {}
+    return (scope.get("version") == SCOPE_VERSION and scope.get("assessmentOnly") is True
+            and packet.get("analysisPurpose") != "current-state"
+            and any(row.get("selectedFactIds") for row in scope.get("questions", [])))
+
+
 def research_disposition(result):
     """Research review is independent from customer narrative admission."""
     if not research_only(result.get("input") or {}):

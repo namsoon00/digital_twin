@@ -114,6 +114,8 @@ def material_key(packet, research, *, evidence_identity=None):
         # documentary question. Only its original contract/source inventory can.
         common["questions"] = sorted(row["questionWorkKey"] for row in research if row.get("questionWorkKey"))
         common["pending"] = packet.get("questionWorkPending", [])
+        if common["pending"] and packet.get("macroCoverage") == "public-macro-graph-not-ready":
+            common["macroCoverage"] = packet["macroCoverage"]
     return content_hash(common)
 
 

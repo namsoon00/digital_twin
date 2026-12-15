@@ -658,6 +658,7 @@ class HoldingResearchFocusTests(unittest.TestCase):
         contract = {"target": "사업 실적", "period": "2026년 2분기", "answerCriterion": "같은 단위의 매출과 비용 확인"}
         case.update(questionContract=contract, capability="research", status="waiting")
         review = case["questionAssessment"]
+        review["sources"][0]["documentHash"] = "original-document"
         review.update(questionContract=contract, missingRequirements=["부문 보강", "비용 표의 단위"],
             answerParts={"confirmed": [{"text": "공시에서 매출 증가를 확인했습니다.", "evidenceIds": ["fact-test"]}],
                          "gaps": [{"requirementIndex": 0, "role": "supplementary", "cause": "future-data", "nextAction": "다음 분기 보고서를 확인합니다."},
@@ -687,6 +688,16 @@ class HoldingResearchFocusTests(unittest.TestCase):
         self.assertEqual("changed-explanation", compared())
         candidate["sources"][0]["documentHash"] = "revised-document"
         self.assertEqual("new-citation", compared())
+        candidate["lastConclusion"] = "정정된 공시에서 비용 증가가 확인되어 마진 회복 판단이 약해졌습니다."
+        old = {**focus, "lastConclusion": "매출 증가로 마진 회복 가능성을 열어 두었습니다."}
+        subject = {"symbol": case["symbol"], "scope": "holding", "answers": [answer],
+                   "focusCandidates": [candidate]}
+        updated = f.report_progress(f.select({"subjects": [subject]}, {"researchFocus": old}), [])
+        self.assertIn("이전 판단 · " + old["lastConclusion"], updated["lines"])
+        self.assertIn("새 근거 검토 후 판단 · " + candidate["lastConclusion"], updated["lines"])
+        candidate["sources"][0]["documentHash"] = old["sources"][0]["documentHash"]
+        same_document = f.select({"subjects": [subject]}, {"researchFocus": old})
+        self.assertNotIn("previousConclusion", same_document)
         research_repeat.initialize(case)
         research_repeat.remember(case, "planned")
         for gap in review["answerParts"]["gaps"]:

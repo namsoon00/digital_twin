@@ -540,6 +540,12 @@ class ExternalDataPlatformTest(unittest.TestCase):
         self.assertFalse(price["realTime"])
         self.assertEqual("reference-only", price["decisionEligibility"])
         self.assertEqual("2026-08-27T06:30:00Z", observation.source_as_of)
+        request = urllib.parse.urlsplit(requested["url"])
+        self.assertEqual(
+            ("https", "apis.data.go.kr", "/1160100/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2"),
+            (request.scheme, request.netloc, request.path),
+        )
+        self.assertEqual(["005930"], urllib.parse.parse_qs(request.query)["likeSrtnCd"])
         self.assertIn("serviceKey=raw%2B%2Fservice%3D%3D", requested["url"])
         self.assertEqual(9.0, requested["timeout"])
         self.assertNotIn("raw+/service==", json.dumps(observation.__dict__, ensure_ascii=False))

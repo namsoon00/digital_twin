@@ -14,7 +14,7 @@ from .base import equity_partitions, observation
 
 
 PUBLIC_DATA_STOCK_PRICE_ENDPOINT = (
-    "https://apis.data.go.kr/1160100/service/GetStockSecuritiesInfoService/getStockPriceInfo"
+    "https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2"
 )
 PUBLIC_DATA_STOCK_PRICE_PAGE = "https://www.data.go.kr/data/15094808/openapi.do"
 PUBLIC_DATA_SECURITY_MASTER_ENDPOINT = (

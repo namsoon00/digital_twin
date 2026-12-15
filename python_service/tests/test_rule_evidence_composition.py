@@ -497,7 +497,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
             self.assertIn(expected, text)
         for unrelated in ("추가매수를 중단", "-40%", "금리 하락", "외부 충격이", "이전 비교값 없음"):
             self.assertNotIn(unrelated, text)
-        self.assertEqual(1, text.count("지지 근거 추가"))
+        self.assertEqual(1, text.count("판단에 쓰인 조건 추가"))
         self.assertLess(text.index("지금은 흐름을 더 지켜볼 단계입니다"), text.index("달라진 규칙"))
         self.assertLess(text.index("알림 이유"), text.index("달라진 규칙"))
         self.assertIn("\n\n<b>규칙에 사용된 수치</b>\n• ", text)
@@ -851,7 +851,8 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         saved = deepcopy(packet)
         summary = compact_rulebox_summary(packet)
         sections = {key: rows for key, _, rows in summary["sections"]}
-        self.assertIn("5일 평균 가격 대비 조건이 성립하지 않았습니다.", sections["notification-purpose"][0])
+        self.assertIn("5일 평균", sections["notification-purpose"][0])
+        self.assertIn("이번에 기준을 충족하지 않았습니다.", sections["notification-purpose"][0])
         self.assertNotIn("금리", " ".join(sections["decision-impact"]))
         self.assertNotIn("+1.34%", " ".join(sections["decision-impact"]))
         self.assertEqual([RELATIVE], [r["ruleId"] for r in summary["focusContract"]["changedRules"]])
@@ -1037,7 +1038,7 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         reason = result["ruleDecisionStory"]["reason"]
         self.assertIn("IEF보다 수익률이 3%p 높았습니다.", reason)
         self.assertIn("각 공급자 기준 등락률: 종목 +0.5% · IEF -2.5%", reason)
-        self.assertIn("가설에 반대되는 다른 근거가 추가됐습니다.", reason)
+        self.assertIn("다른 조건도 함께 확인돼 이 비교값만으로 매매 판단을 정하기 어렵습니다.", reason)
         self.assertIn("새로 정한 매매 대응은 없습니다.", reason)
         self.assertEqual([RATE], [g["ruleId"] for g in result["ruleChecks"] if g["trigger"]])
         self.assertEqual(options["lead"], result["lead"])

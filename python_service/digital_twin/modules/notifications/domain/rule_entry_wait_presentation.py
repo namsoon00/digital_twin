@@ -10,9 +10,13 @@ from .rule_event_presentation import ACTION_LABELS
 POSITION_LABEL = {"inside": "범위 안", "above": "범위 상단 위", "below": "범위 하단 아래"}
 
 
+def _boundary(band, key):
+    return band["average"] * (1 + band[key] / 100)
+
+
 def _band_text(state, level):
     band = state["bands"][level]
-    price_range = " ~ ".join(price_money(band["average"] * (1 + band[key] / 100), state["currency"])
+    price_range = " ~ ".join(price_money(_boundary(band, key), state["currency"])
                              for key in ("low", "high"))
     return str(band["days"]) + "일 평균 기준 " + price_range
 
@@ -40,8 +44,6 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
     level = current["level"]
     band = current["bands"][level]
     applied = current["state"] == "applied"
-    title = ("이동평균 근처 매수 대기" if applied else
-             "현재가, " + str(band["days"]) + "일 대기 범위 " + {"above": "상단 위", "below": "하단 아래"}[band["position"]])
     price = price_money(current["price"], current["currency"])
     quote = "현재가 " + price
     prior_notice = "직전 대기 해제 알림" if applied else "직전 대기 적용 알림"
@@ -62,15 +64,31 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
                 row += " (" + prior_notice + ": " + prior_range + ")"
         band_rows[name] = row
     periods = "·".join(str(current["bands"][name]["days"]) for name in bands_by_period)
-    lead = ("현재가가 대기 범위 안에 있어 이동평균 기준으로는 매수 대기입니다." if applied
-            else "새 시세가 " + periods + "일 평균의 대기 범위를 모두 벗어나 매수 대기 조건이 해제됐습니다.")
-    reason = ("직전 대기 해제 알림 이후, 이번 시세에서 매수 대기 조건이 다시 적용됐습니다." if applied
-              else "직전 대기 적용 알림에서 확인된 조건이 이번 시세에서 해제됐습니다.")
-    if not prior:
-        reason = "이번 시세에서 매수 대기 조건을 확인했습니다. 이전 대기 상태를 비교할 기록은 없습니다."
+    if applied:
+        days = str(band["days"])
+        title = "주가가 " + days + "일 평균 대기 범위에 머무는지 확인하세요"
+        lead = "현재가는 " + price + "입니다. " + days + "일 평균 대기 범위 안에 있어 이동평균 기준으로는 매수 대기입니다."
+        reason = "이번 시세가 이동평균 대기 범위에 다시 들어왔습니다." if prior else (
+            "이번 시세가 이동평균 대기 범위 안에 있습니다. 이전 대기 상태를 비교할 기록은 없습니다.")
+        check = "새 시세로 " + days + "일 평균 대기 범위를 다시 계산해 주가가 그 안에 머무는지 확인하세요."
+    else:
+        positions = {r["position"] for r in current["bands"].values()}
+        edges = [(r, _boundary(r, "low" if r["position"] == "below" else "high"))
+                 for r in current["bands"].values()]
+        nearest, edge = min(edges, key=lambda pair: abs(current["price"] - pair[1]))
+        reference = price_money(edge, current["currency"])
+        move = "회복하는지" if positions == {"below"} else "돌아오는지"
+        title = "주가가 " + reference + " 부근까지 " + move + " 확인하세요"
+        placement = ({"below": "모두 밑돌아", "above": "모두 웃돌아"}.get(band["position"])
+                     if len(positions) == 1 else "모두 벗어나")
+        lead = "현재가는 " + price + "입니다. " + periods + "일 평균 대기 범위를 " + placement + " 이동평균에 따른 매수 대기가 풀렸습니다."
+        reason = ("이전에는 주가가 이동평균 대기 범위 중 하나에 있었습니다. 이번에는 어느 범위에도 들어가지 않습니다."
+                  if prior else "이번 시세에서는 이동평균 대기 범위에 들어가지 않습니다.")
+        check = ("이번 시세에서 가장 가까운 경계는 " + str(nearest["days"]) + "일 평균 기준 약 " + reference
+                 + "입니다. 새 시세가 나오면 갱신된 범위 안으로 주가가 돌아오는지 확인하세요.")
     impact = _decision_context(current, snapshot, prior, previous) + " 이 규칙은 고평가·저평가를 판단하지 않습니다."
-    check = ("새 시세에서도 범위 안에 있는지 확인합니다." if applied else
-             "다음 시세가 어느 범위 안으로 돌아오는지, 별도의 가격 회복 근거가 확인되는지 봅니다.")
-    rule = "이동평균 근처 매수 대기: 현재가가 어느 한 이동평균의 범위 안에 있으면 대기하고, 모든 범위를 벗어나면 해제합니다."
-    return {"title": title, "lead": lead, "reason": reason, "rows": [rule, quote, *band_rows.values()], "impact": impact, "check": check,
+    rule = ("이동평균 근처 매수 대기: 주가가 여러 이동평균 대기 범위 중 하나에 들어 있으면 매수를 미룹니다. "
+            "모든 범위를 벗어나면 이 대기 조건이 풀립니다.")
+    return {"title": title, "ruleTitle": "이동평균 근처 매수 대기", "lead": lead, "reason": reason,
+            "rows": [rule, quote, *band_rows.values()], "impact": impact, "check": check,
             "sourceTime": clock(current["sourceAsOf"])}

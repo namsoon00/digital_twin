@@ -100,7 +100,7 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         job = NotificationJob.create("새 양식 본문", account_id="acct", message_type="futureRuleNotice",
                                      context={"symbol": "PLTR", "relationChangeEvidence": source})
         text = service.render(job)
-        for phrase in ("이동평균 근처 매수 대기", "모든 범위를 벗어나면 해제", "현재가 $101",
+        for phrase in ("이동평균 근처 매수 대기", "모든 범위를 벗어나면 이 대기 조건이 풀립니다", "현재가 $101",
                        "20일 평균 기준", "범위 안", "고평가·저평가를 판단하지 않습니다"):
             self.assertIn(phrase, text)
         self.assertEqual(1, job.context["finalRuleEvidenceQuality"]["supplemented"])
@@ -203,8 +203,8 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         })
         NotificationRenderingService.apply_investment_presentation_contract(job)
         body = job.context["readableMessage"]
-        self.assertIn("현재가, 20일 대기 범위 하단 아래", body.splitlines()[0])
-        self.assertIn("어느 한 이동평균의 범위 안에 있으면 대기하고, 모든 범위를 벗어나면 해제", body)
+        self.assertIn("Palantir · 주가가 $103.95 부근까지 돌아오는지 확인하세요", body.splitlines()[0])
+        self.assertIn("주가가 여러 이동평균 대기 범위 중 하나에 들어 있으면 매수를 미룹니다", body)
         self.assertIn("평균 대비 -1% ~ +1.5%", body)
         self.assertIn("고평가·저평가를 판단하지 않습니다", body)
         self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", body)
@@ -214,7 +214,8 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
             self.assertIn(expected, body)
         self.assertEqual("passed", job.context["customerInvestmentDocumentQuality"]["status"])
         final = NotificationRenderingService().render(job)
-        self.assertEqual("근거 방향: 방향 없음", final.splitlines()[0])
+        self.assertIn("Palantir · 주가가 $103.95 부근까지 돌아오는지 확인하세요", final.splitlines()[0])
+        self.assertEqual(1, final.count("근거 방향: 방향 없음"))
         self.assertNotIn("매매 검토 후보:", final, "no scoped decision was saved for this fixture")
         self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", final)
         self.assertTrue(rule_dispatch_validity(stored, now=datetime.fromisoformat("2026-12-01T15:04:00+00:00"))["allowed"])

@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from digital_twin.modules.notifications.domain.notification.presentation import mapping, presentation_metadata
 from digital_twin.modules.notifications.domain.relation_change_presentation import PRESENTATION_VERSION as RELATION_PRESENTATION_VERSION
+from digital_twin.modules.notifications.domain.rule_notice_check_title import rule_notice_headline
 
 
 def _text(value):
@@ -57,6 +58,8 @@ def notification_heading(message_type, context) -> str:
     if (info["kind"] == "relation-change" and document.get("layout") == "compact-rulebox-v1"
             and document.get("role") == "typedb-observation"):
         summary = mapping(context.get("ruleboxNotificationSummary"))
+        if summary.get("checkTitle"):
+            return rule_notice_headline(summary["checkTitle"], info["subject"])
         label = (summary.get("title") if summary.get("purpose") == "entry-wait"
                  else mapping(summary.get("decisionChange")).get("title")) or label
     return info["icon"] + " " + label + (" · " + info["subject"] if info["subject"] else "")

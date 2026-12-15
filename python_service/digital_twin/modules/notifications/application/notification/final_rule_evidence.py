@@ -7,7 +7,7 @@ from ...domain.composed_rule_presentation import selected_measurements, removal_
 from ...domain.investment_notice_change import DecisionView
 from ...domain.observation_market_snapshot import snapshot_facts, numeric
 from ...domain.relation_change_presentation import FIELDS, OPERATORS, condition_clause, measurement
-from ...domain.relation_notice_focus import SCOPE, changed_rule_rows, notice_rule_ids, rule_display_name
+from ...domain.relation_notice_focus import SCOPE, changed_rule_rows, notice_rule_ids, plain_change_state, rule_display_name
 from ...domain.rule_entry_wait_presentation import entry_wait_presentation
 from ...domain.rule_event_presentation import ACTION_LABELS
 from ...domain.rule_notice_evidence import policy_notice_evidence
@@ -87,7 +87,7 @@ def _blocks(packet):
                 result = "관리 조건 변경 여부를 확인할 수 없음"
             method = change.get("meaning") or ("아래 확인값을 각각의 기준과 비교합니다." if values else "판정 방식 미기록")
             yield [label + ": " + method, *dict.fromkeys(values or ["이 규칙의 실제 비교값과 기준을 확인할 수 없습니다."]),
-                   "규칙 결과: " + (result or "판정 기록 미확인"), decision], not values or label == "규칙명 미기록"
+                   "규칙 결과: " + plain_change_state(result or "판정 기록 미확인"), decision], not values or label == "규칙명 미기록"
 
 
 def ensure_final_rule_evidence(rendered, context, account_id):

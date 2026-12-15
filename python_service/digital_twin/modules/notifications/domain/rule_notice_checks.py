@@ -8,11 +8,11 @@ from digital_twin.modules.reasoning.contracts import rule_notice_execution_prove
 from .alert_formatting import price_money
 from .composed_rule_presentation import (
     AVERAGE_DAYS, FLOW_PARTIES, NUMBER_OPERATORS, _context, _usable_clock, number_comparison, reactivation_comparisons,
-    removal_measurements, removal_measurement_text, removal_next_check, selected_measurements,
+    removal_measurements, removal_measurement_text, removal_observation, removal_next_check, selected_measurements,
 )
 from .observation_market_snapshot import clock, decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
-from .relation_notice_focus import RULE_NAMES, SCOPE, changed_rule_rows, evidence_removal_reason, reactivation_limit, rule_display_name
+from .relation_notice_focus import RULE_NAMES, SCOPE, changed_rule_rows, evidence_removal_reason, plain_change_state, reactivation_limit, rule_display_name
 from .relation_observation_language import hypothesis_words
 from .relation_observation_proof import source_time
 from .rule_event_presentation import ACTION_LABELS, event_impact, horizon_label
@@ -35,11 +35,11 @@ RATE_PERIODS = {"delta1dBp": "직전 기록보다", "delta5dBp": "5회 전 기�
 EVENT_REASONS = {
     "observed": "조건이 처음 확인됐습니다.",
     "reactivated": "조건이 다시 확인됐습니다.",
-    "support-added": "을 뒷받침하는 근거가 추가됐습니다.",
-    "support-removed": "을 뒷받침하던 근거가 줄었습니다.",
-    "counter-added": "에 반대되는 근거가 추가됐습니다.",
-    "counter-removed": "에 반대되던 근거가 줄었습니다.",
-    "mixed-evidence": "의 지지·반대 근거가 함께 바뀌었습니다.",
+    "support-added": "을 살펴볼 조건이 하나 더 확인됐습니다.",
+    "support-removed": "을 볼 때 쓰던 조건 일부가 이번 판단에서 빠졌습니다.",
+    "counter-added": "의 판단을 다시 살펴볼 시장 조건이 확인됐습니다.",
+    "counter-removed": "을 볼 때 주의하던 조건 일부가 이번 판단에서 빠졌습니다.",
+    "mixed-evidence": "을 볼 때 쓰던 조건 여러 개가 바뀌었습니다.",
     "invalidated": "을 뒷받침하던 조건이 더 이상 충족되지 않습니다.",
     "expired": "에 쓰인 근거의 확인 기한이 지났습니다.",
 }
@@ -128,10 +128,11 @@ def _named_counter_reason(events, current):
         return ""
     owner, other = links.pop()
     if kind == "counter-added":
-        return ("‘" + RULE_NAMES[owner] + "’에 반대되는 근거로 ‘" + RULE_NAMES[other] + "’ 신호가 추가됐습니다."
-                + (" 금리가 주가 하락의 원인으로 확인된 것은 아닙니다." if other == "graph.macro.rate.rise.confirmed_risk.v1" else ""))
-    return ("‘" + RULE_NAMES[owner] + "’에 반대되던 ‘" + RULE_NAMES[other]
-            + "’ 신호가 이번 판단에서 빠졌습니다. 시장 상황이 개선됐다는 뜻은 아닙니다.")
+        return ("‘" + RULE_NAMES[other] + "’이 함께 확인돼, ‘" + RULE_NAMES[owner]
+                + "’ 판단에 쓰인 조건을 다시 살펴봅니다."
+                + (" 금리와 주가 사이의 원인은 확인되지 않았습니다." if other == "graph.macro.rate.rise.confirmed_risk.v1" else ""))
+    return ("‘" + RULE_NAMES[other] + "’ 신호가 이번 판단에서 빠졌습니다. ‘" + RULE_NAMES[owner]
+            + "’은 새 자료에서 다시 확인할 조건입니다.")
 
 
 def _relative_counter_reason(events, active, judgment, currency):
@@ -166,7 +167,7 @@ def _relative_counter_reason(events, active, judgment, currency):
     if len(comparisons) != 1:
         return ""
     values, _ = compact_market_values(comparisons, currency)
-    return values[0] + ". 다만 이 가설에 반대되는 다른 근거가 추가됐습니다."
+    return values[0] + ". 다른 조건도 함께 확인돼 이 비교값만으로 매매 판단을 정하기 어렵습니다."
 
 
 def _alert_reason(events, current, groups, *, rate_and_stock, relative_counter):
@@ -202,7 +203,7 @@ def _alert_reason(events, current, groups, *, rate_and_stock, relative_counter):
         else:
             reason = topic + ("의 " if kind in {"observed", "reactivated"} else "") + EVENT_REASONS[kind]
     else:
-        reason = "규칙의 근거가 바뀌어 관련 가설을 다시 살펴봅니다."
+        reason = "이번 자료에서 판단에 쓰인 여러 조건이 달라졌습니다."
     if limit := reactivation_limit(events, current, crossing_shown=bool(crossing)):
         reason += " " + limit
         if contrast := next((g["reboundComparison"] for g in groups if g["reboundComparison"]), ""):
@@ -341,7 +342,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         values, _ = compact_market_values(selections, currency, facts)
         if removed:
             values = [removal_measurement_text(row, currency) for row in removed]
-        checks = [removal_next_check(removed, currency)] if removed else measurement_next_rows(selections, currency, facts)
+        checks = [removal_next_check([row], currency) for row in removed if row["failed"]] if removed else measurement_next_rows(selections, currency, facts)
         if (not checks and previous.get("proofIdentityVerified") is True and all(
                 previous.get(k) == current[k] for k in ("accountId", "symbol", "worldId"))
                 and change and all(row["state"] == "반대 근거 제외" for row in change)):
@@ -373,7 +374,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                        "state": state, "trigger": bool(change), "role": role,
                        "meaning": RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),
                        "values": values, "checks": checks, "buyWaitBand": bool(buy_wait),
-                       "observationReason": _observation_reason(selections, currency) if change else "",
+                       "observationReason": (removal_observation(removed, currency) or _observation_reason(selections, currency)) if change else "",
                        "rateAndStock": bool(observation),
                        "showsCrossing": any(s.get("priorLabel") for s in selections),
                        "reboundComparison": _rebound_comparison(selections) if change else "",
@@ -408,7 +409,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
             continue
         values = values or ["이번 판정의 비교 수치가 확인되지 않았습니다."]
         label = group["role"] if group["role"] and group["state"] in CONFIRMATIONS | {"현재도 적용 중"} else group["state"]
-        title = group["title"] if group["buyWaitBand"] else group["title"] + " · " + label
+        title = group["title"] if group["buyWaitBand"] else group["title"] + " · " + plain_change_state(label)
         rows = values if group["values"] or not group["meaning"] else [group["meaning"], *values]
         size = len(title) + sum(len(row) + 1 for row in rows)
         if len(shown) == 3:

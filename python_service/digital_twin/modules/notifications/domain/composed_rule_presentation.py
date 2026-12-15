@@ -314,14 +314,28 @@ def removal_measurement_text(selected, currency):
     return ("" if selected["failed"] else "함께 확인 · ") + (context + " · " if context else "") + text
 
 
+def removal_observation(selections, currency):
+    row = next((r for r in selections if r["failed"]), None)
+    if not row:
+        return ""
+    field = row["field"]
+    actual = number_comparison(field, row["value"], currency)
+    context = _context(row["measurement"])
+    boundary = number_boundary(field, row["target"], row["operator"], currency)
+    return ("이번 자료에서는 " + (context + " " if context else "") + actual
+            + "로 확인됐습니다. 기존 기준인 " + boundary + " 조건을 충족하지 않았습니다.")
+
+
 def removal_next_check(selections, currency):
     predicates = []
     for row in selections:
         context = _context(row["measurement"])
         label = number_name(row["field"])
         boundary = number_boundary(row["field"], row["target"], row["operator"], currency)
+        if row["field"] in FLOW_PARTIES and boundary in {"순매도", "순매수"}:
+            label += " 수급이"
         predicates.append((context + " · " if context else "") + label + " " + boundary)
-    return "새 자료에서 규칙 조건을 다시 확인합니다. " + " · ".join(dict.fromkeys(predicates)) + "."
+    return "새 자료에서 " + " · ".join(dict.fromkeys(predicates)) + "인지 확인합니다."
 
 
 def failed_measurement_names(events, symbol, measured=()):

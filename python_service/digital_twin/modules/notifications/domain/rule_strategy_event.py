@@ -144,7 +144,7 @@ def _strategy_judgment(event):
     transition = event.get("scenarioTransition") or {}
     phases = set(event.get("addedStrategyPhases") or [transition.get("signal")])
     if event.get("conflictingConditions"):
-        return "진입과 취소 조건이 함께 확인돼 매매 판단을 보류합니다."
+        return "진입과 취소 조건이 동시에 확인돼 매매 판단을 보류합니다."
     if transition.get("to") == "reentry-review":
         return "이전 취소 조건이 풀렸는지 확인한 뒤 재진입을 검토할 단계입니다."
     if "exit" in phases:

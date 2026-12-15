@@ -16,6 +16,7 @@ from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_
 from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation, related_decision_measurements
 from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 from .investment_notice_change import investment_notice_change
+from .rule_notice_check_title import rule_notice_check_title
 from digital_twin.modules.notifications.domain.rule_entry_wait_presentation import entry_wait_presentation
 from digital_twin.modules.notifications.domain.relation_notice_focus import (
     evidence_removal_reason, focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
@@ -28,7 +29,7 @@ from digital_twin.modules.notifications.domain.rule_observation_digest import (
 
 from digital_twin.modules.notifications.domain.composed_rule_presentation import (
     number_comparison, selected_measurements, composition_explanation, composition_next, failed_measurement_names, saved_composition,
-    removal_measurements, removal_measurement_text, removal_next_check, number_name,
+    removal_measurements, removal_measurement_text, removal_observation, removal_next_check, number_name,
 )
 
 
@@ -39,8 +40,8 @@ MARKET_CHANGES = {
     "reactivated": "전에 확인했던 주가 조건이 다시 성립했습니다.",
     "support-added": "앞선 판단을 뒷받침하는 근거가 추가됐습니다.",
     "support-removed": "앞선 판단을 뒷받침하던 근거가 약해졌습니다.",
-    "counter-added": "앞선 판단에 반대되는 근거가 추가됐습니다.",
-    "counter-removed": "앞선 판단에 반대하던 근거가 줄었습니다.",
+    "counter-added": "앞선 판단에 다시 살펴볼 시장 조건이 추가됐습니다.",
+    "counter-removed": "앞선 판단에 사용한 조건 일부가 이번 비교에서 빠졌습니다.",
     "invalidated": "앞선 판단에 쓰인 규칙 조건이 더 이상 성립하지 않습니다.",
     "expired": "앞선 판단에 쓰인 근거의 확인 기한이 지났습니다.",
 }
@@ -109,7 +110,7 @@ def _purpose(events):
         value = event_conclusion(selected[0], include_qualification=False)
         if len(value) <= 130:
             return value
-    return "기존 설명을 지지하거나 반박하는 근거가 함께 달라져 다시 점검합니다."
+    return "이전 판단에 쓴 여러 조건이 달라졌습니다."
 
 
 def _context_windows(events):
@@ -127,7 +128,7 @@ def _market_purpose(events, failed, selections, current):
         return names[0].rstrip(".") + "." if names else "시장 흐름에 새 변화가 확인됐습니다."
     kinds = {e.get("changeKind") for e in events}
     if failed:
-        text = "기존 " + "·".join(failed) + " 조건이 성립하지 않았습니다."
+        text = "기존 ‘" + "·".join(failed) + "’ 조건은 이번에 기준을 충족하지 않았습니다."
         if "reactivated" in kinds:
             text += " 다른 관찰 조건은 다시 성립했습니다."
         elif kinds & {"observed", "support-added"}:
@@ -447,6 +448,7 @@ def compact_rulebox_summary(packet):
     entry = next((e for e in events if e.get("purpose") == "entry-wait" and e.get("entryWaitState")), None)
     if entry is None:
         summary = _compact_rulebox_summary(packet)
+        summary["checkTitle"] = rule_notice_check_title(summary, packet)
         change = investment_notice_change(packet)
         if not change or summary.get("evidenceContract"):
             return summary
@@ -470,9 +472,10 @@ def compact_rulebox_summary(packet):
     remaining = [e for e in events if e is not entry]
     if remaining:
         combined = _compact_rulebox_summary({**packet, "customerEvents": remaining})
-        sections = [("entry-wait-change", display["title"], display["rows"]), *combined["sections"]]
-        return {**combined, "sections": sections}
-    return {"version": VERSION, "purpose": "entry-wait", "title": display["title"], "lead": display["lead"], "sections": [
+        sections = [("entry-wait-change", display["ruleTitle"], [display["lead"], *display["rows"]]), *combined["sections"]]
+        title = rule_notice_check_title(combined, {**packet, "customerEvents": remaining})
+        return {**combined, "sections": sections, "checkTitle": title}
+    return {"version": VERSION, "purpose": "entry-wait", "checkTitle": display["title"], "lead": display["lead"], "sections": [
         ("notification-purpose", "이번 알림이 온 이유", [display["reason"]]),
         ("decision-impact", "적용 규칙과 비교값", display["rows"]),
         ("decision-basis", "현재 검토 범위", [display["impact"]]),
@@ -560,7 +563,8 @@ def _compact_rulebox_summary(packet):
                '설정된 관리 목표가 바뀌었습니다. 시장이 새로 악화됐다는 뜻은 아닙니다.' if causes == {'policy-target-changed'} else
                '해제됐던 관리 조건이 다시 성립해 해당 대응을 재적용합니다.' if causes == {'policy-reapplied'} else
                '현재 자료에서 이 관리 대응의 적용을 처음 확인해 알려드립니다.' if causes == {'first-delivered-confirmation'} else
-               _market_purpose(events, failed, selections, current) if hypothesis_change else _purpose(events))
+               (removal_observation(released_conditions, currency) or _market_purpose(events, failed, selections, current))
+               if hypothesis_change else _purpose(events))
     together = ('해제된 관리 조건의 범위를 확인합니다. 매매 판단은 별도로 검토합니다.' if released_lead
                 else _comparison(judgment, current, events))
     remaining = _unique(r.get('label') for r in impact.get('remainingResponses') or [])

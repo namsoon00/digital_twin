@@ -1011,15 +1011,21 @@ def typedb_observation_telegram_message(
             current = relation_packet.get("current") or {}
             if brief and all(brief.get(k) == current.get(k) for k in ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")):
                 summary_packet = {**relation_packet, "current": {**current, "decisionBrief": brief}}
+        from digital_twin.modules.notifications.domain.rule_notice_check_title import rule_notice_headline
         compact = compact_rulebox_summary(summary_packet)
+        check_headline = (rule_notice_headline(compact["checkTitle"], target_name)
+                          if compact.get("checkTitle") else "")
         if compact.get("decisionChange"):
             normalized = replace(normalized, headline="🔗 " + compact["title"] + (" · " + target_name if target_name else ""),
                                  lead=compact["lead"])
+        if check_headline:
+            normalized = replace(normalized, headline=check_headline)
         if compact.get("ruleChecks"):
+            from digital_twin.modules.notifications.domain.relation_notice_focus import plain_change_state
             story = compact["ruleDecisionStory"]
             rows = tuple(CustomerInvestmentSection(
                 "rule-detail-" + str(i), rule["title"],
-                tuple(filter(None, (rule["state"], rule["role"], rule["meaning"])))
+                tuple(filter(None, (plain_change_state(rule["state"]), rule["role"], rule["meaning"])))
                 + tuple(rule["values"] or ["이번 판정의 비교 수치가 확인되지 않았습니다."])
                 + tuple("다음 확인 · " + check for check in rule["checks"])
                 + ("과거 성과 · " + rule["performance"],),
@@ -1041,7 +1047,7 @@ def typedb_observation_telegram_message(
         context["ruleboxNotificationSummary"] = compact
         normalized = normalized_customer_investment_document(replace(
             document, layout="compact-rulebox-v1", role_label="", target="", lead=compact["lead"], links=(),
-            headline=("🔗 " + compact["title"] + (" · " + target_name if target_name else "")) if compact.get("title") else document.headline,
+            headline=check_headline or document.headline,
             sections=tuple(CustomerInvestmentSection(key, title, tuple(rows)) for key, title, rows in compact["sections"]),
         ))
     context["customerInvestmentDocument"] = normalized.to_dict()

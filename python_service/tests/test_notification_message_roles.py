@@ -106,6 +106,22 @@ class NotificationMessageRoleTests(unittest.TestCase):
         self.assertIn("신규 매수를 결정하지 않았습니다", render(0, True))
         self.assertNotIn("현재 보유하지 않은", render(0, True, symbol="other"))
 
+    def test_heading_checks_the_verified_threshold_of_the_changed_rule(self):
+        from digital_twin.modules.notifications.domain.rule_notice_check_title import rule_notice_check_title
+
+        scope = dict(accountId="acct", symbol="TEST", worldId="world", inferenceGenerationId="gen",
+                     sourceAboxSnapshotId="abox")
+        condition = dict(field="tradeStrength", operator=">=", observedValue=120,
+                         resolvedThreshold={"value": 115}, matchedByTypeDB=True)
+        packet = {"current": {**scope, "proofIdentityVerified": True, "rules": [
+            {"id": "unchanged", "nativeProof": True, "conditions": [{**condition, "resolvedThreshold": {"value": 90}}]},
+            {"id": "changed", "nativeProof": True, "conditions": [condition]},
+        ]}, "customerEvents": [{**scope, "sourceRuleIds": ["changed"], "changeKind": "observed"}]}
+        summary = {"sections": [("next-check-contract", "다음 확인", ["새 자료에서 기준을 다시 확인합니다."])]}
+        self.assertEqual("체결강도가 115 이상인지 확인하세요", rule_notice_check_title(summary, packet))
+        packet["customerEvents"][0]["accountId"] = "other"
+        self.assertNotIn("115", rule_notice_check_title(summary, packet))
+
     def test_named_counter_reason_distinguishes_added_and_removed_evidence(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import _named_counter_reason
 
@@ -117,10 +133,10 @@ class NotificationMessageRoleTests(unittest.TestCase):
                 {"kind": kind, "evidence": [{"evidence": {"ruleId": other}}]}]}
 
         added = [change(trend, rate, "counter-added"), change(rate, trend, "counter-added")]
-        self.assertIn("금리가 주가 하락의 원인으로 확인된 것은 아닙니다", _named_counter_reason(added, current))
+        self.assertIn("‘금리 상승과 주가 하락’이 함께 확인돼", _named_counter_reason(added, current))
         self.assertEqual("", _named_counter_reason(added, {}))
         removed = [change(rate, trend, "counter-removed")]
-        self.assertIn("반대되던 ‘주가 상승세’ 신호", _named_counter_reason(removed, {}))
+        self.assertIn("‘주가 상승세’ 신호가 이번 판단에서 빠졌습니다", _named_counter_reason(removed, {}))
 
     def test_current_data_survives_producer_queue_and_final_template_without_live_reads(self):
         coverage = {
@@ -241,9 +257,12 @@ class NotificationMessageRoleTests(unittest.TestCase):
         sections = {key: rows for key, _, rows in summary["sections"]}
         self.assertIn("체결강도 120 · 기준 110 이상 · 충족 (이전 알림 100)", " ".join(sections["decision-impact"]))
         self.assertNotIn("-15%", " ".join(sections["decision-impact"]))
-        self.assertIn("지지 근거 추가", " ".join(sections["changed-rules"]))
+        self.assertIn("판단에 쓰인 조건 추가", " ".join(sections["changed-rules"]))
         self.assertEqual(frozen, packet)
         text = typedb_observation_telegram_message(context)
+        self.assertIn(summary["checkTitle"], text.splitlines()[0])
+        self.assertTrue(summary["checkTitle"].endswith("확인하세요"))
+        self.assertIn(summary["checkTitle"], context["customerInvestmentDetailDocument"]["headline"])
         self.assertNotIn("외국인: 순매도", text)
         self.assertIn("외국인: 순매도", context["customerInvestmentDetailText"])
 
@@ -270,7 +289,7 @@ class NotificationMessageRoleTests(unittest.TestCase):
         packet["current"]["rules"] = [rules[0]]
         packet["customerEvents"][0]["changeKind"] = "support-removed"
         summary = compact_rulebox_summary(packet)
-        self.assertIn("체결 확대 조건 · 지지 근거 제외", str(summary["focusContract"]["changedRules"]))
+        self.assertIn("체결 확대 조건 · 이번 판단에서 빠짐", str(summary["focusContract"]["changedRules"]))
 
 
 if __name__ == "__main__":

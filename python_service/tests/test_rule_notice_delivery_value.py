@@ -57,7 +57,7 @@ class RuleNoticeDeliveryValueTests(TestCase):
         event = {'changeKind': 'counter-removed', 'evidenceChanges': [{'kind': 'counter-removed', 'evidence': [
             {'change': 'removed', 'evidence': {'ruleId': 'graph.flow.price_up_smart_money_outflow.divergence.v1.current-flow.v3'}}]}]}
         reason = evidence_removal_reason([event], {'proofIdentityVerified': True})
-        self.assertIn('외국인·기관 순매도 추정 신호가 이번 판단의 반대 근거에서 빠졌습니다', reason)
+        self.assertIn('외국인·기관 순매도 추정 신호’가 이번 판단에서 빠졌습니다', reason)
         self.assertIn('순매수 전환이나 수급 개선을 확인한 것은 아닙니다', reason)
         self.assertFalse(evidence_removal_reason([{**event, 'symbol': 'OTHER'}],
                          {'proofIdentityVerified': True, 'symbol': 'TEST'}))
@@ -241,8 +241,8 @@ class RuleNoticeDeliveryValueTests(TestCase):
         result = compact_rulebox_summary(packet)
         sections = {key: ' '.join(rows) for key, _, rows in result['sections']}
         self.assertIn('판단을 보류', result['lead'])
-        self.assertIn('반대 근거 일부가 이번 비교에서 빠졌습니다', sections['notification-purpose'])
-        self.assertIn('시장 상황이 개선됐다는 뜻은 아닙니다', sections['notification-purpose'])
+        self.assertIn('이전 판단에서 주의하던 조건 일부가 이번 비교에서 빠졌습니다', sections['notification-purpose'])
+        self.assertIn('시장 상황이 좋아졌는지는 새 자료에서 확인해야 합니다', sections['notification-purpose'])
         self.assertIn('새로 정해진 매매 대응은 없습니다', sections['decision-basis'])
         for repeated in ('검증 중인 관찰', '추가매수를 중단', '추가매수 제한은 유지', '회복·상승 조건과 약화·하락'):
             self.assertNotIn(repeated, ' '.join(sections.values()))

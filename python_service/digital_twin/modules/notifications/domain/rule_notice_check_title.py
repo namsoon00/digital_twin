@@ -1,0 +1,84 @@
+"""Write a check the reader can make from the same frozen rule notice."""
+
+from digital_twin.modules.reasoning.contracts import condition_execution_proven, rule_notice_execution_proven
+
+from .composed_rule_presentation import number_boundary, number_name
+from .observation_market_snapshot import numeric, snapshot_facts
+from .relation_change_presentation import FIELDS, OPERATORS
+from .relation_notice_focus import SCOPE, notice_rule_ids
+
+
+_DETAIL_CHECK = "달라진 조건과 기준을 확인하세요"
+_DATA_CHECK = "판단에 필요한 자료가 갱신됐는지 확인하세요"
+
+
+def _check_sentence(text):
+    text = text.strip().rstrip(".")
+    if text.startswith("직전 알림 기준: "):
+        return ""
+    for prefix in ("다음 시세에서도 ", "다음 시세에서 ", "새 시세에서 ", "새 자료에서 "):
+        text = text.removeprefix(prefix)
+    for ending in (" 확인합니다", " 확인해야 합니다", " 살펴봅니다", " 계속 지켜봅니다", " 봅니다"):
+        if text.endswith(ending):
+            text = text.removesuffix(ending) + " 확인하세요"
+            break
+    if text.endswith(("는지", "인지")):
+        text += " 확인하세요"
+    if text.endswith("여부"):
+        text += "를 확인하세요"
+    if (len(text) <= 64 and text.endswith("확인하세요") and "상세 근거" not in text
+            and not any(generic in text for generic in ("조건을 다시", "판단에 쓰인 조건", "같은 시장 조건", "기준을 다시"))):
+        return text
+    return ""
+
+
+def _threshold_title(field, target, operator, currency):
+    name = number_name(field)
+    particle = "이" if (ord(name[-1]) - ord("가")) % 28 else "가"
+    return name + particle + " " + number_boundary(field, target, operator, currency) + "인지 확인하세요"
+
+
+def _confirmed_condition_title(current, events):
+    changed = {rid for event in events if event.get("changeKind") in {"observed", "reactivated", "support-added", "counter-added"}
+               for rid in notice_rule_ids(event)}
+    facts = snapshot_facts(current)
+    currency = facts.get("currency") or ("USD" if current.get("market") == "US" else "KRW")
+    for rule in current.get("rules") or []:
+        if (rule.get("id") not in changed or not rule_notice_execution_proven(rule)
+                or rule.get("referenceOnly") or rule.get("evidenceUsableForJudgement") is False):
+            continue
+        for condition in rule.get("conditions") or []:
+            field, operator = condition.get("field"), condition.get("operator")
+            target = numeric((condition.get("resolvedThreshold") or {}).get("value"))
+            if (field in FIELDS and operator in OPERATORS and target is not None
+                    and numeric(condition.get("observedValue")) is not None and condition_execution_proven(condition)
+                    and condition.get("judgementEvidenceUsable") is not False
+                    and condition.get("freshnessStatus") not in {"stale", "expired", "missing", "unknown"}):
+                return _threshold_title(field, target, operator, currency)
+    return ""
+
+
+def rule_notice_check_title(summary, packet):
+    events = packet.get("customerEvents") or []
+    if not events:
+        return ""
+    current = packet.get("current") or {}
+    if (current.get("proofIdentityVerified") is not True or not all(current.get(k) for k in SCOPE)
+            or any(k in e and e[k] != current[k] for e in events for k in SCOPE)):
+        return _DATA_CHECK
+    contract = summary.get("evidenceContract") or {}
+    if contract.get("status") == "partial":
+        return _DATA_CHECK
+    for row in contract.get("measurements") or []:
+        if row["role"] == "cause":
+            return _threshold_title(row["field"], row["threshold"], row["operator"], contract["currency"])
+    # Start with checks for the rules that caused the alert. Continuing rules
+    # and the broader document remain available in their own sections.
+    rows = [item for group in summary.get("ruleChecks") or [] if group["trigger"] for item in group["checks"]]
+    rows += [item for key, _, checks in summary["sections"] if key == "next-check-contract" for item in checks]
+    return (next((title for row in rows if (title := _check_sentence(row))), "")
+            or _confirmed_condition_title(current, events) or _DETAIL_CHECK)
+
+
+def rule_notice_headline(check_title, subject):
+    return "🔗 " + (subject + " · " if subject else "") + check_title

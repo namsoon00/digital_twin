@@ -92,9 +92,14 @@ def relation_signal_presentation(packet, account_id, symbol):
     return direction, "매매 검토 후보: " + candidates + " · 최종 판단: " + final
 
 
-def signal_header(body, *, direction="neutral", decision=""):
+def signal_header(body, *, direction="neutral", decision="", keep_title=False):
     if not body:
         return body
+    heading, separator, remainder = body.partition("\n\n")
+    prefix = ""
+    if keep_title and separator and heading.removeprefix("<b>").startswith("🔗 "):
+        prefix = heading + separator
+        body = remainder
     first, sep, rest = body.partition("\n")
     if sep and first in _HEADINGS:
         if rest.startswith("매매 검토 후보: "):
@@ -103,7 +108,7 @@ def signal_header(body, *, direction="neutral", decision=""):
     lines = ["근거 방향: " + _LABELS[direction]]
     if decision:
         lines.append(decision)
-    return "\n".join(lines) + "\n\n" + body
+    return prefix + "\n".join(lines) + "\n\n" + body
 
 
 def apply_investment_notice_signal(body, message_type, context, account_id):
@@ -111,7 +116,8 @@ def apply_investment_notice_signal(body, message_type, context, account_id):
         unverified = (context.get("finalRuleEvidenceQuality") or {}).get("status") == "unverified"
         direction, decision = relation_signal_presentation(
             None if unverified else context.get("relationChangeEvidence"), account_id, context.get("symbol"))
-        return signal_header(body, direction=direction, decision=decision)
+        return signal_header(body, direction=direction, decision=decision,
+                             keep_title=bool((context.get("ruleboxNotificationSummary") or {}).get("checkTitle")))
     if message_type == PAPER_STUDY_REPORT:
         return signal_header(body)
     return body

@@ -60,13 +60,18 @@ def evidence_removal_reason(events, current):
     ids = {item["ruleId"] for event in events for change in event.get("evidenceChanges") or []
            if change.get("kind") == kind for row in change.get("evidence") or []
            if row.get("change") == "removed" and (item := row.get("evidence") or {}).get("ruleId")}
-    role = "반대" if kind == "counter-removed" else "지지"
     signal, caveat = REMOVED_SIGNALS.get(next(iter(ids)) if len(ids) == 1 else "", ("", ""))
     if signal:
-        return "기존 " + signal + "가 이번 판단의 " + role + " 근거에서 빠졌습니다. " + caveat
+        return "이전에 확인한 ‘" + signal + "’가 이번 판단에서 빠졌습니다. " + caveat
     if kind == "counter-removed":
-        return "이전 판단의 반대 근거 일부가 이번 비교에서 빠졌습니다. 시장 상황이 개선됐다는 뜻은 아닙니다."
-    return "이전 판단을 뒷받침하던 근거 일부가 이번 비교에서 빠졌습니다. 시장 상황이 악화됐다는 뜻은 아닙니다."
+        return "이전 판단에서 주의하던 조건 일부가 이번 비교에서 빠졌습니다. 시장 상황이 좋아졌는지는 새 자료에서 확인해야 합니다."
+    return "이전 판단에 사용한 조건 일부가 이번 비교에서 빠졌습니다. 어떤 조건이 달라졌는지 아래에서 확인하세요."
+
+
+def plain_change_state(state):
+    labels = {"반대 근거 추가": "다시 살펴볼 조건 확인", "반대 근거 제외": "이번 판단에서 빠짐",
+              "지지 근거 추가": "판단에 쓰인 조건 추가", "지지 근거 제외": "이번 판단에서 빠짐"}
+    return " · ".join(dict.fromkeys(labels.get(value.strip(), value.strip()) for value in state.split("·")))
 
 
 def rule_display_name(rule, fallback="연결된 조건"):
@@ -114,7 +119,7 @@ def _role(event, rid, kinds, brief):
         if len(names) == 1:
             return names[0] + "에 신중할 근거"
         topic, _ = hypothesis_words(hypothesis)
-        return "‘" + topic + "’을 다시 살펴볼 근거" if topic != "관찰 가설" else "기존 판단에 반대되는 근거"
+        return "‘" + topic + "’을 다시 살펴볼 근거" if topic != "관찰 가설" else "앞선 판단을 다시 살펴볼 조건"
     if kinds & {"counter-removed", "support-removed", "invalidated", "expired", "mixed-evidence"}:
         return ""
     if "counter-added" in kinds:
@@ -212,7 +217,7 @@ def changed_rule_rows(packet):
             short_name = rule_display_name(rule, label)
             rows.append({"ruleId": rid, "eventId": event.get("eventId"), "state": own_state, "role": role,
                          "label": label, "meaning": meaning,
-                         "text": str(short_name) + " · " + own_state + (" — " + meaning if meaning else "")})
+                         "text": str(short_name) + " · " + plain_change_state(own_state) + (" — " + meaning if meaning else "")})
     return rows
 
 

@@ -98,7 +98,7 @@ class RuleNotificationIntentTests(unittest.TestCase):
         text = typedb_observation_telegram_message(ctx)
         purpose = ctx['customerInvestmentDocument']['sections'][0]['rows'][0]
         self.assertIn('반등 실패 가능성', purpose)
-        self.assertIn('반대되는 근거가 추가', purpose)
+        self.assertIn('다시 살펴볼 시장 조건이 추가', purpose)
         self.assertNotIn('상대 강세', purpose)
         self.assertIn('관리 제한·대응 후보는 같습니다', ctx['customerInvestmentDetailText'])
         self.assertIn('추가매수 제한이 적용돼 있습니다', text)
@@ -174,7 +174,7 @@ class RuleNotificationIntentTests(unittest.TestCase):
         updated = packet_for(ctx, prior)
         self.assertEqual('updated', updated['customerEvents'][0]['policyState'])
         text = typedb_observation_telegram_message(ctx)
-        self.assertIn('관리 기준 점검', text)
+        self.assertIn('평가 수익률이 -16% 이하인지 확인하세요', text.splitlines()[0])
         self.assertEqual('passed', ctx['customerInvestmentDocumentQuality']['status'])
 
     def test_policy_release_requires_fresh_explicit_negative_proof(self):

@@ -149,6 +149,30 @@ def _meaning(rule, event):
     return "이 변화는 " + explanation + "을 살펴볼 때 함께 확인합니다." if topic != "관찰 가설" else ""
 
 
+def _removed_rule_label(current, event, rule_id):
+    if (event.get("changeKind") not in {"support-removed", "counter-removed"}
+            or not any(row.get("ruleId") == rule_id and row.get("comparison") == "verified"
+                       for row in event.get("ruleComparisons") or [])
+            or current.get("proofIdentityVerified") is not True
+            or any(not current.get(key) or (key in event and event[key] != current[key]) for key in SCOPE)):
+        return ""
+    names = set()
+    subject = str(snapshot_facts(current).get("name") or "").strip()
+    for change in event.get("evidenceChanges") or []:
+        if change.get("kind") != event["changeKind"]:
+            continue
+        for row in change.get("evidence") or []:
+            evidence = row.get("evidence") or {}
+            label = evidence.get("label")
+            if row.get("change") == "removed" and evidence.get("ruleId") == rule_id and isinstance(label, str):
+                label = label.strip().removesuffix(" · 모델 신호")
+                if subject:
+                    label = label.removeprefix(subject + " · ")
+                if label and label != rule_id:
+                    names.add(label)
+    return next(iter(names)) if len(names) == 1 else ""
+
+
 def changed_rule_rows(packet):
     current = packet.get("current") or {}
     rules = {row.get("id"): row for snapshot in (packet.get("previous") or {}, current)
@@ -171,7 +195,9 @@ def changed_rule_rows(packet):
                 continue
             seen.add((rid, own_state))
             rule = rules.get(rid) or {}
-            label = rule.get("label") or event.get("ruleLabel")
+            label = rule.get("label")
+            if not label or label == rid:
+                label = _removed_rule_label(current, event, rid) or event.get("ruleLabel")
             # Unknown internal IDs remain in the audit packet, not the prose.
             if not label or label == rid:
                 label = "연결된 조건"

@@ -932,6 +932,38 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         relationship["opposingDirections"] = True
         self.assertIn("서로 반대되는 근거", compact_rulebox_summary(packet)["lead"])
 
+    def test_removed_rule_uses_frozen_label_only_for_a_verified_scoped_comparison(self):
+        from digital_twin.modules.notifications.domain.relation_notice_focus import changed_rule_rows
+
+        packet = observation_packet()
+        packet["current"]["facts"].append({"id": "name", "value": "Nvidia"})
+        removed = "graph.test.removed.v1"
+        change = {"change": "removed", "evidence": {
+            "ruleId": removed, "label": "Nvidia · 이동평균 이상과 순매수 확인 · 모델 신호",
+        }}
+        event = packet["customerEvents"][0]
+        event.update(changeKind="support-removed",
+                     evidenceChanges=[{"kind": "support-removed", "evidence": [change]}],
+                     ruleComparisons=[{"ruleId": removed, "comparison": "verified"}])
+        before = deepcopy(packet)
+        row, = changed_rule_rows(packet)
+        self.assertEqual(removed, row["ruleId"])
+        self.assertEqual("이동평균 이상과 순매수 확인", row["label"])
+        self.assertEqual("지지 근거 제외", row["state"])
+        self.assertEqual(before, packet)
+        for mutation in ("wrong-scope", "unverified", "conflicting-label"):
+            candidate = deepcopy(packet)
+            altered = candidate["customerEvents"][0]
+            if mutation == "wrong-scope":
+                altered["accountId"] = "another-account"
+            elif mutation == "unverified":
+                altered["ruleComparisons"][0]["comparison"] = "unverified"
+            else:
+                altered["evidenceChanges"][0]["evidence"].append({
+                    **change, "evidence": {**change["evidence"], "label": "다른 규칙 이름"},
+                })
+            self.assertEqual("연결된 조건", changed_rule_rows(candidate)[0]["label"], mutation)
+
     def test_relative_counter_reason_shows_scoped_comparison_without_changing_rule_roles(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 

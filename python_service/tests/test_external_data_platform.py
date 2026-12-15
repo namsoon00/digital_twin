@@ -682,8 +682,18 @@ class ExternalDataPlatformTest(unittest.TestCase):
         requested = []
 
         def fetcher(url, _headers, _timeout):
-            requested.append(url)
-            index_name = "코스피" if len(requested) == 1 else "코스닥"
+            request = urllib.parse.urlsplit(url)
+            self.assertEqual("https", request.scheme)
+            self.assertEqual("apis.data.go.kr", request.netloc)
+            self.assertEqual(
+                "/1160100/GetMarketIndexInfoService_V2/getStockMarketIndex_V2",
+                request.path,
+            )
+            query = urllib.parse.parse_qs(request.query)
+            self.assertEqual(["json"], query["resultType"])
+            self.assertEqual(["1"], query["pageNo"])
+            index_name, = query["idxNm"]
+            requested.append(index_name)
             close = "3500.1" if index_name == "코스피" else "980.4"
             return {
                 "response": {
@@ -714,6 +724,7 @@ class ExternalDataPlatformTest(unittest.TestCase):
         )
         result = adapter.fetch(job, {"publicDataPortalServiceKey": "configured"})
 
+        self.assertEqual(["코스피", "코스닥"], requested)
         self.assertEqual("global", result.subject_key)
         self.assertEqual({"KOSPI", "KOSDAQ"}, set(result.payload["marketIndices"]))
         self.assertEqual(3500.1, result.payload["marketIndices"]["KOSPI"]["close"])

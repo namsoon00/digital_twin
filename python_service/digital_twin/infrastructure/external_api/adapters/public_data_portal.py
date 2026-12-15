@@ -22,7 +22,7 @@ PUBLIC_DATA_SECURITY_MASTER_ENDPOINT = (
 )
 PUBLIC_DATA_SECURITY_MASTER_PAGE = "https://www.data.go.kr/data/15094775/openapi.do"
 PUBLIC_DATA_MARKET_INDEX_ENDPOINT = (
-    "https://apis.data.go.kr/1160100/service/GetMarketIndexInfoService/getStockMarketIndex"
+    "https://apis.data.go.kr/1160100/GetMarketIndexInfoService_V2/getStockMarketIndex_V2"
 )
 PUBLIC_DATA_MARKET_INDEX_PAGE = "https://www.data.go.kr/data/15094807/openapi.do"
 PUBLIC_DATA_PROVIDER_LABEL = "금융위원회·공공데이터포털"

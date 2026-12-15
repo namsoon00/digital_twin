@@ -195,7 +195,7 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         self.assertEqual("entry-wait-released", stored["customerEvents"][0]["changeKind"])
         self.assertFalse(stored["current"]["hypotheses"])
         synopsis = str(compact_rulebox_summary(stored)["sections"])
-        self.assertIn("$101 → 현재가 $103", synopsis)
+        self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", synopsis)
         self.assertIn("범위 상단 위", synopsis)
         self.assertIn("$101 → 현재가 $103", str(relation_change_summary(stored)["sections"]))
         job = NotificationJob.create("", message_type="investmentInsight", context={
@@ -207,7 +207,7 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         self.assertIn("어느 한 이동평균의 범위 안에 있으면 대기하고, 모든 범위를 벗어나면 해제", body)
         self.assertIn("평균 대비 -1% ~ +1.5%", body)
         self.assertIn("고평가·저평가를 판단하지 않습니다", body)
-        self.assertIn("$101 → 현재가 $103", body)
+        self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", body)
         for expected in ("5일 평균 기준 $99 ~ $101.5 · 범위 상단 위",
                          "20일 평균 기준 $103.95 ~ $106.57 · 범위 하단 아래",
                          "60일 평균 기준 $99 ~ $101.5 · 범위 상단 위"):
@@ -219,6 +219,14 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         self.assertFalse(packet(released, same_subject)["eligible"])
         mixed_receipt = {**first_receipt, "symbol": "TSLA"}
         self.assertFalse(packet(released, mixed_receipt)["eligible"])
+
+        intervening = deepcopy(first_receipt)
+        intervening.update(receiptJobId="later-relation-receipt", deliveredAt="2026-12-01T15:01:00Z")
+        intervening["entryWaitEvaluation"]["price"] = 100
+        later = packet(released, intervening)
+        sections = str(compact_rulebox_summary(later)["sections"])
+        self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", sections)
+        self.assertNotIn("$100 → 현재가 $103", sections)
 
     def test_candidate_and_final_admission_are_bound_to_the_wait_and_receipt(self):
         first = captured_state(101, FIRST)

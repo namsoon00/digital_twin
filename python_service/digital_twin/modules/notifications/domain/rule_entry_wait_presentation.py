@@ -44,8 +44,9 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
              "현재가, " + str(band["days"]) + "일 대기 범위 " + {"above": "상단 위", "below": "하단 아래"}[band["position"]])
     price = price_money(current["price"], current["currency"])
     quote = "현재가 " + price
+    prior_notice = "직전 대기 해제 알림" if applied else "직전 대기 적용 알림"
     if prior and level in prior["bands"]:
-        quote = "이전 알림 " + price_money(prior["price"], prior["currency"]) + " → " + quote
+        quote = prior_notice + " 기준가 " + price_money(prior["price"], prior["currency"]) + " → " + quote
     bands_by_period = sorted(current["bands"], key=lambda name: current["bands"][name]["days"])
     if applied:
         quote += " · " + str(band["days"]) + "일 평균 대비 " + decimal(band["distance"], signed=True) + "%"
@@ -58,13 +59,13 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
         if name == level and name in prior.get("bands", {}):
             prior_range = _band_text(prior, name)
             if prior_range != current_range:
-                row += " (이전 " + prior_range + ")"
+                row += " (" + prior_notice + ": " + prior_range + ")"
         band_rows[name] = row
     periods = "·".join(str(current["bands"][name]["days"]) for name in bands_by_period)
     lead = ("현재가가 대기 범위 안에 있어 이동평균 기준으로는 매수 대기입니다." if applied
             else "새 시세가 " + periods + "일 평균의 대기 범위를 모두 벗어나 매수 대기 조건이 해제됐습니다.")
-    reason = ("이전 알림과 비교해 매수 대기 조건이 다시 적용됐습니다." if applied
-              else "이전 알림에 적용된 매수 대기 조건이 이번 시세에서 해제됐습니다.")
+    reason = ("직전 대기 해제 알림 이후, 이번 시세에서 매수 대기 조건이 다시 적용됐습니다." if applied
+              else "직전 대기 적용 알림에서 확인된 조건이 이번 시세에서 해제됐습니다.")
     if not prior:
         reason = "이번 시세에서 매수 대기 조건을 확인했습니다. 이전 대기 상태를 비교할 기록은 없습니다."
     impact = _decision_context(current, snapshot, prior, previous) + " 이 규칙은 고평가·저평가를 판단하지 않습니다."

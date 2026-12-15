@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from digital_twin.modules.ai_orchestration.contracts import verify_portfolio_report, portfolio_report_digest
 from ..domain.notification.presentation import NOTIFICATION_KINDS
+from ..domain.investment_notice_signal import signal_header
 
 VERSION = "ai-report-summary-v1"
 
@@ -60,11 +61,12 @@ def report_summary(report):
     return value
 
 
-def render_ai_report(value):
+def render_ai_report(value, *, include_signal=True):
     if (value.get("version") != VERSION or value.get("requestedByOwner") is not True
             or portfolio_report_digest({k: v for k, v in value.items() if k != "summaryHash"}) != value.get("summaryHash")):
         raise ValueError("요청 보고서의 저장된 요약이 일치하지 않습니다.")
-    return html.escape(value["body"], quote=False)
+    body = html.escape(value["body"], quote=False)
+    return signal_header(body) if include_signal else body
 
 
 def analysis_summary(report):

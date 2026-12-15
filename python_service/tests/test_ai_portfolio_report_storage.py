@@ -93,12 +93,13 @@ class PortfolioReportStorageTests(unittest.TestCase):
         self.assertEqual("delivered", self.publish.status(report)["status"])
         # A fresh whole-portfolio report needs BOTH the summary and file receipt.
         from test_ai_portfolio_analysis import completed_fixture
-        from digital_twin.modules.notifications.application.ai_report_message import report_summary
+        from digital_twin.modules.notifications.application.ai_report_message import report_summary, render_ai_report
         full = completed_fixture(); full["accountId"] = "report-test"
         full["contentHash"] = digest({k: v for k, v in full.items() if k != "contentHash"})
         full = self.store.save_once(full)
         full_job = self.queue.get(self.publish(full)["jobId"])
         full_body = NotificationRenderingService().render(full_job)
+        self.assertEqual("근거 방향: 방향 없음", full_body.splitlines()[0])
         full_artifact = full_job.context["aiPortfolioReport"]
         proof = {**audit, "renderedMessage": full_body, "messageSha256": hashlib.sha256(full_body.encode()).hexdigest(),
             "aiPortfolioReport": {k: full_artifact[k] for k in ("version", "reportId", "reportHash", "summaryHash")}}
@@ -106,6 +107,11 @@ class PortfolioReportStorageTests(unittest.TestCase):
         self.queue.complete_delivery_attempt(full_job, receipt, True, metadata=proof)
         self.assertNotEqual("delivered", self.publish.status(full)["status"])
         proof.update(documentReceiptVerified=True, documentSha256=full_artifact["document"]["sha256"])
+        self.queue.complete_delivery_attempt(full_job, receipt, True, metadata=proof)
+        self.assertEqual("delivered", self.publish.status(full)["status"])
+        old_body = render_ai_report(full_artifact, include_signal=False)
+        self.assertNotEqual(full_body, old_body)
+        proof.update(renderedMessage=old_body, messageSha256=hashlib.sha256(old_body.encode()).hexdigest())
         self.queue.complete_delivery_attempt(full_job, receipt, True, metadata=proof)
         self.assertEqual("delivered", self.publish.status(full)["status"])
 

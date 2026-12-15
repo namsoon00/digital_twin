@@ -1,0 +1,117 @@
+"""Present the direction of changed evidence, not a new investment decision."""
+
+from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
+
+from .investment_notice_change import DecisionView
+from .message_types import INVESTMENT_INSIGHT, PAPER_STUDY_REPORT
+from .relation_notice_focus import SCOPE
+from .rule_event_presentation import ACTION_LABELS
+
+
+_UP, _DOWN = "buy-favorable", "sell-trim-favorable"
+_LABELS = {
+    _UP: "매수에 우호적",
+    _DOWN: "매도·축소 쪽 위험 근거",
+    "mixed": "매수 우호 근거와 하락 위험 혼재",
+    "neutral": "방향 없음",
+}
+_HEADINGS = tuple("근거 방향: " + label for label in _LABELS.values())
+_BUY = {"BUY", "ADD"}
+_SELL = {"SELL", "TRIM"}
+_CONFIRMED = {"observed", "reactivated", "support-added", "counter-added", "mixed-evidence"}
+
+
+def _scoped_snapshot(packet, account_id, symbol):
+    if not isinstance(packet, dict):
+        return {}
+    current = packet.get("current") or {}
+    events = packet.get("customerEvents") or []
+    if (not isinstance(current, dict) or current.get("proofIdentityVerified") is not True
+            or not account_id or current.get("accountId") != account_id or (symbol and current.get("symbol") != symbol)
+            or not all(current.get(k) for k in SCOPE) or not events
+            or any(not isinstance(e, dict) or any(k in e and e[k] != current[k] for k in SCOPE) for e in events)):
+        return {}
+    return current
+
+
+def _changed_evidence_ids(events):
+    for event in events:
+        kind = event.get("changeKind")
+        if (event.get("eligible") is not True or event.get("purpose") != "hypothesis-evidence"
+                or event.get("active") is False or kind not in _CONFIRMED
+                or any(event.get(k) for k in ("contextState", "policyState", "entryWaitState", "outcome", "strategyPhases"))):
+            continue
+        changes = event.get("evidenceChanges") or []
+        if changes or kind in {"counter-added", "mixed-evidence"}:
+            yield from (evidence["ruleId"] for change in changes
+                        if change.get("kind") in {"support-added", "counter-added"}
+                        for row in change.get("evidence") or []
+                        if row.get("change") == "added" and (evidence := row.get("evidence") or {}).get("ruleId"))
+        else:
+            yield from event.get("sourceRuleIds") or []
+
+
+def _rule_direction(row, *, explicit_action):
+    if row.get("ruleKind") not in {"predictive-hypothesis", "predictive"}:
+        return ""
+    role, relation, effect = (row.get(k) for k in ("evidenceRole", "relationType", "decisionEffect"))
+    # A restriction on buying is not itself a sell signal; check the
+    # authored effect, never the action enumerated by a restriction.
+    action = row.get("action") if explicit_action else None
+    if role == "support" and ((action in _BUY and effect == "support")
+                               or (not action and relation == "HAS_INFERRED_SUPPORT")):
+        return _UP
+    if role == "risk" and ((action in _SELL and effect in {"constrain", "support"})
+                            or relation == "HAS_INFERRED_RISK"):
+        return _DOWN
+    return ""
+
+
+def relation_signal_presentation(packet, account_id, symbol):
+    current = _scoped_snapshot(packet, account_id, symbol)
+    view = DecisionView.read(current) if current else None
+    if view is None:
+        return "neutral", ""
+    ids = set(_changed_evidence_ids(packet["customerEvents"]))
+    proven = {rule["id"] for rule in current.get("rules") or [] if rule.get("id") in ids
+              and rule.get("matched") is True and rule.get("evidenceUsableForJudgement") is True
+              and not rule.get("referenceOnly") and rule_notice_execution_proven(rule)
+              and (rule.get("claimContract") or {}).get("claimType") == "market-hypothesis"
+              and (rule.get("claimContract") or {}).get("ruleId") == rule["id"]}
+    brief = current["decisionBrief"]
+    directions = set()
+    for group in ("candidates", "unavailableCandidates", "checks"):
+        for row in brief.get(group) or []:
+            excluded = set(row.get("exclusionReasons") or [])
+            if (row.get("ruleId") in proven and not excluded & {"unusable-rule-evidence", "reference-only-rule"}
+                    and (direction := _rule_direction(row, explicit_action=group != "checks"))):
+                directions.add(direction)
+    direction = "mixed" if len(directions) > 1 else next(iter(directions), "neutral")
+    candidates = "·".join(ACTION_LABELS[a] for a in view.visible()) or "없음"
+    final = "매수·매도 결정 없음" if view.final == "NO_ACTION" else ACTION_LABELS[view.final]
+    return direction, "매매 검토 후보: " + candidates + " · 최종 판단: " + final
+
+
+def signal_header(body, *, direction="neutral", decision=""):
+    if not body:
+        return body
+    first, sep, rest = body.partition("\n")
+    if sep and first in _HEADINGS:
+        if rest.startswith("매매 검토 후보: "):
+            rest = rest.partition("\n")[2]
+        body = rest.lstrip("\n")
+    lines = ["근거 방향: " + _LABELS[direction]]
+    if decision:
+        lines.append(decision)
+    return "\n".join(lines) + "\n\n" + body
+
+
+def apply_investment_notice_signal(body, message_type, context, account_id):
+    if message_type == INVESTMENT_INSIGHT:
+        unverified = (context.get("finalRuleEvidenceQuality") or {}).get("status") == "unverified"
+        direction, decision = relation_signal_presentation(
+            None if unverified else context.get("relationChangeEvidence"), account_id, context.get("symbol"))
+        return signal_header(body, direction=direction, decision=decision)
+    if message_type == PAPER_STUDY_REPORT:
+        return signal_header(body)
+    return body

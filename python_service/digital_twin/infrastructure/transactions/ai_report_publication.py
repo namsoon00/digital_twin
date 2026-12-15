@@ -71,7 +71,7 @@ class AIReportPublication:
                         expected = report_summary(report)
                         if (data.get("documentReceiptVerified") is not True or data.get("documentSha256") != expected["document"]["sha256"]
                                 or identity.get("summaryHash") != expected["summaryHash"]
-                                or data["renderedMessage"] != render_ai_report(expected)):
+                                or data["renderedMessage"] not in (render_ai_report(expected), render_ai_report(expected, include_signal=False))):
                             continue
                     return {"status": "delivered", "jobId": job_id, "deliveredAt": attempt["completed_at"],
                             "receiptVerified": True, "deliveryRoute": route}

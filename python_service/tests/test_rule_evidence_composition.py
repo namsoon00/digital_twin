@@ -932,6 +932,60 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         relationship["opposingDirections"] = True
         self.assertIn("서로 반대되는 근거", compact_rulebox_summary(packet)["lead"])
 
+    def test_notice_direction_is_scoped_to_the_changed_evidence_and_not_selected_action(self):
+        from digital_twin.modules.notifications.domain.investment_notice_signal import (
+            apply_investment_notice_signal, relation_signal_presentation,
+        )
+
+        packet = observation_packet()
+        current = packet["current"]
+        active, risk = current["rules"]
+        for rule in current["rules"]:
+            rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": rule["id"]})
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", candidateActions=[],
+                     finalActionSelected=False, action="NO_ACTION",
+                     checks=[{"ruleId": active["id"], "ruleKind": "predictive-hypothesis",
+                              "relationType": "HAS_INFERRED_SUPPORT", "evidenceRole": "support",
+                              "decisionEffect": "defer"}],
+                     candidates=[{"ruleId": risk["id"], "ruleKind": "predictive-hypothesis",
+                                  "action": "TRIM", "evidenceRole": "risk", "decisionEffect": "constrain"}])
+        event = packet["customerEvents"][0]
+        event.update(sourceRuleIds=[active["id"]], eligible=True, changeKind="reactivated")
+        context = {"relationChangeEvidence": packet, "symbol": "NVDA"}
+        before = deepcopy(packet)
+        def header(body="기존 메시지"):
+            return apply_investment_notice_signal(body, "investmentInsight", context, "account-1")
+        text = header()
+        self.assertEqual(["근거 방향: 매수에 우호적", "매매 검토 후보: 없음 · 최종 판단: 매수·매도 결정 없음"], text.splitlines()[:2])
+        self.assertEqual(text, header(text))
+        self.assertEqual(before, packet)
+
+        addition = {"kind": "counter-added", "evidence": [
+            {"change": "added", "evidence": {"ruleId": risk["id"]}},
+        ]}
+        event.update(changeKind="counter-added", evidenceChanges=[addition])
+        brief["candidateActions"] = ["TRIM"]
+        self.assertEqual("근거 방향: 매도·축소 쪽 위험 근거", header().splitlines()[0])
+        self.assertIn("매매 검토 후보: 일부 축소 · 최종 판단: 매수·매도 결정 없음", header())
+        brief.update(finalActionSelected=True, action="HOLD")
+        self.assertIn("최종 판단: 보유", header())
+        other = {"kind": "support-added", "evidence": [
+            {"change": "added", "evidence": {"ruleId": active["id"]}},
+        ]}
+        event.update(changeKind="mixed-evidence", evidenceChanges=[addition, other])
+        self.assertIn("혼재", header().splitlines()[0])
+        event.update(changeKind="support-removed")
+        self.assertEqual("근거 방향: 방향 없음", header().splitlines()[0])
+        self.assertIn("검토 후보: 일부 축소", header())
+        event.update(changeKind="reactivated", evidenceChanges=[])
+        active["referenceOnly"] = True
+        self.assertEqual("근거 방향: 방향 없음", header().splitlines()[0])
+        self.assertEqual(("neutral", ""), relation_signal_presentation(packet, "other-account", "NVDA"))
+        event["worldId"] = "other-world"
+        self.assertEqual(("neutral", ""), relation_signal_presentation(packet, "account-1", "NVDA"))
+        self.assertEqual("기존 메시지", apply_investment_notice_signal("기존 메시지", "marketObservation", context, "account-1"))
+
     def test_removed_rule_uses_frozen_label_only_for_a_verified_scoped_comparison(self):
         from digital_twin.modules.notifications.domain.relation_notice_focus import changed_rule_rows
 

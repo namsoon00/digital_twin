@@ -223,6 +223,8 @@ class CentralPublicationStorageTests(unittest.TestCase):
         self.assertEqual({}, self.publication.memory(job.account_id, "TEST"))
         renderer = NotificationRenderingService(context_enricher=Mock(side_effect=AssertionError("must not enrich")))
         message = renderer.render(job)
+        header, _, old_body = message.partition("\n\n")
+        self.assertEqual("근거 방향: 방향 없음", header)
         self.assertIn("최근 관측 가격: 100원", message)
         self.assertNotIn("999원", message)
         self.assertIn("평가 손익률: -9.09%", message)
@@ -231,6 +233,15 @@ class CentralPublicationStorageTests(unittest.TestCase):
         notifier.send.return_value = SimpleNamespace(delivered=True, label="test", reason="", metadata={})
         dispatcher = NotificationDispatchService(self.queue, lambda _: notifier, delivery_guard=self.publication.delivery_guard)
         with patch("digital_twin.infrastructure.settings.runtime_settings", return_value=self.settings):
+            with self.assertRaises(NotificationDeliverySuppressed), self.publication.delivery_guard(job, old_body):
+                self.fail("a fresh send must include its signal header")
+            resumed = deepcopy(job)
+            resumed.context["transportDelivery"] = {"message": old_body, "checkpoint": {"messageIds": ["old-1"]}}
+            self.assertEqual(old_body, renderer.render(resumed))
+            with self.publication.delivery_guard(resumed, old_body):
+                pass
+            with self.assertRaises(NotificationDeliverySuppressed), self.publication.delivery_guard(resumed, old_body + "변경"):
+                self.fail("legacy checkpoint recovery must still verify the exact body")
             dispatcher.deliver(job, {job.account_id: object()}, message)
             with self.assertRaises(NotificationDeliverySuppressed):
                 dispatcher.deliver(job, {job.account_id: object()}, message)

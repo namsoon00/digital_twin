@@ -6,6 +6,7 @@ import hashlib
 from contextlib import nullcontext
 
 from digital_twin.modules.notifications.domain.message_types import AI_CUSTOMER_DELIVERY_MESSAGE_TYPES, AI_RESEARCH_DELIVERY_MESSAGE_TYPES, AI_OBSERVATION_DIAGNOSTIC, ONTOLOGY_REASONING_QUEUE, is_operations_delivery_message_type
+from digital_twin.modules.notifications.domain.investment_notice_signal import apply_investment_notice_signal
 from digital_twin.modules.notifications.domain.notifications import NotificationJob
 from digital_twin.modules.notifications.domain.relation_follow_up import delivery_snapshot
 from digital_twin.modules.notifications.domain.delivery_suppression import NotificationDeliverySuppressed
@@ -81,12 +82,15 @@ class NotificationDispatchService:
         persist_progress = getattr(self.queue, "save_delivery_progress", None) or getattr(self.queue, "update", None)
         progress = dict(context.get("transportDelivery") or {})
         quality = context.get("finalRuleEvidenceQuality") or {}
-        if (not progress.get("message") and not context.get("notificationReplayPreserveOriginal")
-                and (context.get("ruleEvidenceRequired") or (context.get("relationChangeEvidence") or {}).get("customerEvents"))
-                and quality.get("textSha256") != hashlib.sha256(message.encode()).hexdigest()):
-            from .final_rule_evidence import ensure_final_rule_evidence
-            message = ensure_final_rule_evidence(message, context, job.account_id)
-            context["finalRuleEvidenceQuality"]["textSha256"] = hashlib.sha256(message.encode()).hexdigest()
+        if not progress.get("message") and not context.get("notificationReplayPreserveOriginal"):
+            packet = context.get("relationChangeEvidence") or {}
+            if ((context.get("ruleEvidenceRequired") or packet.get("customerEvents"))
+                    and quality.get("textSha256") != hashlib.sha256(message.encode()).hexdigest()):
+                from .final_rule_evidence import ensure_final_rule_evidence
+                message = ensure_final_rule_evidence(message, context, job.account_id)
+            message = apply_investment_notice_signal(message, job.message_type, context, job.account_id)
+            if context.get("finalRuleEvidenceQuality"):
+                context["finalRuleEvidenceQuality"]["textSha256"] = hashlib.sha256(message.encode()).hexdigest()
             job.text = message
         if resumable:
             # Freeze the exact artifact before the first external side effect.

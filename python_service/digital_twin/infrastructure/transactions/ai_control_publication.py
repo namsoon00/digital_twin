@@ -214,7 +214,10 @@ class AIControlPublication:
             if not any(subject["accountId"] == job.account_id and subject["symbol"] == row["symbol"]
                        and subject["worldId"] == packet.get("worldId") for subject in self.subjects()):
                 raise NotificationDeliverySuppressed("현재 관찰 대상에서 제외된 계정 또는 종목입니다.")
-            expected = render_ai_observation(result, sent_at=job.context.get("aiControlRenderedAt", ""), debug_number=notification_debug_number(job.job_id))
+            progress = (job.context or {}).get("transportDelivery") or {}
+            expected = render_ai_observation(result, sent_at=job.context.get("aiControlRenderedAt", ""),
+                debug_number=notification_debug_number(job.job_id),
+                include_signal=not (progress.get("message") and not message.startswith("근거 방향: ")))
             if job.context.get("notificationDisplayTimezone") == "Asia/Seoul":
                 from digital_twin.modules.notifications.domain.display_time import notification_times_kst
                 expected = notification_times_kst(expected)

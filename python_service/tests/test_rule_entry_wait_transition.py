@@ -198,7 +198,7 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", synopsis)
         self.assertIn("범위 상단 위", synopsis)
         self.assertIn("$101 → 현재가 $103", str(relation_change_summary(stored)["sections"]))
-        job = NotificationJob.create("", message_type="investmentInsight", context={
+        job = NotificationJob.create("", account_id="acct", message_type="investmentInsight", context={
             **released, "displayTarget": "Palantir", "relationChangeEvidence": stored,
         })
         NotificationRenderingService.apply_investment_presentation_contract(job)
@@ -213,6 +213,10 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
                          "60일 평균 기준 $99 ~ $101.5 · 범위 상단 위"):
             self.assertIn(expected, body)
         self.assertEqual("passed", job.context["customerInvestmentDocumentQuality"]["status"])
+        final = NotificationRenderingService().render(job)
+        self.assertEqual("근거 방향: 방향 없음", final.splitlines()[0])
+        self.assertNotIn("매매 검토 후보:", final, "no scoped decision was saved for this fixture")
+        self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", final)
         self.assertTrue(rule_dispatch_validity(stored, now=datetime.fromisoformat("2026-12-01T15:04:00+00:00"))["allowed"])
         self.assertFalse(rule_dispatch_validity(stored, now=datetime.fromisoformat("2026-12-01T15:13:00+00:00"))["allowed"])
         same_subject = received(stored)

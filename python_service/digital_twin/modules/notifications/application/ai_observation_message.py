@@ -6,6 +6,7 @@ from digital_twin.modules.ai_orchestration.contracts import observation_subject_
 from digital_twin.modules.ai_orchestration.contracts import observation_judgment_focus
 from digital_twin.modules.reasoning.contracts import quote_clock_assessment, OBSERVATION_QUOTE_KINDS
 from digital_twin.modules.notifications.domain.observation_price_basis import PRICE_PRESENTATION_VERSION, observation_price_basis
+from digital_twin.modules.notifications.domain.investment_notice_signal import signal_header
 from zoneinfo import ZoneInfo
 
 
@@ -44,7 +45,7 @@ def metric(fact, field):
     return label + ": " + figure(fact.get(field), unit, field in {"change24h", "change7d", "changeRate", "profitLossRate", "foreignNetVolume", "institutionNetVolume", "ma5Slope", "ma20Slope", "ma60Slope"})
 
 
-def render_ai_observation(result, *, sent_at="", debug_number=""):
+def render_ai_observation(result, *, sent_at="", debug_number="", include_signal=True):
     packet = result["input"]
     from digital_twin.modules.ai_orchestration.contracts import investment_meaning_presentation
     meaning = investment_meaning_presentation(result)
@@ -243,4 +244,5 @@ def render_ai_observation(result, *, sent_at="", debug_number=""):
               "분석 기준 " + clock_label(result["observedAt"]) + " · 가능한 설명이며 매매 지시가 아닙니다."]
     if sent_at:
         lines.append("발송 " + clock_label(sent_at) + " · " + debug_number)
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    return signal_header(body) if include_signal else body

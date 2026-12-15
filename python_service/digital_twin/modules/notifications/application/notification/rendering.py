@@ -15,6 +15,7 @@ from digital_twin.modules.notifications.domain.context_observation_notifications
 from digital_twin.modules.read_models.contracts import customer_text_quality_issues, enforce_customer_message_quality
 from digital_twin.modules.read_models.contracts import customer_investment_document_from_dict, customer_investment_document_quality, normalized_customer_investment_document
 from digital_twin.modules.notifications.domain.message_types import INVESTMENT_INSIGHT
+from digital_twin.modules.notifications.domain.investment_notice_signal import apply_investment_notice_signal
 from digital_twin.modules.decisions.contracts import NotificationAIValidatedResponse
 from digital_twin.modules.notifications.domain.notification_explanation import INVESTMENT_NOTIFICATION_PRESENTATION_VERSION
 from digital_twin.modules.notifications.domain.notification.presentation import presentation_metadata
@@ -55,6 +56,7 @@ class NotificationRenderingService:
         if not (job.context or {}).get("notificationReplayPreserveOriginal"):
             from .final_rule_evidence import ensure_final_rule_evidence
             rendered = ensure_final_rule_evidence(rendered, job.context, job.account_id)
+            rendered = apply_investment_notice_signal(rendered, job.message_type, job.context, job.account_id)
             rendered = notification_times_kst(rendered)
             if job.context.get("finalRuleEvidenceQuality"):
                 job.context["finalRuleEvidenceQuality"]["textSha256"] = hashlib.sha256(rendered.encode()).hexdigest()

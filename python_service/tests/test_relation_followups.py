@@ -123,6 +123,31 @@ class RelationFollowUpTests(unittest.TestCase):
         problem["marketSessionStatus"] = "closed"
         self.assertFalse(relation_change_evidence(self.context, self.original)["eligible"])
 
+    def test_data_status_header_does_not_promote_internal_candidate(self):
+        from digital_twin.modules.notifications.domain.investment_notice_signal import apply_investment_notice_signal
+
+        summary = "매매 검토 후보: 이번 알림에서 제시하지 않음 · 최종 판단: 매수·매도 결정 없음"
+        change(self.context)
+        interrupted = relation_change_evidence(self.context, self.original)
+        change(self.context, "data-restored", "restored")
+        restored = relation_change_evidence(self.context, receipt(interrupted, "reply-job"))
+        for packet in (interrupted, restored):
+            with self.subTest(reason=packet["reason"]):
+                self.assertTrue(packet["eligible"])
+                context = {**self.context, "relationChangeEvidence": packet, "symbol": packet["current"]["symbol"],
+                           "typedbObservationPublication": {"outcomeKind": "OBSERVATION"},
+                           "decisionPublication": {"outcomeKind": "REVIEW_ONLY"},
+                           "v2DecisionSynthesis": {"graph_candidate_action": "BUY", "execution_action": "NO_ACTION"}}
+                body = typedb_observation_telegram_message(context)
+                annotate = lambda text, scope: apply_investment_notice_signal(text, "investmentInsight", context, scope)
+                rendered = annotate(body, "main")
+                self.assertEqual(["근거 방향: 방향 없음", summary], rendered.splitlines()[:2])
+                self.assertTrue(rendered.endswith(body))
+                self.assertEqual(rendered, annotate(rendered, "main"))
+                self.assertNotIn(summary, annotate(body, "different-account"))
+                context["decisionPublication"] = {"outcomeKind": "ACTIONABLE"}
+                self.assertNotIn(summary, annotate(body, "main"))
+
     def test_delayed_queued_notice_requests_refresh_once_without_delivery(self):
         from unittest.mock import Mock
         from digital_twin.modules.notifications.application.notification.eligibility import NotificationDispatchEligibilityService

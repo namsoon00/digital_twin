@@ -92,6 +92,22 @@ def relation_signal_presentation(packet, account_id, symbol):
     return direction, "매매 검토 후보: " + candidates + " · 최종 판단: " + final
 
 
+def _is_data_only_observation(packet, context, account_id):
+    if not isinstance(packet, dict) or packet.get("eligible") is not True or packet.get("customerEvents"):
+        return False
+    current = packet.get("current") or {}
+    transitions = packet.get("transitions") or []
+    return bool(
+        account_id and account_id == current.get("accountId")
+        and context.get("symbol") and context["symbol"] == current.get("symbol")
+        and (context.get("typedbObservationPublication") or {}).get("outcomeKind") == "OBSERVATION"
+        and (context.get("decisionPublication") or {}).get("outcomeKind") in {"OBSERVATION", "REVIEW_ONLY"}
+        and transitions and all(isinstance(row, dict) and row.get("changeCategory") == "data-availability"
+                                and row.get("changeKind") in {"data-unavailable", "data-restored"}
+                                for row in transitions)
+    )
+
+
 def signal_header(body, *, direction="neutral", decision="", keep_title=False):
     if not body:
         return body
@@ -114,8 +130,10 @@ def signal_header(body, *, direction="neutral", decision="", keep_title=False):
 def apply_investment_notice_signal(body, message_type, context, account_id):
     if message_type == INVESTMENT_INSIGHT:
         unverified = (context.get("finalRuleEvidenceQuality") or {}).get("status") == "unverified"
-        direction, decision = relation_signal_presentation(
-            None if unverified else context.get("relationChangeEvidence"), account_id, context.get("symbol"))
+        packet = None if unverified else context.get("relationChangeEvidence")
+        direction, decision = relation_signal_presentation(packet, account_id, context.get("symbol"))
+        if not decision and _is_data_only_observation(packet, context, account_id):
+            decision = "매매 검토 후보: 이번 알림에서 제시하지 않음 · 최종 판단: 매수·매도 결정 없음"
         return signal_header(body, direction=direction, decision=decision,
                              keep_title=bool((context.get("ruleboxNotificationSummary") or {}).get("checkTitle")))
     if message_type == PAPER_STUDY_REPORT:

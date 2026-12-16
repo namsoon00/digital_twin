@@ -413,6 +413,47 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
             self.assertEqual("외국인·기관 합산 " + text, number_comparison(
                 "smartMoneyNetVolume", value, "KRW", target=0, operator="<"))
 
+    def test_mixed_evidence_notice_leads_with_both_new_risk_conditions(self):
+        from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        removed = "graph.temporal.failed_recovery.risk.v1"
+        current["decisionBrief"].update(IDENTITY, authority="typedb-materialized-decision-effects",
+                                        candidateActions=["TRIM"], finalActionSelected=False, action="NO_ACTION")
+        event.update(eligible=True, changeKind="mixed-evidence", ruleComparisons=[
+            {"ruleId": rid, "comparison": "verified"} for rid in (RATE, RELATIVE, removed)], evidenceChanges=[
+            {"kind": "counter-added", "evidence": [{"change": "added", "evidence": {"ruleId": rid}} for rid in (RATE, RELATIVE)]},
+            {"kind": "counter-removed", "evidence": [{"change": "removed", "evidence": {"ruleId": removed, "label": "이전 주가 위험"}}]},
+        ])
+        judgment = current["decisionBrief"]["judgment"]
+        row = {"conditionId": "risk", "evidenceId": "stock:NVDA#risk", "operator": "<=", "role": "any"}
+        crypto = {**row, "field": "change7d", "targetKind": "crypto-exposure", "observedValue": -9.25, "expectedValue": -8,
+                  "provenance": {"sourceAsOf": AT}, "context": {"cryptoSymbol": "BTC"}}
+        price = {**row, "field": "ma20Distance", "targetKind": "stock", "observedValue": -23.46, "expectedValue": -5,
+                 "provenance": {"sourceAsOf": "2026-08-10T06:00:00Z"}}
+        for group in judgment["evidenceComposition"]["evidenceGroups"]:
+            rid = group["ruleId"]
+            group["sourceMeasurements"] = measurement_packet(rid, "NVDA", "model", "feature", AT,
+                                                               [crypto if rid == RELATIVE else price])
+        original = deepcopy(packet)
+        summary = compact_rulebox_summary(packet)
+        self.assertIn("BTC 7일 가격 9.25% 하락", summary["checkTitle"])
+        self.assertIn("20일 평균보다 23.46% 아래", summary["checkTitle"])
+        self.assertNotIn("확인하세요", summary["checkTitle"])
+        sections = dict((key, rows) for key, _, rows in summary["sections"])
+        self.assertIn("위험 근거 2개", sections["notification-purpose"][0])
+        self.assertEqual({"BTC 7일 가격 9.25% 하락 · 기준 8% 이상 하락 · 충족 · 08/10 16:00 KST",
+                          "20일 평균보다 23.46% 아래 · 기준 5% 이상 아래 · 충족 · 08/10 15:00 KST"},
+                         set(sections["decision-impact"]))
+        rendered = ensure_final_rule_evidence("현재 판단", {"relationChangeEvidence": packet}, IDENTITY["accountId"])
+        self.assertIn("반등 뒤 주가 재하락 점검:", rendered)
+        self.assertIn("실제 비교값과 기준을 확인할 수 없습니다", rendered)
+        self.assertEqual(original, packet)
+        event["ruleComparisons"][0]["comparison"] = "unverified"
+        self.assertNotIn("observedChangeTitle", compact_rulebox_summary(packet))
+
     def test_legacy_or_wrong_subject_proof_cannot_fill_missing_measurements(self):
         _, nodes = scored_nodes()
         for n in nodes:

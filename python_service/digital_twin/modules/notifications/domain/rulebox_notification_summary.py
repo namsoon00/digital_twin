@@ -22,7 +22,7 @@ from digital_twin.modules.notifications.domain.relation_notice_focus import (
     RULE_NAMES, changed_rule_rows, evidence_removal_reason, focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
 )
 from digital_twin.modules.notifications.domain.rule_observation_digest import (
-    BUY_VALIDATION_PENDING_LEAD, compact_market_values, correction_digest, current_policy_lead,
+    BUY_VALIDATION_PENDING_LEAD, added_risk_observations, compact_market_values, correction_digest, current_policy_lead,
     measurement_next_rows, observation_digest, observation_judgment, reactivation_detail,
 )
 
@@ -695,7 +695,15 @@ def _compact_rulebox_summary(packet):
                      ("current-snapshot", "현재", [quote_only if evidence_only else market]),
                      ("next-check-contract", "다음 확인", next_rows or [next_text])]}, packet), packet)
     grouped = grouped_rule_notice(summary, packet, judgment, currency, lead=current_use_lead)
-    if grouped is summary and (detail := reactivation_detail(events, current, selections, currency)):
-        summary["sections"] = [(key, title, [*rows, detail] if key == "notification-purpose" else rows)
-                               for key, title, rows in summary["sections"]]
+    if grouped is summary:
+        if added_risks := added_risk_observations(events, current, selections, currency):
+            summary["observedChangeTitle"], (reason, *values) = added_risks
+            summary["sections"] = [
+                ("notification-purpose", "알림 이유", [reason]),
+                ("decision-impact", "새로 확인한 위험 근거", values),
+                *(section for section in summary["sections"] if section[0] not in {"notification-purpose", "decision-impact"}),
+            ]
+        elif detail := reactivation_detail(events, current, selections, currency):
+            summary["sections"] = [(key, title, [*rows, detail] if key == "notification-purpose" else rows)
+                                   for key, title, rows in summary["sections"]]
     return _with_review_context(grouped, packet, judgment, explanation) if grouped is not summary else grouped

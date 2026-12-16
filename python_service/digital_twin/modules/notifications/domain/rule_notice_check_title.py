@@ -69,6 +69,8 @@ def rule_notice_check_title(summary, packet):
     contract = summary.get("evidenceContract") or {}
     if contract.get("status") == "partial":
         return _DATA_CHECK
+    if summary.get("observedChangeTitle"):
+        return summary["observedChangeTitle"]
     triggering = [group for group in summary.get("ruleChecks") or [] if group["trigger"]]
     if len(triggering) == 1 and triggering[0].get("observedTitle"):
         return triggering[0]["observedTitle"]

@@ -30,9 +30,11 @@ RULE_NAMES = {
     "graph.watchlist.temporal.recovery_entry.v1": "저점 이후 주가 회복",
     "graph.watchlist.trend_transition.support.v1": "주가 상승세",
     "graph.macro.rate.rise.confirmed_risk.v1": "금리 상승과 주가 하락",
+    "graph.temporal.failed_recovery.risk.v1": "반등 뒤 주가 재하락 점검",
 }
 RULE_METHODS = {
     "graph.watchlist.temporal.recovery_entry.v1": "최근 저점에서 주가가 회복했고 상승 흐름이 이어졌는지 봅니다.",
+    "graph.temporal.failed_recovery.risk.v1": "반등했던 주가가 고점에서 밀리고 최근 구간에서도 내렸는지 봅니다.",
 }
 REMOVED_SIGNALS = {
     "graph.flow.price_up_smart_money_outflow.divergence.v1.current-flow.v3":
@@ -158,7 +160,9 @@ def _meaning(rule, event):
 
 
 def _removed_rule_label(current, event, rule_id):
-    if (event.get("changeKind") not in {"support-removed", "counter-removed"}
+    kind = event.get("changeKind")
+    removed_kinds = {"support-removed", "counter-removed"} if kind == "mixed-evidence" else {kind}
+    if (not removed_kinds <= {"support-removed", "counter-removed"}
             or not any(row.get("ruleId") == rule_id and row.get("comparison") == "verified"
                        for row in event.get("ruleComparisons") or [])
             or current.get("proofIdentityVerified") is not True
@@ -167,7 +171,7 @@ def _removed_rule_label(current, event, rule_id):
     names = set()
     subject = str(snapshot_facts(current).get("name") or "").strip()
     for change in event.get("evidenceChanges") or []:
-        if change.get("kind") != event["changeKind"]:
+        if change.get("kind") not in removed_kinds:
             continue
         for row in change.get("evidence") or []:
             evidence = row.get("evidence") or {}

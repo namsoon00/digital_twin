@@ -7,12 +7,12 @@ Policy/action changes and incomplete witnesses retain their existing renderer.
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 from .alert_formatting import price_money
 from .composed_rule_presentation import (
-    AVERAGE_DAYS, MEASURES, NUMBER_OPERATORS, _context, _number, number_boundary, number_comparison,
+    AVERAGE_DAYS, MEASURES, NUMBER_OPERATORS, _context, _number, _usable_clock, number_boundary, number_comparison,
     number_name, price_offset, reactivation_comparisons, saved_composition, selected_measurements,
 )
 from .observation_market_snapshot import clock, decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
-from .relation_notice_focus import VERSION as FOCUS_VERSION, changed_rule_rows, changed_rule_text, measurement_roles, notice_rule_ids, reactivation_limit
+from .relation_notice_focus import SCOPE, VERSION as FOCUS_VERSION, changed_rule_rows, changed_rule_text, measurement_roles, notice_rule_ids, reactivation_limit
 from .relation_observation_language import hypothesis_words
 from .rule_event_presentation import ACTION_LABELS, event_impact, scoped_response_plan
 
@@ -341,6 +341,51 @@ def compact_market_values(selections, currency, facts=None, *, roles=None):
             line += " " + at + " 자료입니다."
         facts.append(line + " 기준 " + " / ".join(thresholds))
     return facts + rows, {(key[0], key[2] > 0) for key in relative}
+
+
+def added_risk_observations(events, current, selections, currency):
+    """Promote the observed values of added risks, never inferred threshold crossings."""
+    if (not events or current.get("proofIdentityVerified") is not True
+            or not all(current.get(key) for key in SCOPE)
+            or any(e.get("purpose") != "hypothesis-evidence" or e.get("changeKind") != "mixed-evidence"
+                   or any(e.get(key, current[key]) != current[key] for key in SCOPE) for e in events)):
+        return None
+    added, removed = set(), set()
+    for event in events:
+        verified = {r.get("ruleId") for r in event.get("ruleComparisons") or [] if r.get("comparison") == "verified"}
+        for change in event.get("evidenceChanges") or []:
+            kind = change.get("kind")
+            if kind not in {"counter-added", "counter-removed"}:
+                return None
+            target = added if kind == "counter-added" else removed
+            for link in change.get("evidence") or []:
+                rid = (link.get("evidence") or {}).get("ruleId")
+                if not rid or rid not in verified or link.get("change") != kind.removeprefix("counter-"):
+                    return None
+                target.add(rid)
+    if len(added) < 2 or not removed or added & removed:
+        return None
+    labels, values, represented = [], [], set()
+    for selection in selections:
+        rid = selection["ruleId"]
+        if rid not in added:
+            continue
+        row, field = selection["measurement"], selection["field"]
+        actual, cutoff = numeric(row.get("observedValue")), numeric(row.get("expectedValue"))
+        compare = NUMBER_OPERATORS.get(row.get("operator"))
+        at = _usable_clock(row)
+        if not compare or None in (actual, cutoff, at) or not compare(actual, cutoff):
+            continue
+        represented.add(rid)
+        labels.append(number_comparison(field, actual, currency, display=_measurement_name(row, field)))
+        data_time = (row.get("provenance") or {}).get("sourceAsOf")
+        source = "" if isinstance(data_time, str) and len(data_time) == 10 else " · " + clock(at)
+        values.append(_value_row(selection, currency) + source)
+    if represented != added:
+        return None
+    observed = " · ".join(dict.fromkeys(labels))
+    title = observed if len(labels) == len(added) == 2 and len(observed) <= 64 else "위험 조건 " + str(len(added)) + "개 확인"
+    return title, ["이번 판단에 아래 위험 근거 " + str(len(added)) + "개가 추가됐습니다.", *dict.fromkeys(values)]
 
 
 def correction_digest(packet, judgment, currency, summary_version):

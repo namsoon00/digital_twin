@@ -79,7 +79,7 @@ class NotificationMessageRoleTests(unittest.TestCase):
         del packet["current"]["decisionBrief"]["candidateActions"]
         self.assertIsNone(investment_notice_change(packet))
 
-    def test_removed_hold_is_not_a_position_change_for_an_unheld_watchlist_subject(self):
+    def test_internal_hold_is_not_a_position_change_for_an_unheld_watchlist_subject(self):
         from digital_twin.modules.notifications.domain.rule_event_presentation import event_impact
 
         scope = dict(accountId="test", worldId="world", symbol="TEST", inferenceGenerationId="generation",
@@ -105,6 +105,63 @@ class NotificationMessageRoleTests(unittest.TestCase):
         impact["current"]["candidateActions"] = []
         self.assertIn("신규 매수를 결정하지 않았습니다", render(0, True))
         self.assertNotIn("현재 보유하지 않은", render(0, True, symbol="other"))
+        impact["previous"]["candidateActions"] = []
+        impact["current"]["candidateActions"] = ["HOLD"]
+        self.assertNotIn("보유 유지", render(0, True))
+        self.assertIn("보유 유지", render(2, True))
+
+    def test_unmeasured_watchlist_removal_leads_with_what_changed_not_a_trade(self):
+        from digital_twin.modules.notifications.domain.notifications import NotificationJob
+        from digital_twin.modules.notifications.domain.relation_notice_focus import SCOPE
+
+        context = fixture()
+        packet = context["relationChangeEvidence"]
+        current = packet["current"]
+        scope = {k: current[k] for k in SCOPE}
+        rule_id = "graph.watchlist.temporal.recovery_entry.v1"
+        facts = {row["id"]: row for row in current["facts"]}
+        for name, value in (("source", "watchlist"), ("quantity", 0)):
+            if name in facts:
+                facts[name]["value"] = value
+            else:
+                current["facts"].append({"id": name, "value": value})
+        current["decisionBrief"].update(candidateActions=["HOLD"], finalActionSelected=False, action="NO_ACTION")
+        packet["baselineAvailable"] = False
+        packet["customerEvents"] = [{**scope, "eventId": "removed-support", "purpose": "hypothesis-evidence",
+            "eligible": True, "changeKind": "support-removed", "sourceRuleIds": ["rule:linked"],
+            "ruleComparisons": [{"ruleId": rule_id, "comparison": "verified"}],
+            "evidenceChanges": [{"kind": "support-removed", "evidence": [
+                {"change": "removed", "evidence": {"ruleId": rule_id, "label": "기간 회복/매집 → 진입 관찰 추론"}}]}],
+            "decisionImpact": {"status": "changed", "previous": {"candidateActions": []},
+                               "current": {"candidateActions": ["HOLD"], "finalActionSelected": False}},
+            "nextCheck": {"condition": "회복했던 가격대 아래로 다시 내려가는지"}}]
+        original = deepcopy(packet)
+        job = NotificationJob.create("", message_type="investmentInsight", account_id=scope["accountId"], context=context)
+        text = NotificationRenderingService().render(job)
+        self.assertIn("저점 이후 주가 회복 근거가 빠졌습니다", text.splitlines()[0])
+        for expected in ("매매 검토 후보: 없음", "최종 판단: 매수·매도 결정 없음", "신호가 실제로 약해졌는지는 확인되지 않았습니다",
+                         "실제 비교값과 기준을 확인할 수 없습니다", "저점 이후 주가 회복:", "규칙 결과: 이번 판단에서 빠짐"):
+            self.assertIn(expected, text)
+        for hidden in ("매집", "새 검토 대상은 보유 유지", "서로 반대되는 근거"):
+            self.assertNotIn(hidden, text)
+        self.assertEqual("partial", job.context["finalRuleEvidenceQuality"]["status"])
+        self.assertEqual(original, job.context["relationChangeEvidence"])
+        for condition in ("buy-candidate", "buy-restriction", "unverified-comparison", "held-stock", "saved-measurement"):
+            altered = deepcopy(original)
+            brief = altered["current"]["decisionBrief"]
+            if condition == "buy-candidate":
+                brief["candidateActions"] = ["BUY"]
+            elif condition == "buy-restriction":
+                brief["blockedActions"] = ["BUY"]
+            elif condition == "unverified-comparison":
+                altered["customerEvents"][0]["ruleComparisons"][0]["comparison"] = "unverified"
+            elif condition == "saved-measurement":
+                altered["current"]["rules"].append({"id": rule_id, "conditions": [
+                    {"conditionId": "mean", "field": "ma20Distance", "operator": ">=", "observedValue": 1.5,
+                     "resolvedThreshold": {"value": 0}, "matchedByTypeDB": True}]})
+            else:
+                next(f for f in altered["current"]["facts"] if f["id"] == "quantity")["value"] = 3
+            self.assertNotEqual("저점 이후 주가 회복 근거가 빠졌습니다", compact_rulebox_summary(altered)["checkTitle"], condition)
 
     def test_heading_checks_the_verified_threshold_of_the_changed_rule(self):
         from digital_twin.modules.notifications.domain.rule_notice_check_title import rule_notice_check_title

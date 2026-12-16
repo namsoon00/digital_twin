@@ -71,7 +71,7 @@ def _blocks(packet):
         removed = removal_measurements(cur, packet.get("previous") or {}, [event])
         for rid in notice_rule_ids(event) or [None]:
             rule, change = rules.get(rid, {}), changes.get(rid, {})
-            label = rule_display_name(rule, change.get("label") or event.get("ruleLabel") or "규칙명 미기록")
+            label = change.get("displayName") or rule_display_name(rule, event.get("ruleLabel") or "규칙명 미기록")
             if label == "연결된 조건" or label == rid:
                 label = "규칙명 미기록"
             values = []

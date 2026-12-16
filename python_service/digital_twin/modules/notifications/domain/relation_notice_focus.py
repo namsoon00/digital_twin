@@ -31,6 +31,9 @@ RULE_NAMES = {
     "graph.watchlist.trend_transition.support.v1": "주가 상승세",
     "graph.macro.rate.rise.confirmed_risk.v1": "금리 상승과 주가 하락",
 }
+RULE_METHODS = {
+    "graph.watchlist.temporal.recovery_entry.v1": "최근 저점에서 주가가 회복했고 상승 흐름이 이어졌는지 봅니다.",
+}
 REMOVED_SIGNALS = {
     "graph.flow.price_up_smart_money_outflow.divergence.v1.current-flow.v3":
         ("주가 상승 중 외국인·기관 순매도 추정 신호", "순매수 전환이나 수급 개선을 확인한 것은 아닙니다."),
@@ -213,10 +216,10 @@ def changed_rule_rows(packet):
                       and witness.get("matched") is not False and witness.get("evidenceUsableForJudgement") is not False
                       and not witness.get("referenceOnly") and event_aligned)
             role = _role(event, rid, kinds, brief) if proven else ""
-            meaning = _meaning(rule, event) if event_aligned else ""
-            short_name = rule_display_name(rule, label)
+            meaning = (RULE_METHODS.get(rid) or _meaning(rule, event)) if event_aligned else ""
+            short_name = rule_display_name({**rule, "id": rid}, label)
             rows.append({"ruleId": rid, "eventId": event.get("eventId"), "state": own_state, "role": role,
-                         "label": label, "meaning": meaning,
+                         "label": label, "displayName": short_name, "meaning": meaning,
                          "text": str(short_name) + " · " + plain_change_state(own_state) + (" — " + meaning if meaning else "")})
     return rows
 

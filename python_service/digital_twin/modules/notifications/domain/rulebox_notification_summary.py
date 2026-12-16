@@ -15,11 +15,11 @@ from digital_twin.modules.notifications.domain.rule_policy_lifecycle import rele
 from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_policy_notice
 from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation, related_decision_measurements
 from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
-from .investment_notice_change import investment_notice_change
+from .investment_notice_change import DecisionView, investment_notice_change
 from .rule_notice_check_title import rule_notice_check_title
 from digital_twin.modules.notifications.domain.rule_entry_wait_presentation import entry_wait_presentation
 from digital_twin.modules.notifications.domain.relation_notice_focus import (
-    evidence_removal_reason, focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
+    RULE_NAMES, changed_rule_rows, evidence_removal_reason, focus_relation_notice, measurement_roles, new_candidate_roles, notice_rule_ids,
 )
 from digital_twin.modules.notifications.domain.rule_observation_digest import (
     BUY_VALIDATION_PENDING_LEAD, compact_market_values, correction_digest, current_policy_lead,
@@ -34,6 +34,7 @@ from digital_twin.modules.notifications.domain.composed_rule_presentation import
 
 
 VERSION = "compact-rulebox-v23"
+MISSING_CHANGE_COMPARISON = "이번 변화의 비교 수치를 확인할 자료가 부족합니다."
 
 MARKET_CHANGES = {
     "observed": "주가 흐름을 살펴볼 조건이 처음 확인됐습니다.",
@@ -168,7 +169,7 @@ def _new_action_line(events):
     return " ".join(parts)
 
 
-def _pending_action_line(events, plan):
+def _pending_action_line(events, plan, quantity):
     pending = {r.get("action") for r in plan.get("pendingCandidates") or []
                if r.get("pendingReason") == "execution-qualification-pending"}
     added, removed = set(), set()
@@ -179,6 +180,8 @@ def _pending_action_line(events, plan):
             after = set((impact.get("current") or {}).get("candidateActions") or [])
             added.update(after - before)
             removed.update(before - after)
+    if quantity == 0:
+        added.discard("HOLD")
     labels = [label for code, label in ACTION_LABELS.items() if code in added & pending]
     if labels and not removed and added <= pending:
         return "새 검토 대상은 " + "·".join(labels) + "입니다. 근거를 더 확인할 때까지 매매 판단은 보류합니다."
@@ -301,7 +304,7 @@ def _measurements(current, previous, judgment, events, currency, transitions):
                                           roles={**candidate_roles, **roles})
         return "\n".join(values + policy_values[:2]), exact
     result = _unique(changed + unchanged + reference)
-    return ("\n".join(result[:3]) if result else "이번 변화의 비교 수치를 확인할 자료가 부족합니다."), []
+    return ("\n".join(result[:3]) if result else MISSING_CHANGE_COMPARISON), []
 
 
 def _comparison(judgment, current, events):
@@ -443,6 +446,47 @@ def _with_review_context(summary, packet, judgment, explanation):
     return {**summary, "reviewContext": details}
 
 
+def _watchlist_evidence_removed(summary, packet, change):
+    """Say what left the judgment, without implying a failed market condition."""
+    current = packet["current"]
+    view = DecisionView.read(current)
+    events = packet["customerEvents"]
+    if (view is None or view.quantity != 0 or view.visible() or view.final != "NO_ACTION"
+            or change["previousCandidates"] or change["previousAction"] not in (None, "NO_ACTION")
+            or any(e.get("changeKind") != "support-removed" for e in events)
+            or summary.get("ruleChecks")
+            or not any(key == "decision-impact" and rows == [MISSING_CHANGE_COMPARISON]
+                       for key, _, rows in summary["sections"])):
+        return None
+    brief = current["decisionBrief"]
+    plan = scoped_response_plan(summary.get("judgment") or {})
+    if ("BUY" in (brief.get("blockedActions") or [])
+            or any(r.get("action") == "BUY" for key in ("activeRestrictions", "reviewCandidates", "pendingCandidates")
+                   for r in plan.get(key) or [])):
+        return None
+    for event in events:
+        ids = set(notice_rule_ids(event))
+        verified = {r.get("ruleId") for r in event.get("ruleComparisons") or [] if r.get("comparison") == "verified"}
+        if not ids or not ids <= verified:
+            return None
+    names = _unique(row["displayName"] for row in changed_rule_rows(packet))
+    name = names[0] if len(names) == 1 and names[0] in RULE_NAMES.values() else "이전 판단"
+    title = name + " 근거가 빠졌습니다"
+    sections = []
+    for key, heading, rows in summary["sections"]:
+        if key in {"changed-rules", "decision-basis"}:
+            continue
+        if key == "notification-purpose":
+            rows = ["이전 판단에서 참고한 신호를 이번에는 사용하지 않았습니다. 신호가 실제로 약해졌는지는 확인되지 않았습니다."]
+        elif key == "decision-impact":
+            heading, rows = "확인할 수 없는 정보", ["이 규칙의 실제 비교값과 기준을 확인할 수 없습니다."]
+        elif key == "next-check-contract":
+            rows = [text[:-1] + " 확인합니다." if text.endswith(("는지.", "인지.")) else text for text in rows]
+        sections.append((key, heading, rows))
+    return {**summary, "decisionChange": change, "title": title, "checkTitle": title,
+            "lead": change["lead"], "sections": sections}
+
+
 def compact_rulebox_summary(packet):
     events = packet.get("customerEvents") or []
     entry = next((e for e in events if e.get("purpose") == "entry-wait" and e.get("entryWaitState")), None)
@@ -452,6 +496,8 @@ def compact_rulebox_summary(packet):
         change = investment_notice_change(packet)
         if not change or summary.get("evidenceContract"):
             return summary
+        if simplified := _watchlist_evidence_removed(summary, packet, change):
+            return simplified
         story = summary.get("ruleDecisionStory") or {}
         sections = []
         review = summary.get("reviewContext", [summary["lead"]]) if change["finalAction"] == "NO_ACTION" else []
@@ -568,7 +614,7 @@ def _compact_rulebox_summary(packet):
     together = ('해제된 관리 조건의 범위를 확인합니다. 매매 판단은 별도로 검토합니다.' if released_lead
                 else _comparison(judgment, current, events))
     remaining = _unique(r.get('label') for r in impact.get('remainingResponses') or [])
-    pending_change = _pending_action_line(events, plan) if evidence_only else ""
+    pending_change = _pending_action_line(events, plan, numeric(facts.get("quantity"))) if evidence_only else ""
     if evidence_only:
         changes = _unique(event_impact(e, brief, changes_only=True, current=current) for e in events
                           if (e.get("decisionImpact") or {}).get("status") == "changed")

@@ -1152,6 +1152,37 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
                 })
             self.assertEqual("연결된 조건", changed_rule_rows(candidate)[0]["label"], mutation)
 
+    def test_removed_candidate_headline_does_not_use_a_continuing_rule_check(self):
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        current.update(observedAt=AT, source="watchlist")
+        next(row for row in current["facts"] if row["id"] == "quantity")["value"] = 0
+        recovery = "graph.watchlist.temporal.recovery_entry.v1"
+        for rule in current["rules"]:
+            if rule["id"] == RELATIVE:
+                rule.update(id=recovery, label="저점 이후 회복")
+            rule.update(matched=True, claimContract={"claimType": "market-hypothesis"})
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", candidateActions=["HOLD"],
+                     finalActionSelected=False, action="NO_ACTION", checks=[{"ruleId": RATE, "decisionEffect": "defer"}])
+        prior = deepcopy(current)
+        prior["observedAt"] = "2026-08-10T06:40:00Z"
+        prior["decisionBrief"]["candidateActions"] = ["BUY", "HOLD"]
+        packet.update(previous=prior, baselineAvailable=True)
+        event.update(eligible=True, changeKind="support-removed", sourceRuleIds=[RATE], ruleComparisons=[
+            {"ruleId": recovery, "comparison": "verified"}], evidenceChanges=[{"kind": "support-removed", "evidence": [
+                {"change": "removed", "evidence": {"ruleId": recovery, "label": "저점 이후 회복"}}]}])
+        frozen = deepcopy(packet)
+        summary = compact_rulebox_summary(packet)
+        self.assertEqual("신규 매수 후보 제외", summary["checkTitle"])
+        self.assertIn("‘저점 이후 주가 회복’ 근거가 이번 판단에서 빠졌습니다.", summary["ruleDecisionStory"]["reason"])
+        self.assertIn("미국 10년", str(summary["ruleDecisionStory"]["nextChecks"]))
+        self.assertIn("비교 수치가 확인되지 않았습니다", str(summary["sections"]))
+        self.assertNotIn("금리", summary["checkTitle"])
+        self.assertEqual(frozen, packet)
+
     def test_relative_counter_reason_shows_scoped_comparison_without_changing_rule_roles(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 

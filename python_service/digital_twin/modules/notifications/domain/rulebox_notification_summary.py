@@ -492,8 +492,10 @@ def compact_rulebox_summary(packet):
     entry = next((e for e in events if e.get("purpose") == "entry-wait" and e.get("entryWaitState")), None)
     if entry is None:
         summary = _compact_rulebox_summary(packet)
-        summary["checkTitle"] = rule_notice_check_title(summary, packet)
         change = investment_notice_change(packet)
+        if change and not summary.get("evidenceContract"):
+            summary["decisionChange"] = change
+        summary["checkTitle"] = rule_notice_check_title(summary, packet)
         if not change or summary.get("evidenceContract"):
             return summary
         if simplified := _watchlist_evidence_removed(summary, packet, change):
@@ -512,7 +514,7 @@ def compact_rulebox_summary(packet):
             sections.append((key, title, rows))
         if story:
             summary = {**summary, "ruleDecisionStory": {**story, "reason": story["evidenceReason"]}}
-        return {**summary, "decisionChange": change, "title": change["title"],
+        return {**summary, "title": change["title"],
                 "lead": change["lead"], "sections": sections}
     display = entry_wait_presentation(entry, packet.get("current"), packet.get("previous"))
     remaining = [e for e in events if e is not entry]

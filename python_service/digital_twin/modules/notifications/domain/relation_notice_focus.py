@@ -70,6 +70,10 @@ def evidence_removal_reason(events, current):
         return "이전에 확인한 ‘" + signal + "’가 이번 판단에서 빠졌습니다. " + caveat
     if kind == "counter-removed":
         return "이전 판단에서 주의하던 조건 일부가 이번 비교에서 빠졌습니다. 시장 상황이 좋아졌는지는 새 자료에서 확인해야 합니다."
+    if len(ids) == 1:
+        rid, = ids
+        if rid in RULE_NAMES and all(_removed_rule_label(current, e, rid) for e in events):
+            return "이전 판단에 참고한 ‘" + RULE_NAMES[rid] + "’ 근거가 이번 판단에서 빠졌습니다."
     return "이전 판단에 사용한 조건 일부가 이번 비교에서 빠졌습니다. 어떤 조건이 달라졌는지 아래에서 확인하세요."
 
 

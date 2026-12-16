@@ -230,17 +230,28 @@ def _story_next(groups, recovery_with_wait):
     return checks[:2] or ["새 자료에서 이번 판단에 쓰인 조건을 다시 확인합니다."]
 
 
-def _observation_reason(selections, currency):
-    if crossing := verified_crossing_text(selections, currency):
+def _observation_reason(selections, currency, investor_coverage, *, headline=False):
+    if crossing := verified_crossing_text(selections, currency, headline=headline):
         return crossing
     prices = [s for s in selections if s["field"] == "priceChangeRate"]
     flows = [s for s in selections if s["field"] in FLOW_PARTIES]
     if len(prices) == len(flows) == 1:
         price, flow = prices[0], flows[0]
         p, f = (numeric(s["measurement"]["observedValue"]) for s in (price, flow))
-        if p * f < 0 and all(_usable_clock(s["measurement"]) for s in (price, flow)):
+        flow_clock = _usable_clock(flow["measurement"])
+        if None not in (p, f) and p * f < 0 and flow_clock and _usable_clock(price["measurement"]):
+            estimated = (investor_coverage.get("isEstimate") is True
+                         and flow_clock == source_time(investor_coverage.get("sourceAsOf")))
+            volume = number_comparison(flow["field"], f, currency)
+            if headline:
+                for selection, actual in ((price, p), (flow, f)):
+                    row = selection["measurement"]
+                    compare, target = NUMBER_OPERATORS.get(row.get("operator")), numeric(row.get("expectedValue"))
+                    if not compare or target is None or not compare(actual, target):
+                        return ""
+                return "주가 " + decimal(p, signed=True) + "% · " + volume + (" (장중 추정)" if estimated else "")
             return ("전일 대비 주가는 " + decimal(abs(p)) + ("% 올랐지만 " if p > 0 else "% 내렸지만 ")
-                    + number_comparison(flow["field"], f, currency) + "로 관측됐습니다.")
+                    + volume + ("로 장중 추정됐습니다." if estimated else "로 관측됐습니다."))
     return ""
 
 
@@ -319,6 +330,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     related = [r.get("ruleId") for r in brief.get("checks") or [] if r.get("decisionEffect") == "defer"]
     before = (previous.get("decisionBrief") or {}).get("judgment") or {}
     facts = snapshot_facts(current)
+    investor_coverage = (current.get("marketSignalCoverage") or {}).get("investor") or {}
     groups, observations = [], []
     for rid in dict.fromkeys([*changes, *related]):
         change = changes.get(rid) or []
@@ -374,10 +386,10 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                        "state": state, "trigger": bool(change), "role": role,
                        "meaning": RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),
                        "values": values, "checks": checks, "buyWaitBand": bool(buy_wait),
-                       "observationReason": (removal_observation(removed, currency) or _observation_reason(selections, currency)) if change else "",
+                       "observationReason": (removal_observation(removed, currency) or _observation_reason(selections, currency, investor_coverage)) if change else "",
                        "rateAndStock": bool(observation),
                        "showsCrossing": any(s.get("priorLabel") for s in selections),
-                       "crossingTitle": verified_crossing_text(selections, currency, headline=True) if change else "",
+                       "observedTitle": _observation_reason(selections, currency, investor_coverage, headline=True) if change else "",
                        "reboundComparison": _rebound_comparison(selections) if change else "",
                        "containsQuote": bool(buy_wait and average_band_prices(band, currency, facts)),
                        "performance": _performance(rule, current)})

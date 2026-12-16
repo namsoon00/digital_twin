@@ -820,6 +820,35 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         measure(RATE, [rate, {**price, "provenance": {"sourceAsOf": AT, "freshnessStatus": "stale"}}])
         self.assertNotIn("0.21%p 올랐고", compact_rulebox_summary(packet)["lead"])
 
+    def test_confirmed_price_and_flow_contrast_leads_with_both_facts(self):
+        from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects")
+        current["marketSignalCoverage"] = {"investor": {"isEstimate": True, "sourceAsOf": AT}}
+        rule = next(r for r in current["rules"] if r["id"] == RELATIVE)
+        rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": RELATIVE})
+        event.update(changeKind="counter-added", sourceRuleIds=[RELATIVE], decisionImpact={"status": "unchanged"})
+        provenance = {"sourceAsOf": AT, "freshnessStatus": "fresh"}
+        price = {"conditionId": "price", "evidenceId": "stock:NVDA#price", "field": "priceChangeRate",
+                 "operator": ">", "expectedValue": 1, "observedValue": 2.6, "provenance": provenance}
+        flow = {"conditionId": "flow", "evidenceId": "stock:NVDA#flow", "field": "smartMoneyNetVolume",
+                "operator": "<", "expectedValue": 0, "observedValue": -148000, "provenance": provenance}
+        group = next(g for g in brief["judgment"]["evidenceComposition"]["evidenceGroups"] if g["ruleId"] == RELATIVE)
+        group["sourceMeasurements"] = measurement_packet(RELATIVE, "NVDA", "model", "feature", AT, [price, flow])
+        summary = compact_rulebox_summary(packet)
+        self.assertEqual("주가 +2.6% · 외국인·기관 합산 순매도 148,000주 (장중 추정)", summary["checkTitle"])
+        self.assertIn("장중 추정됐습니다", summary["ruleDecisionStory"]["evidenceReason"])
+        supplemented = ensure_final_rule_evidence("현재 판단", {"relationChangeEvidence": packet}, IDENTITY["accountId"])
+        self.assertIn("외국인·기관 합산 순매도 148,000주 · 기준 순매도", supplemented)
+        self.assertNotIn("순매수 -148,000주", supplemented)
+        group["sourceMeasurements"] = measurement_packet(RELATIVE, "NVDA", "model", "feature", AT, [
+            {**price, "expectedValue": 3}, flow])
+        self.assertNotIn("주가 +2.6% · 외국인·기관 합산 순매도", compact_rulebox_summary(packet)["checkTitle"])
+
     def test_rule_alert_separates_failed_conditions_from_current_confirmations(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
         packet = observation_packet()

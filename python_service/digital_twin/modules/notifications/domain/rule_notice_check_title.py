@@ -70,8 +70,8 @@ def rule_notice_check_title(summary, packet):
     if contract.get("status") == "partial":
         return _DATA_CHECK
     triggering = [group for group in summary.get("ruleChecks") or [] if group["trigger"]]
-    if len(triggering) == 1 and triggering[0].get("crossingTitle"):
-        return triggering[0]["crossingTitle"]
+    if len(triggering) == 1 and triggering[0].get("observedTitle"):
+        return triggering[0]["observedTitle"]
     for row in contract.get("measurements") or []:
         if row["role"] == "cause":
             return _threshold_title(row["field"], row["threshold"], row["operator"], contract["currency"])

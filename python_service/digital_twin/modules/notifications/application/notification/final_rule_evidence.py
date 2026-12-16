@@ -3,7 +3,7 @@
 import html
 import re
 
-from ...domain.composed_rule_presentation import selected_measurements, removal_measurements, removal_measurement_text
+from ...domain.composed_rule_presentation import FLOW_PARTIES, number_comparison, selected_measurements, removal_measurements, removal_measurement_text
 from ...domain.investment_notice_change import DecisionView
 from ...domain.observation_market_snapshot import snapshot_facts, numeric
 from ...domain.relation_change_presentation import FIELDS, OPERATORS, condition_clause, measurement
@@ -49,9 +49,14 @@ def _blocks(packet):
         # This supplement checks the current witness only; the main body owns history.
         for row in selected_measurements(judgment, {}, events, currency, limit=None, cause_only=True, rule_labels={},
                                          show_missing_previous=False):
-            if row["measurement"].get("operator") in OPERATORS and numeric(row["measurement"].get("expectedValue")) is not None:
+            measurement_row = row["measurement"]
+            operator, target = measurement_row.get("operator"), numeric(measurement_row.get("expectedValue"))
+            if operator in OPERATORS and target is not None:
                 # A model signal may be shared; its own rule always owns its threshold.
-                by_rule.setdefault(row["ruleId"], []).append(row["text"])
+                line = (number_comparison(row["field"], numeric(measurement_row["observedValue"]), currency,
+                                          target=target, operator=operator, show_result=False)
+                        if row["field"] in FLOW_PARTIES else row["text"])
+                by_rule.setdefault(row["ruleId"], []).append(line)
     for event in events:
         if state := event.get("entryWaitState"):
             prior = event.get("previousEntryWaitState") or {}

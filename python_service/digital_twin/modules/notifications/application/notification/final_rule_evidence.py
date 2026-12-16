@@ -46,7 +46,9 @@ def _blocks(packet):
                 "종합 규칙 판단: " + ACTION_LABELS[view.final] + ". 개별 규칙 하나의 결론은 아닙니다.")
     by_rule = {}
     if judgment and any(not any(e.get(k) for k in ("entryWaitState", "policyState", "outcome")) for e in events):
-        for row in selected_measurements(judgment, {}, events, currency, limit=None, cause_only=True, rule_labels={}):
+        # This supplement checks the current witness only; the main body owns history.
+        for row in selected_measurements(judgment, {}, events, currency, limit=None, cause_only=True, rule_labels={},
+                                         show_missing_previous=False):
             if row["measurement"].get("operator") in OPERATORS and numeric(row["measurement"].get("expectedValue")) is not None:
                 # A model signal may be shared; its own rule always owns its threshold.
                 by_rule.setdefault(row["ruleId"], []).append(row["text"])

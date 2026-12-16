@@ -377,6 +377,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                        "observationReason": (removal_observation(removed, currency) or _observation_reason(selections, currency)) if change else "",
                        "rateAndStock": bool(observation),
                        "showsCrossing": any(s.get("priorLabel") for s in selections),
+                       "crossingTitle": verified_crossing_text(selections, currency, headline=True) if change else "",
                        "reboundComparison": _rebound_comparison(selections) if change else "",
                        "containsQuote": bool(buy_wait and average_band_prices(band, currency, facts)),
                        "performance": _performance(rule, current)})

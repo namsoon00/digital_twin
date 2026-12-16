@@ -69,12 +69,15 @@ def rule_notice_check_title(summary, packet):
     contract = summary.get("evidenceContract") or {}
     if contract.get("status") == "partial":
         return _DATA_CHECK
+    triggering = [group for group in summary.get("ruleChecks") or [] if group["trigger"]]
+    if len(triggering) == 1 and triggering[0].get("crossingTitle"):
+        return triggering[0]["crossingTitle"]
     for row in contract.get("measurements") or []:
         if row["role"] == "cause":
             return _threshold_title(row["field"], row["threshold"], row["operator"], contract["currency"])
     # Start with checks for the rules that caused the alert. Continuing rules
     # and the broader document remain available in their own sections.
-    rows = [item for group in summary.get("ruleChecks") or [] if group["trigger"] for item in group["checks"]]
+    rows = [item for group in triggering for item in group["checks"]]
     rows += [item for key, _, checks in summary["sections"] if key == "next-check-contract" for item in checks]
     return (next((title for row in rows if (title := _check_sentence(row))), "")
             or _confirmed_condition_title(current, events) or _DETAIL_CHECK)

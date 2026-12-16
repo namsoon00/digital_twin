@@ -368,7 +368,8 @@ def failed_measurement_names(events, symbol, measured=()):
     return list(dict.fromkeys(names))[:2]
 
 
-def selected_measurements(current, previous, events, currency, limit=4, *, cause_only=False, rule_labels=None):
+def selected_measurements(current, previous, events, currency, limit=4, *, cause_only=False, rule_labels=None,
+                          show_missing_previous=True):
     """Select frozen witnesses once for both prose and structured presentation."""
     now, old = saved_composition(current), saved_composition(previous)
     if any(old.get(k) != now.get(k) for k in ("accountId", "symbol", "worldId")):
@@ -402,7 +403,7 @@ def selected_measurements(current, previous, events, currency, limit=4, *, cause
                 text += " / 기준 " + _number(field, expected, currency) + " " + OPERATORS.get(row.get("operator"), str(row.get("operator") or ""))
             if prior and not changed:
                 text += " (유지)"
-            elif not prior:
+            elif not prior and show_missing_previous:
                 text += " (이전 비교값 없음)"
             context, provenance = row.get("context") or {}, row.get("provenance") or {}
             if field == "relativeReturnPct":

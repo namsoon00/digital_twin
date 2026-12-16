@@ -121,6 +121,8 @@ def signal_header(body, *, direction="neutral", decision="", keep_title=False):
         if rest.startswith("매매 검토 후보: "):
             rest = rest.partition("\n")[2]
         body = rest.lstrip("\n")
+    if prefix and direction != "neutral":
+        body, prefix = prefix + body, ""
     lines = ["근거 방향: " + _LABELS[direction]]
     if decision:
         lines.append(decision)

@@ -136,16 +136,18 @@ def _measurement_name(row, field):
     return " ".join(filter(None, (_context(row).removesuffix(" 구간"), number_name(field))))
 
 
-def verified_crossing_text(selections, currency):
+def verified_crossing_text(selections, currency, *, headline=False):
     for s in selections:
         if s.get("priorLabel") != "직전 판정":
             continue
         row, prior, field = s["measurement"], s["previous"], s["field"]
+        name = _measurement_name(row, field)
+        now = number_comparison(field, numeric(row["observedValue"]), currency, display=name)
+        if headline:
+            return now + " · 기준 충족" if len(now) <= 54 else ""
         provenance = prior.get("provenance") or {}
         when = clock(provenance.get("sourceAsOf") or provenance.get("observedAt"))
-        name = _measurement_name(row, field)
         before = number_comparison(field, numeric(prior["observedValue"]), currency, display=name)
-        now = number_comparison(field, numeric(row["observedValue"]), currency, display=name)
         return when + "에는 " + before + "로 기준 밖이었고, 이번에는 " + now + "로 기준을 충족했습니다."
     return ""
 

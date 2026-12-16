@@ -740,6 +740,41 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("범위를 벗어나는지", check)
         self.assertIn("회복세가 이어지는지", check)
 
+    def test_verified_crossing_headline_reports_result_and_keeps_next_check(self):
+        from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects")
+        rule = next(r for r in current["rules"] if r["id"] == RELATIVE)
+        rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": RELATIVE})
+        before = "2026-08-10T06:30:00Z"
+        row = {"conditionId": "orderbook", "evidenceId": "stock:NVDA#orderbook", "field": "bidAskImbalance",
+               "operator": ">=", "expectedValue": 8, "observedValue": 10.96,
+               "provenance": {"sourceAsOf": AT, "freshnessStatus": "fresh"}}
+        now = measurement_packet(RELATIVE, "NVDA", "model", "feature", AT, [row])
+        prior = measurement_packet(RELATIVE, "NVDA", "model", "prior", before,
+                                   [{**row, "observedValue": -6.81, "provenance": {"sourceAsOf": before, "freshnessStatus": "fresh"}}])
+        group = next(g for g in brief["judgment"]["evidenceComposition"]["evidenceGroups"] if g["ruleId"] == RELATIVE)
+        group["sourceMeasurements"] = now
+        comparison = {"ruleId": RELATIVE, "comparison": "verified", "current": {
+            "contractMatched": True, "releaseId": "model", "sourceFeatureSnapshotId": "feature", "observedAt": AT,
+            "sourceMeasurements": now}, "previous": {"status": "not-supported", "releaseId": "model",
+            "sourceFeatureSnapshotId": "prior", "observedAt": before, "failedConditionIds": ["orderbook"],
+            "unmatchedMeasurements": prior}}
+        event.update(changeKind="reactivated", previousState="invalidated", currentState="observed",
+                     sourceRuleIds=[RELATIVE], ruleComparisons=[comparison], decisionImpact={"status": "unchanged"})
+        summary = compact_rulebox_summary(packet)
+        self.assertEqual("매수·매도 대기 물량 차이 +10.96% · 기준 충족", summary["checkTitle"])
+        self.assertTrue(any("+8% 이상인지 확인" in row for row in summary["ruleDecisionStory"]["nextChecks"]))
+        rendered = ensure_final_rule_evidence("이번 +10.96%, 직전 -6.81%", {"relationChangeEvidence": packet}, IDENTITY["accountId"])
+        self.assertIn("+10.96% / 기준 +8% 이상", rendered)
+        self.assertNotIn("이전 비교값 없음", rendered)
+        comparison["previous"]["unknownConditionIds"] = ["orderbook"]
+        self.assertNotIn("기준 충족", compact_rulebox_summary(packet)["checkTitle"])
+
     def test_rate_alert_leads_with_two_confirmed_values_from_one_rule(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
 
@@ -961,6 +996,12 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertEqual(["근거 방향: 매수에 우호적", "매매 검토 후보: 없음 · 최종 판단: 매수·매도 결정 없음"], text.splitlines()[:2])
         self.assertEqual(text, header(text))
         self.assertEqual(before, packet)
+        context["ruleboxNotificationSummary"] = {"checkTitle": "기준 충족"}
+        title = "<b>🔗 예시 종목 · 기준 충족</b>"
+        combined = header(title + "\n\n" + text)
+        self.assertEqual(text.splitlines()[:2], combined.splitlines()[:2])
+        self.assertEqual(1, combined.count(title))
+        self.assertEqual(combined, header(combined))
 
         addition = {"kind": "counter-added", "evidence": [
             {"change": "added", "evidence": {"ruleId": risk["id"]}},

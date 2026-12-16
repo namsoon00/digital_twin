@@ -18,6 +18,7 @@ from .relation_observation_proof import source_time
 from .rule_event_presentation import ACTION_LABELS, event_impact, horizon_label
 from .rule_observation_digest import (
     NO_ENTRY_LEAD, average_band_prices, compact_market_values, measured_bands, measurement_next_rows, verified_crossing_text,
+    relative_performance_sentence,
 )
 
 
@@ -135,26 +136,15 @@ def _named_counter_reason(events, current):
             + "’은 새 자료에서 다시 확인할 조건입니다.")
 
 
-def _relative_counter_reason(events, active, judgment, currency):
-    if not events or any(e.get("changeKind") != "counter-added" for e in events):
-        return ""
-    owners = {rid for event in events for rid in event.get("sourceRuleIds") or []}
-    if len(owners) != 1:
-        return ""
-    owner, = owners
-    if any(not event.get("sourceRuleIds") or not any(
-            (rid := (row.get("evidence") or {}).get("ruleId")) and rid != owner
-            for change in event.get("evidenceChanges") or [] if change.get("kind") == "counter-added"
-            for row in change.get("evidence") or []) for event in events):
-        return ""
-    rule = active.get(owner) or {}
+def _relative_witness(rule_id, active, judgment, currency):
+    rule = active.get(rule_id) or {}
     if (not rule_notice_execution_proven(rule) or rule.get("matched") is not True
             or rule.get("evidenceUsableForJudgement") is not True or rule.get("referenceOnly")):
-        return ""
+        return None
     comparisons = []
-    for selected in selected_measurements(judgment, {}, [{"sourceRuleIds": [owner]}], currency,
+    for selected in selected_measurements(judgment, {}, [{"sourceRuleIds": [rule_id]}], currency,
                                            limit=None, cause_only=True, rule_labels={}):
-        if selected["ruleId"] != owner or selected["field"] != "relativeReturnPct":
+        if selected["ruleId"] != rule_id or selected["field"] != "relativeReturnPct":
             continue
         row = selected["measurement"]
         context = row.get("context") or {}
@@ -162,12 +152,40 @@ def _relative_counter_reason(events, active, judgment, currency):
         compare = NUMBER_OPERATORS.get(row.get("operator"))
         if (context.get("comparisonWindow") == "session-change" and context.get("proxySymbol")
                 and all(numeric(context.get(k)) is not None for k in ("stockChangeRate", "proxyChangeRate"))
-                and value and target is not None and compare and compare(value, target)):
+                and value and target is not None and compare and compare(value, target) and _usable_clock(row)):
             comparisons.append(selected)
-    if len(comparisons) != 1:
-        return ""
-    values, _ = compact_market_values(comparisons, currency)
-    return values[0] + ". 다른 조건도 함께 확인돼 이 비교값만으로 매매 판단을 정하기 어렵습니다."
+    return comparisons[0] if len(comparisons) == 1 else None
+
+
+def _relative_counter_evidence(events, active, judgment, currency):
+    if not events or any(e.get("changeKind") != "counter-added" for e in events):
+        return "", "", ""
+    added = set()
+    for event in events:
+        verified = {r.get("ruleId") for r in event.get("ruleComparisons") or [] if r.get("comparison") == "verified"}
+        causes = {(row.get("evidence") or {}).get("ruleId") for change in event.get("evidenceChanges") or []
+                  if change.get("kind") == "counter-added" for row in change.get("evidence") or []
+                  if row.get("change") == "added"}
+        if not causes or None in causes or not causes <= verified:
+            return "", "", ""
+        added.update(causes)
+    if len(added) != 1 or not (cause := _relative_witness(next(iter(added)), active, judgment, currency)):
+        return "", "", ""
+    row = cause["measurement"]
+    context = row["context"]
+    proxy = str(context["proxySymbol"])
+    both_down = all(numeric(context[k]) < 0 for k in ("stockChangeRate", "proxyChangeRate"))
+    value = numeric(row["observedValue"])
+    title = relative_performance_sentence(proxy, value, both_down=both_down, compact=True)
+    title = title + " · 기준 충족" if len(title) <= 54 else ""
+    reason = relative_performance_sentence(proxy, value, both_down=both_down) + " 기준을 충족해 새 주의 근거가 됐습니다."
+    owners = {rid for e in events for rid in e.get("sourceRuleIds") or []} - added
+    reference = ""
+    if len(owners) == 1 and (owner := _relative_witness(next(iter(owners)), active, judgment, currency)):
+        if owner["measurement"]["context"].get("proxySymbol") != proxy:
+            context_values, _ = compact_market_values([owner], currency)
+            reference = context_values[0] + ". 이번 알림을 보낸 조건은 아닙니다."
+    return title, reason, reference
 
 
 def _alert_reason(events, current, groups, *, rate_and_stock, relative_counter):
@@ -177,10 +195,10 @@ def _alert_reason(events, current, groups, *, rate_and_stock, relative_counter):
     concrete = crossing or next((g["observationReason"] for g in groups if g["observationReason"]), "")
     if concrete:
         reason = concrete
-    elif named := _named_counter_reason(events, current):
-        reason = named
     elif relative_counter:
         reason = relative_counter
+    elif named := _named_counter_reason(events, current):
+        reason = named
     elif removal := evidence_removal_reason(events, current):
         reason = removal
     elif rate_and_stock and kinds <= CONFIRMING_KINDS:
@@ -409,8 +427,9 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     original = {key: (title, rows) for key, title, rows in summary["sections"]}
     observations = list(dict.fromkeys(observations))
     shows_rate_and_stock = len(observations) == 1 and all(event.get("changeKind") in CONFIRMING_KINDS for event in events)
+    relative_title, relative_reason, relative_context = _relative_counter_evidence(events, active, judgment, currency)
     evidence_reason, reason = _alert_reason(events, current, groups, rate_and_stock=shows_rate_and_stock,
-                                            relative_counter=_relative_counter_reason(events, active, judgment, currency))
+                                            relative_counter=relative_reason)
     if shows_rate_and_stock:
         lead = observations[0] + " " + lead
     recovery_with_wait = any(g["buyWaitBand"] for g in groups) and any(
@@ -435,7 +454,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     ordered = sorted(groups, key=lambda g: g["ruleId"] != RECOVERY_RULE) if recovery_with_wait else groups
     sections = [("notification-purpose", "이번 알림이 온 이유", [reason])]
     # Keep space for the conclusion, one shared recheck and any continuing restriction.
-    room = 740 - len(lead) - len(reason) - sum(map(len, next_rows)) - sum(
+    room = 740 - len(lead) - len(reason) - len(relative_context) - sum(map(len, next_rows)) - sum(
         len(row) for key in ("current-snapshot", "remaining-policy") for row in original.get(key, ("", []))[1])
     ordered = sorted(ordered, key=lambda g: not g["observationReason"])
     shown, seen_rows = [], set()
@@ -460,6 +479,8 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         return summary
     if len(shown) < len(groups):
         sections.append(("rule-check-more", "상세에서 이어 보기", ["추가 규칙 " + str(len(groups) - len(shown)) + "개"]))
+    if relative_context:
+        sections.append(("reference-comparison", "다른 비교 자산 참고", [relative_context]))
     if "remaining-policy" in original:
         sections.append(("remaining-policy", *original["remaining-policy"]))
     snapshot = original.get("current-snapshot")
@@ -470,5 +491,6 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         if not quote_repeated:
             sections.append(("current-snapshot", *snapshot))
     sections.append(("next-check-contract", "다음 확인", next_rows))
-    return {**summary, "lead": lead, "sections": sections, "ruleChecks": groups, "observedChangeTitle": recovery_title,
+    return {**summary, "lead": lead, "sections": sections, "ruleChecks": groups,
+            "observedChangeTitle": recovery_title or (relative_title if relative_reason == evidence_reason else ""),
             "ruleDecisionStory": {"reason": reason, "evidenceReason": evidence_reason, "nextChecks": next_rows}}

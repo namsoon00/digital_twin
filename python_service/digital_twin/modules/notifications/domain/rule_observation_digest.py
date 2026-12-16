@@ -285,6 +285,13 @@ def _measured_changes(current, previous, events, judgment, currency):
     return causes, rules, selections
 
 
+def relative_performance_sentence(proxy, value, *, both_down, compact=False):
+    difference = decimal(abs(value)) + "%p "
+    if both_down:
+        return proxy + "보다 " + difference + ("덜" if value > 0 else "더") + " 하락" + ("" if compact else "했습니다.")
+    return proxy + "보다 수익률이 " + difference + ("높" if value > 0 else "낮") + ("음" if compact else "았습니다.")
+
+
 def compact_market_values(selections, currency, facts=None, *, roles=None):
     if roles:
         groups = {}
@@ -329,10 +336,7 @@ def compact_market_values(selections, currency, facts=None, *, roles=None):
             thresholds.append(boundary)
     facts = []
     for (proxy, _, value, prior, both_down, stock, comparison, at), thresholds in relative.items():
-        if both_down:
-            line = proxy + "보다 " + decimal(abs(value)) + "%p " + ("덜 하락했습니다." if value > 0 else "더 하락했습니다.")
-        else:
-            line = proxy + "보다 수익률이 " + decimal(abs(value)) + "%p " + ("높았습니다." if value > 0 else "낮았습니다.")
+        line = relative_performance_sentence(proxy, value, both_down=both_down)
         if prior is not None and prior != value:
             line += " 이전 차이 " + _number("relativeReturnPct", prior, currency) + "."
         if stock is not None and comparison is not None:

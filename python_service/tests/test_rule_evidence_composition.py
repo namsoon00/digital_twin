@@ -1163,21 +1163,36 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
             rule.update(matched=True, claimContract={"claimType": "market-hypothesis"})
         event = packet["customerEvents"][0]
         event.update(changeKind="counter-added", sourceRuleIds=[RELATIVE], evidenceChanges=[
-            {"kind": "counter-added", "evidence": [{"evidence": {"ruleId": RATE}}]},
-        ], decisionImpact={"status": "unchanged"})
+            {"kind": "counter-added", "evidence": [{"change": "added", "evidence": {"ruleId": RATE}}]},
+        ], ruleComparisons=[{"ruleId": RATE, "comparison": "verified"}], decisionImpact={"status": "unchanged"})
+        groups = brief["judgment"]["evidenceComposition"]["evidenceGroups"]
+        group = next(g for g in groups if g["ruleId"] == RATE)
+        row = {"conditionId": "relative-weakness", "evidenceId": "stock:NVDA#relative", "field": "relativeReturnPct",
+               "operator": "<=", "expectedValue": -2, "observedValue": -2.14, "provenance": {"sourceAsOf": AT},
+               "context": {"comparisonWindow": "session-change", "proxySymbol": "LQD", "stockChangeRate": -2.4, "proxyChangeRate": -.26}}
+        group["sourceMeasurements"] = measurement_packet(RATE, "NVDA", "model", "feature", AT, [row])
         options = {"lead": "매수나 매도를 결정하지 않았습니다."}
         before = deepcopy(packet)
         result = grouped_rule_notice({"sections": []}, packet, brief["judgment"], "USD", **options)
         reason = result["ruleDecisionStory"]["reason"]
-        self.assertIn("IEF보다 수익률이 3%p 높았습니다.", reason)
-        self.assertIn("각 공급자 기준 등락률: 종목 +0.5% · IEF -2.5%", reason)
-        self.assertIn("다른 조건도 함께 확인돼 이 비교값만으로 매매 판단을 정하기 어렵습니다.", reason)
+        self.assertEqual("LQD보다 2.14%p 더 하락 · 기준 충족", result["observedChangeTitle"])
+        self.assertIn("LQD보다 2.14%p 더 하락했습니다. 기준을 충족해 새 주의 근거가 됐습니다.", reason)
+        self.assertIn("기준 -2%p 이하 · 충족", result["ruleChecks"][0]["values"][0])
+        self.assertNotIn("IEF보다", reason)
+        context, = [rows[0] for key, _, rows in result["sections"] if key == "reference-comparison"]
+        self.assertIn("IEF보다 수익률이 3%p 높았습니다.", context)
+        self.assertIn("이번 알림을 보낸 조건은 아닙니다", context)
         self.assertIn("새로 정한 매매 대응은 없습니다.", reason)
         self.assertEqual([RATE], [g["ruleId"] for g in result["ruleChecks"] if g["trigger"]])
         self.assertEqual(options["lead"], result["lead"])
         self.assertEqual(before, packet)
         next(r for r in current["rules"] if r["id"] == RELATIVE)["evidenceUsableForJudgement"] = False
         result = grouped_rule_notice({"sections": []}, packet, brief["judgment"], "USD", **options)
+        self.assertIn("LQD보다", result["ruleDecisionStory"]["reason"])
+        self.assertNotIn("IEF보다", str(result["sections"]))
+        event["ruleComparisons"][0]["comparison"] = "unverified"
+        result = grouped_rule_notice({"sections": []}, packet, brief["judgment"], "USD", **options)
+        self.assertNotIn("LQD보다", result["ruleDecisionStory"]["reason"])
         self.assertNotIn("IEF보다", result["ruleDecisionStory"]["reason"])
 
     def test_counter_evidence_leads_with_account_limits_and_groups_shared_measurements(self):

@@ -20,6 +20,8 @@ def context_fixture():
         "sourceAsOf": "2026-10-13T01:20:00Z", "freshnessAgeMinutes": 20, "maxAgeMinutes": 5,
         "observationSource": "Fixture", "judgementEvidenceUsable": False,
         "freshnessStatus": "stale", "marketSessionStatus": "open"}}
+    relation["graphStoreInference"]["traces"][0].update(
+        evidenceUsableForJudgement=True, hypothesisLifecycle={"requiredFreshnessDomains": ["flow"]})
     row["record"] = {"snapshot": {"policy": {"requiredFreshnessDomains": ["flow"]}}}
     return context
 
@@ -293,6 +295,41 @@ class RelationFollowUpTests(unittest.TestCase):
         resumed = receipt(restored, "c1234567-resumed")
         change(self.context, "data-restored", "restored-again")
         self.assertFalse(relation_change_evidence(self.context, resumed)["eligible"])
+
+    def test_only_first_loss_of_evidence_used_in_delivered_judgement_can_push(self):
+        change(self.context)
+        anchor = self.original["hypothesisContinuity"]["recovery"]
+        self.assertEqual([{"ruleId": "rule:linked", "domain": "flow"}], anchor["usedSourceDependencies"])
+        row = self.context["ontologyRelationContext"]["hypothesisLifecycle"]["transitions"][0]
+        for prior_state in ("unknown", "unavailable"):
+            with self.subTest(prior_state=prior_state):
+                row["dataAvailabilityChange"]["previousState"] = prior_state
+                packet = relation_change_evidence(self.context, self.original, for_delivery=True)
+                self.assertFalse(packet["eligible"])
+                self.assertEqual("data_followup_no_new_interruption", packet["suppressedTransitions"][0]["reasonCode"])
+        row["dataAvailabilityChange"]["previousState"] = "usable"
+        prior = deepcopy(self.original)
+        prior["hypothesisContinuity"]["recovery"]["sourceJudgedAt"] = "2026-10-13T01:45:00Z"
+        packet = relation_change_evidence(self.context, prior, for_delivery=True)
+        self.assertFalse(packet["eligible"])
+        self.assertEqual("data_followup_interruption_order_unverified", packet["suppressedTransitions"][0]["reasonCode"])
+        row.update(previousState="invalidated", currentState="invalidated", changeBasis={"category": "data-unavailable"})
+        packet = relation_change_evidence(self.context, self.original, for_delivery=True)
+        self.assertFalse(packet["eligible"])
+        self.assertEqual("data_followup_inactive_judgement", packet["suppressedTransitions"][0]["reasonCode"])
+
+    def test_legacy_or_unrelated_evidence_stays_in_web_history(self):
+        change(self.context)
+        prior = deepcopy(self.original)
+        anchor = prior["hypothesisContinuity"]["recovery"]
+        for evidence in ([], [{"ruleId": "other", "domain": "flow"}], [{"ruleId": "rule:linked", "domain": "quote"}]):
+            anchor["usedSourceDependencies"] = evidence
+            packet = relation_change_evidence(self.context, prior, for_delivery=True)
+            self.assertFalse(packet["eligible"])
+            suppressed = packet["suppressedTransitions"][0]
+            self.assertEqual("data_followup_prior_use_unverified", suppressed["reasonCode"])
+            self.assertEqual("flow", suppressed["dataIssues"][0]["domain"])
+        self.assertFalse(relation_change_evidence(self.context, require_recovery_receipt=False, for_delivery=True)["eligible"])
 
     def test_routine_closure_unidentified_source_and_timer_expiry_are_quiet(self):
         change(self.context)

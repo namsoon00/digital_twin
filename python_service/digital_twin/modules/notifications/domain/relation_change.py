@@ -143,6 +143,9 @@ def relation_change_snapshot(context):
             captured["expectedValue"] = deepcopy(condition.get("expectedValue", condition.get("value")))
             captured["resolvedThreshold"] = resolved_rule_threshold(captured, facts)
             measured = mapping(condition.get("matchedTargetProperties"))
+            domain = condition.get("observationDomain") or measured.get("observationDomain")
+            if isinstance(domain, str):
+                captured["observationDomain"] = domain
             if measured.get('eventCategory') == 'crypto-market-threshold':
                 captured['contextMeasurement'] = {key: deepcopy(measured[key]) for key in
                     ('eventType', 'symbol', 'horizon', 'direction', 'changePct', 'thresholdPct') if key in measured}
@@ -157,6 +160,7 @@ def relation_change_snapshot(context):
                            "conditions": list(conditions.values()),
                            "traceId": str(item.get("inferenceTraceId") or item.get("id") or existing.get("traceId") or ""),
                            "evidenceUsableForJudgement": item.get("evidenceUsableForJudgement", existing.get("evidenceUsableForJudgement")),
+                           "requiredFreshnessDomains": strings(mapping(item.get("hypothesisLifecycle") or item.get("hypothesis_lifecycle")).get("requiredFreshnessDomains")) or existing.get("requiredFreshnessDomains", []),
                            "freshnessGateReason": str(item.get("freshnessGateReason") or existing.get("freshnessGateReason") or ""),
                            "nextChecks": strings(item.get("nextChecks")) or existing.get("nextChecks", []),
                            "invalidationContract": deepcopy(mapping(item.get("ruleInvalidationContract"))) or existing.get("invalidationContract", {}),
@@ -273,7 +277,7 @@ def relation_change_evidence(context, baseline=None, *, require_recovery_receipt
     receipt_scope = bool(current.get("worldId") and previous.get("worldId") == current["worldId"]
                          and current.get("accountId") and previous.get("accountId") == current["accountId"])
     transitions, suppressed, follow_up = follow_up_policy(
-        transitions, previous if receipt_scope else {}, require_receipt=require_recovery_receipt)
+        transitions, previous if receipt_scope else {}, require_receipt=for_delivery or require_recovery_receipt)
     if not current["proofIdentityVerified"]:
         transitions = []
         suppressed.append({"reasonCode": "rule_notice_proof_identity_mismatch",

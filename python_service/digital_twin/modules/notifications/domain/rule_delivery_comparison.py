@@ -6,9 +6,8 @@ from .relation_change import relation_change_evidence
 VERSION = "rule-notice-receipt-comparison-v1"
 
 
-def rule_delivery_comparison(context, baseline=None, *, stage="admission", require_recovery_receipt=True):
-    packet = relation_change_evidence(context, baseline, require_recovery_receipt=require_recovery_receipt,
-                                      for_delivery=True)
+def rule_delivery_comparison(context, baseline=None, *, stage="admission"):
+    packet = relation_change_evidence(context, baseline, for_delivery=True)
     previous = packet["previous"]
     events = packet["customerEvents"]
     components = sorted({event["purpose"] + ":" + event["changeKind"] for event in events})

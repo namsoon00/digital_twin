@@ -4,8 +4,11 @@ from copy import deepcopy
 from datetime import datetime
 import math
 
+from digital_twin.modules.reasoning.contracts import condition_execution_proven, rule_notice_execution_proven
+
 
 VERSION = "relation-follow-up-v1"
+ACTIVE_STATES = {"observed", "maintained", "strengthened", "weakened"}
 SOURCE_LABELS = {"quote": "시세", "flow": "체결·수급", "financial": "재무", "financials": "재무",
                  "news": "뉴스", "disclosure": "공시", "macro": "경제 지표"}
 
@@ -64,6 +67,7 @@ def source_issues(relation, transition):
             continue
         source_at = profile.get("sourceAsOf") or check.get("sourceAsOf") or ""
         result.append(source_issue_clock({"domain": domain, "label": SOURCE_LABELS[domain],
+                       "ruleId": check.get("ruleId") or (next(iter(rule_ids)) if len(rule_ids) == 1 else ""),
                        "sourceAsOf": source_at,
                        "source": str(profile.get("observationSource") or "").split(" /api/")[0],
                        "freshnessStatus": profile.get("freshnessStatus") or "unavailable",
@@ -130,6 +134,45 @@ def matching_hypotheses(hypotheses, transition):
     return exact or [h for h in hypotheses if set(h.get("ruleIds") or []) & set(transition.get("sourceRuleIds") or [])]
 
 
+def delivered_source_dependencies(packet, transition):
+    """Bind the delivered hypothesis evidence to its actual usable rule inputs."""
+    current = packet["current"]
+    if current.get("proofIdentityVerified") is not True or transition.get("currentState") not in ACTIVE_STATES:
+        return []
+    used_rules = set()
+    for event in packet.get("customerEvents") or []:
+        rule_id = mapping(event.get("intent")).get("ruleId")
+        if (event.get("eligible") is True and event.get("active") is True and event.get("purpose") == "hypothesis-evidence"
+                and event.get("transitionId") == transition.get("transitionId")
+                and event.get("lifecycleKey") == transition.get("lifecycleKey")
+                and rule_id in (event.get("sourceRuleIds") or [])):
+            used_rules.add(rule_id)
+    dependencies = []
+    for rule in current.get("rules") or []:
+        rule_id = rule.get("id")
+        if (rule_id not in used_rules or rule.get("matched") is not True or rule.get("evidenceUsableForJudgement") is not True
+                or rule.get("referenceOnly") or not rule_notice_execution_proven(rule)):
+            continue
+        domains = set(rule.get("requiredFreshnessDomains") or [])
+        for condition in rule.get("conditions") or []:
+            domain = condition.get("observationDomain")
+            if (domain in SOURCE_LABELS and condition.get("matched") is not False
+                    and condition.get("judgementEvidenceUsable") is not False and condition_execution_proven(condition)):
+                domains.add(domain)
+                if condition.get("conditionId"):
+                    dependencies.append({"ruleId": rule_id, "domain": domain, "conditionId": condition["conditionId"]})
+        dependencies.extend({"ruleId": rule_id, "domain": domain} for domain in sorted(domains & SOURCE_LABELS.keys()))
+    return dependencies
+
+
+def used_source_issue(issue, anchor, row):
+    return (issue.get("marketSessionStatus") not in {"closed", "closed_exception"}
+            and issue.get("ruleId") in (row.get("sourceRuleIds") or [])
+            and any(dependency.get("ruleId") == issue.get("ruleId") and dependency.get("domain") == issue.get("domain")
+                    and (not issue.get("conditionId") or dependency.get("conditionId") == issue["conditionId"])
+                    for dependency in anchor.get("usedSourceDependencies") or []))
+
+
 def follow_up_policy(transitions, previous, *, require_receipt):
     history = delivered_continuity(previous)
     admitted, excluded = [], []
@@ -138,6 +181,7 @@ def follow_up_policy(transitions, previous, *, require_receipt):
         anchor = history.get(row.get("lifecycleKey")) or {}
         data = row.get("changeCategory") == "data-availability"
         reason = ""
+        reason_code = ""
         # A timer expiring without a changed premise is not a customer event.
         if row.get("currentState") == "expired" and str(row.get("reason") or "").startswith("RuleBox 유효기간 "):
             reason = "새 근거 변화 없이 확인 기간만 지나 웹 이력에 저장합니다."
@@ -166,10 +210,30 @@ def follow_up_policy(transitions, previous, *, require_receipt):
                     reason = "자료 중단을 실제 알린 적이 없어 복구 답글을 보내지 않습니다."
                 elif row.get("changeKind") == "data-unavailable" and anchor.get("unavailabilityNotified"):
                     reason = "이미 안내한 자료 중단이 계속돼 답글을 반복하지 않습니다."
-                elif row.get("changeKind") == "data-unavailable" and anchor.get("lastState") in {"invalidated", "expired"}:
-                    reason = "이미 종료한 가설의 자료 중단은 웹 이력에 저장합니다."
+                elif row.get("changeKind") == "data-unavailable":
+                    availability = mapping(row.get("dataAvailabilityChange"))
+                    if any(state not in ACTIVE_STATES for state in (anchor.get("lastState"), row.get("previousState"), row.get("currentState"))):
+                        reason = "활성 판단에 영향을 준 자료 중단이 아니어서 웹 이력에 저장합니다."
+                        reason_code = "data_followup_inactive_judgement"
+                    elif (availability.get("previousState"), availability.get("currentState")) != ("usable", "unavailable"):
+                        reason = "직전 사용 가능 상태에서 새로 중단된 사실이 확인되지 않아 웹 이력에 저장합니다."
+                        reason_code = "data_followup_no_new_interruption"
+                    elif not source_age(anchor.get("sourceJudgedAt"), row.get("occurredAt")):
+                        reason = "자료 중단이 마지막으로 전달된 판단 이후에 생겼는지 확인되지 않아 웹 이력에 저장합니다."
+                        reason_code = "data_followup_interruption_order_unverified"
+                    else:
+                        matched = [issue for issue in issues if used_source_issue(issue, anchor, row)]
+                        unused = [issue for issue in issues if issue not in matched]
+                        if unused:
+                            excluded.append({"transitionId": row.get("transitionId"),
+                                "reason": "직전 알림의 판단 근거에 연결되지 않은 자료는 웹 이력에 저장합니다.",
+                                "reasonCode": "data_followup_prior_use_unverified", "dataIssues": unused})
+                        row["dataIssues"] = matched
+                        if not matched:
+                            continue
         if reason:
-            excluded.append({"transitionId": row.get("transitionId"), "reason": reason})
+            excluded.append({"transitionId": row.get("transitionId"), "reason": reason,
+                             **({"reasonCode": reason_code, "dataIssues": row["dataIssues"]} if reason_code else {})})
         else:
             if anchor.get("rootJobId"):
                 row["parentJobId"] = anchor["rootJobId"]
@@ -211,6 +275,8 @@ def delivery_snapshot(packet, job_id, account_id):
             entry["unavailabilityNotified"] = row.get("changeKind") == "data-unavailable"
         else:
             entry.update(lastState=row.get("currentState"), unavailabilityNotified=prior.get("unavailabilityNotified", False))
+            entry["usedSourceDependencies"] = delivered_source_dependencies(packet, row)
+            entry["sourceJudgedAt"] = row.get("occurredAt") or ""
             names = matching_hypotheses(current.get("hypotheses") or [], row)
             if names:
                 entry["hypotheses"] = compact_names(names)

@@ -782,8 +782,7 @@ def context_observation_delivery_decision(value: object) -> Dict[str, object]:
     receipt_loaded = "ruleNotificationReceiptBaseline" in payload
     baseline = payload["ruleNotificationReceiptBaseline"] if receipt_loaded else (
         saved.get("previous") or payload.get("rulePolicyReceiptBaseline"))
-    comparison = rule_delivery_comparison(payload, baseline, stage="publication",
-                                         require_recovery_receipt=receipt_loaded or bool(saved))
+    comparison = rule_delivery_comparison(payload, baseline, stage="publication")
     relation_change = comparison["relationChangeEvidence"]
     authorization_sources = ["typedb-relation-transition"] if relation_change["eligible"] else []
 

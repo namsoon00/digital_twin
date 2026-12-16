@@ -25,7 +25,7 @@ from digital_twin.modules.notifications.domain.notification_delivery_explanation
 from digital_twin.modules.notifications.application.notification_service import NotificationQueueRunner
 
 
-def independent_fixture(queue=None, material=True, account_id="main", data_change=False, reassessment=False, source_clock=None, qualified=True, source_evaluation_recorder=None, retry=False):
+def independent_fixture(queue=None, material=True, account_id="main", data_change=False, reassessment=False, source_clock=None, qualified=True, source_evaluation_recorder=None, retry=False, delivered_data_evidence=True):
     case = subject_case("subject:independent", action_authority="originate", eligible=("hypothesis:fixture",), outcome="READY")
     case.account_id = account_id
     case.synthesis = replace(case.synthesis, account_id=account_id)
@@ -75,8 +75,10 @@ def independent_fixture(queue=None, material=True, account_id="main", data_chang
     queue = queue if queue is not None else FakeNotificationQueue()
     handoff = FakeAIHandoff()
     orchestrator = FakeOrchestrator([case])
+    prior = delivered_baseline(context, unavailable=data_change == "restored") if data_change and delivered_data_evidence else {}
     service = InvestmentInsightDispatchService(FakeIngress(), queue, handoff, orchestrator, legacy_ai_handoff_enabled=False,
-                                             source_evaluation_recorder=source_evaluation_recorder)
+                                             source_evaluation_recorder=source_evaluation_recorder,
+                                             notification_receipt_reader=(lambda *_: prior) if data_change else None)
     event = alert(case, context, "independent")
     event.account_id = account_id
     result = service.dispatch([deepcopy(event)])
@@ -139,11 +141,14 @@ def readable_fixture():
 def delivered_baseline(context, unavailable=False):
     from digital_twin.modules.notifications.domain.relation_follow_up import VERSION
     prior = relation_change_evidence(context, require_recovery_receipt=False)["current"]
-    key = prior["transitions"][0]["lifecycleKey"]
+    transition = prior["transitions"][0]
+    key = transition["lifecycleKey"]
     prior.update(deliveredAt="2026-09-30T23:40:00Z", receiptJobId="previous-receipt", transitions=[],
                  followUpVersion=VERSION, hypothesisContinuity={key: {
                      "rootJobId": "original-relation", "lastJobId": "previous-receipt", "lastState": "maintained",
                      "unavailabilityNotified": unavailable,
+                     "sourceJudgedAt": "2026-09-30T23:35:00Z",
+                     "usedSourceDependencies": [{"ruleId": rid, "domain": "flow"} for rid in transition["sourceRuleIds"]],
                      "hypotheses": [{"id": "h1", "expectedOutcome": "반등이 유지되지 못하고 이전 위험 경로로 복귀", "ruleIds": []}],
                  }})
     return prior
@@ -190,6 +195,12 @@ class IndependentTypeDBTests(unittest.TestCase):
         self.assertNotIn("근거가 이전 분석보다", text)
         self.assertIn("자료 기준", text)
 
+    def test_data_issue_without_delivered_judgement_is_archived_without_queuing(self):
+        result, queue, handoff, _ = independent_fixture(data_change=True, delivered_data_evidence=False)
+        self.assertEqual(0, result["typedbPublishedCount"])
+        self.assertEqual({}, queue.jobs)
+        self.assertEqual([], handoff.events)
+
     def test_data_restoration_requires_a_delivered_unavailability_baseline(self):
         result, queue, handoff, _ = independent_fixture(data_change="restored")
         self.assertEqual(1, result["typedbPublishedCount"])
@@ -197,9 +208,11 @@ class IndependentTypeDBTests(unittest.TestCase):
         queued = next(iter(queue.jobs.values())).context
         # Source-proof admission must reach the durable receipt check; a
         # missing successful receipt still suppresses actual delivery.
+        queued["ruleNotificationReceiptBaseline"] = {}
         queued["relationChangeEvidence"] = relation_change_evidence(queued, {})
         self.assertEqual("suppress", context_observation_delivery_decision(queued)["decision"])
         prior = delivered_baseline(queued, unavailable=True)
+        queued["ruleNotificationReceiptBaseline"] = prior
         queued["relationChangeEvidence"] = relation_change_evidence(queued, prior)
         self.assertEqual("send", context_observation_delivery_decision(queued)["decision"])
         job = next(iter(queue.jobs.values()))

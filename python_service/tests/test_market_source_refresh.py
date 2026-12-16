@@ -161,8 +161,18 @@ class MarketSourceRefreshTests(TestCase):
             with guard.monitor_cycle():
                 with guard.market_source_turn() as source:
                     self.assertTrue(source.acquired)
+                    with guard.snapshot_write_turn(quote_refresh=True) as refresh:
+                        self.assertFalse(refresh.acquired)
+                    with guard.snapshot_write_turn() as monitor:
+                        self.assertTrue(monitor.acquired)
                     with guard.maintenance_turn() as cleanup:
                         self.assertFalse(cleanup.acquired)
+            with guard.market_source_turn() as source:
+                self.assertTrue(source.acquired)
+                with guard.snapshot_write_turn(quote_refresh=True) as refresh:
+                    self.assertTrue(refresh.acquired)
+                    with guard._acquire(role="monitor-demand", blocking=False, path=guard.monitor_demand) as demand:
+                        self.assertFalse(demand.acquired)
             with guard.maintenance_turn() as cleanup:
                 self.assertTrue(cleanup.acquired)
                 with guard.market_source_turn() as source:
@@ -300,8 +310,8 @@ class MarketSourceRefreshStorageTests(StabilizationDatabaseCase):
         service = self.refresh_service(replace(self.base.positions[0], current_price=110, source_as_of=stamp(-1)))
         account_update = snapshot(self.deployment, stamp(-10))
         account_update.positions[0].quantity = 20
-        with guard.snapshot_write_turn() as writer:
-            self.assertTrue(writer.acquired)
+        with guard.monitor_cycle() as monitor:
+            self.assertTrue(monitor.acquired)
             with patch.object(self.recorder, "transaction", wraps=self.recorder.transaction) as transaction:
                 self.assertEqual("snapshot-write-busy", service.run_once()["status"])
                 transaction.assert_not_called()

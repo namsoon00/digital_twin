@@ -65,11 +65,19 @@ class MySQLRealtimeWorkloadGuard:
     def snapshot_write_turn(self, *, quote_refresh: bool = False) -> Iterator[MySQLWorkloadLease]:
         """Serialize local snapshot commits without waiting inside MySQL.
 
-        A refresh skips the write when the monitor is waiting for its turn.
-        Its quotes remain in the durable cache for the next attempt.
+        A refresh skips the write during a scheduled monitor cycle or while a
+        standalone monitor commit is waiting. Quotes stay in the durable cache.
         """
         if quote_refresh:
             with ExitStack() as held:
+                # If a refresh has already started its transaction, the next
+                # scheduled monitor waits before collecting a new snapshot.
+                monitor = held.enter_context(self._acquire(
+                    role="monitor-demand", blocking=False, path=self.monitor_demand, shared=True,
+                ))
+                if not monitor.acquired:
+                    yield MySQLWorkloadLease(False, "snapshot-write", monitor.waited_seconds)
+                    return
                 with self._acquire(role="snapshot-demand", blocking=False, path=self.snapshot_demand, shared=True) as demand:
                     lease = MySQLWorkloadLease(False, "snapshot-write")
                     if demand.acquired:

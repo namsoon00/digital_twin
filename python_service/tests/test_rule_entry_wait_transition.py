@@ -182,6 +182,7 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         first = packet(first_context)
         self.assertEqual("entry-wait-applied", first["customerEvents"][0]["changeKind"])
         initial = compact_rulebox_summary(first)
+        self.assertEqual("20일 평균 매수 대기 범위 안", initial["checkTitle"])
         self.assertNotIn("안에 들어", initial["lead"])
         self.assertIn("비교할 기록은 없습니다", str(initial["sections"]))
         first_receipt = received(first)
@@ -195,7 +196,8 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         self.assertEqual("entry-wait-released", stored["customerEvents"][0]["changeKind"])
         self.assertFalse(stored["current"]["hypotheses"])
         synopsis = str(compact_rulebox_summary(stored)["sections"])
-        self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", synopsis)
+        prior_application = "이전 대기 적용 시세 (12/02 00:00 KST) $101 → 현재가 $103"
+        self.assertIn(prior_application, synopsis)
         self.assertIn("범위 상단 위", synopsis)
         self.assertIn("$101 → 현재가 $103", str(relation_change_summary(stored)["sections"]))
         job = NotificationJob.create("", account_id="acct", message_type="investmentInsight", context={
@@ -203,25 +205,30 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         })
         NotificationRenderingService.apply_investment_presentation_contract(job)
         body = job.context["readableMessage"]
-        self.assertIn("Palantir · 주가가 $103.95 부근까지 돌아오는지 확인하세요", body.splitlines()[0])
+        self.assertIn("Palantir · 5·20·60일 평균 매수 대기 조건 해제", body.splitlines()[0])
         self.assertIn("주가가 여러 이동평균 대기 범위 중 하나에 들어 있으면 매수를 미룹니다", body)
         self.assertIn("평균 대비 -1% ~ +1.5%", body)
         self.assertIn("고평가·저평가를 판단하지 않습니다", body)
-        self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", body)
+        self.assertIn(prior_application, body)
+        self.assertIn("가장 가까운 경계는 20일 평균 기준 약 $103.95", body)
         for expected in ("5일 평균 기준 $99 ~ $101.5 · 범위 상단 위",
                          "20일 평균 기준 $103.95 ~ $106.57 · 범위 하단 아래",
                          "60일 평균 기준 $99 ~ $101.5 · 범위 상단 위"):
             self.assertIn(expected, body)
         self.assertEqual("passed", job.context["customerInvestmentDocumentQuality"]["status"])
         final = NotificationRenderingService().render(job)
-        self.assertIn("Palantir · 주가가 $103.95 부근까지 돌아오는지 확인하세요", final.splitlines()[0])
+        self.assertIn("Palantir · 5·20·60일 평균 매수 대기 조건 해제", final.splitlines()[0])
         self.assertEqual(1, final.count("근거 방향: 방향 없음"))
         self.assertNotIn("매매 검토 후보:", final, "no scoped decision was saved for this fixture")
-        self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", final)
+        self.assertIn(prior_application, final)
         self.assertTrue(rule_dispatch_validity(stored, now=datetime.fromisoformat("2026-12-01T15:04:00+00:00"))["allowed"])
         self.assertFalse(rule_dispatch_validity(stored, now=datetime.fromisoformat("2026-12-01T15:13:00+00:00"))["allowed"])
         same_subject = received(stored)
         self.assertFalse(packet(released, same_subject)["eligible"])
+        reapplied = packet(captured_state(101, "2026-12-03T15:00:00Z"), same_subject)
+        reapplied_summary = compact_rulebox_summary(reapplied)
+        self.assertEqual("20일 평균 매수 대기 범위 재진입", reapplied_summary["checkTitle"])
+        self.assertIn("이전 대기 해제 시세 (12/02 00:02 KST) $103 → 현재가 $101", str(reapplied_summary["sections"]))
         mixed_receipt = {**first_receipt, "symbol": "TSLA"}
         self.assertFalse(packet(released, mixed_receipt)["eligible"])
 
@@ -230,7 +237,7 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         intervening["entryWaitEvaluation"]["price"] = 100
         later = packet(released, intervening)
         sections = str(compact_rulebox_summary(later)["sections"])
-        self.assertIn("직전 대기 적용 알림 기준가 $101 → 현재가 $103", sections)
+        self.assertIn(prior_application, sections)
         self.assertNotIn("$100 → 현재가 $103", sections)
 
     def test_candidate_and_final_admission_are_bound_to_the_wait_and_receipt(self):

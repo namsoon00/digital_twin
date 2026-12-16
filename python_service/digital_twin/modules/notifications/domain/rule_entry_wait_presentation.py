@@ -46,9 +46,11 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
     applied = current["state"] == "applied"
     price = price_money(current["price"], current["currency"])
     quote = "현재가 " + price
-    prior_notice = "직전 대기 해제 알림" if applied else "직전 대기 적용 알림"
+    prior_notice = "이전 대기 해제 시세" if applied else "이전 대기 적용 시세"
+    if prior:
+        prior_notice += " (" + clock(prior.get("sourceAsOf")) + ")"
     if prior and level in prior["bands"]:
-        quote = prior_notice + " 기준가 " + price_money(prior["price"], prior["currency"]) + " → " + quote
+        quote = prior_notice + " " + price_money(prior["price"], prior["currency"]) + " → " + quote
     bands_by_period = sorted(current["bands"], key=lambda name: current["bands"][name]["days"])
     if applied:
         quote += " · " + str(band["days"]) + "일 평균 대비 " + decimal(band["distance"], signed=True) + "%"
@@ -66,9 +68,10 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
     periods = "·".join(str(current["bands"][name]["days"]) for name in bands_by_period)
     if applied:
         days = str(band["days"])
-        title = "주가가 " + days + "일 평균 대기 범위에 머무는지 확인하세요"
+        returned = prior.get("state") == "released"
+        title = days + "일 평균 매수 대기 범위 " + ("재진입" if returned else "안")
         lead = "현재가는 " + price + "입니다. " + days + "일 평균 대기 범위 안에 있어 이동평균 기준으로는 매수 대기입니다."
-        reason = "이번 시세가 이동평균 대기 범위에 다시 들어왔습니다." if prior else (
+        reason = "이전에는 매수 대기가 해제됐지만, 이번 시세는 이동평균 대기 범위 안입니다." if returned else (
             "이번 시세가 이동평균 대기 범위 안에 있습니다. 이전 대기 상태를 비교할 기록은 없습니다.")
         check = "새 시세로 " + days + "일 평균 대기 범위를 다시 계산해 주가가 그 안에 머무는지 확인하세요."
     else:
@@ -77,8 +80,7 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
                  for r in current["bands"].values()]
         nearest, edge = min(edges, key=lambda pair: abs(current["price"] - pair[1]))
         reference = price_money(edge, current["currency"])
-        move = "회복하는지" if positions == {"below"} else "돌아오는지"
-        title = "주가가 " + reference + " 부근까지 " + move + " 확인하세요"
+        title = periods + "일 평균 매수 대기 조건 해제"
         placement = ({"below": "모두 밑돌아", "above": "모두 웃돌아"}.get(band["position"])
                      if len(positions) == 1 else "모두 벗어나")
         lead = "현재가는 " + price + "입니다. " + periods + "일 평균 대기 범위를 " + placement + " 이동평균에 따른 매수 대기가 풀렸습니다."

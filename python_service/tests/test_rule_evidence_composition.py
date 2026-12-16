@@ -836,7 +836,11 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("+10.96% / 기준 +8% 이상", rendered)
         self.assertNotIn("이전 비교값 없음", rendered)
         comparison["previous"]["unknownConditionIds"] = ["orderbook"]
-        self.assertNotIn("기준 충족", compact_rulebox_summary(packet)["checkTitle"])
+        summary = compact_rulebox_summary(packet)
+        self.assertEqual(summary["ruleChecks"][0]["title"] + " · 조건 재확인", summary["checkTitle"])
+        self.assertIn("어떤 수치가 기준을 다시 넘었는지 알 수 없습니다", summary["ruleDecisionStory"]["reason"])
+        comparison["comparison"] = "unverified"
+        self.assertNotIn("조건 재확인", compact_rulebox_summary(packet)["checkTitle"])
 
     def test_rate_alert_leads_with_two_confirmed_values_from_one_rule(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary

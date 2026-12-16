@@ -58,6 +58,23 @@ def _confirmed_condition_title(current, events):
     return ""
 
 
+def _reactivated_rule_title(triggering, events, current):
+    if len(triggering) != 1 or any(event.get("changeKind") != "reactivated" for event in events):
+        return ""
+    group = triggering[0]
+    if not group.get("values") or group.get("state") != "조건 충족" or not group.get("title"):
+        return ""
+    rid = group["ruleId"]
+    if not any(rule.get("id") == rid and rule.get("matched") is True
+               and rule.get("evidenceUsableForJudgement") is True and not rule.get("referenceOnly")
+               and rule_notice_execution_proven(rule) for rule in current.get("rules") or []):
+        return ""
+    if not all(any(row.get("ruleId") == rid and row.get("comparison") == "verified"
+                   for row in event.get("ruleComparisons") or []) for event in events):
+        return ""
+    return group["title"] + " · 조건 재확인"
+
+
 def rule_notice_check_title(summary, packet):
     events = packet.get("customerEvents") or []
     if not events:
@@ -74,6 +91,8 @@ def rule_notice_check_title(summary, packet):
     triggering = [group for group in summary.get("ruleChecks") or [] if group["trigger"]]
     if len(triggering) == 1 and triggering[0].get("observedTitle"):
         return triggering[0]["observedTitle"]
+    if title := _reactivated_rule_title(triggering, events, current):
+        return title
     for row in contract.get("measurements") or []:
         if row["role"] == "cause":
             return _threshold_title(row["field"], row["threshold"], row["operator"], contract["currency"])

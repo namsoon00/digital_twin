@@ -781,6 +781,28 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("범위를 벗어나는지", check)
         self.assertIn("회복세가 이어지는지", check)
 
+        event.update(changeKind="support-added", eligible=True, ruleComparisons=[
+            {"ruleId": RECOVERY_RULE, "comparison": "verified"}])
+        brief.update(candidateActions=["BUY"], finalActionSelected=False, action="NO_ACTION")
+        recovery = next(g for g in brief["judgment"]["evidenceComposition"]["evidenceGroups"] if g["ruleId"] == RECOVERY_RULE)
+        rows = [{"conditionId": field, "evidenceId": "stock:NVDA#witness", "field": field,
+                 "observedValue": 2.09, "operator": op, "expectedValue": floor,
+                 "provenance": {"sourceAsOf": AT}} for field, op, floor in (
+                     ("reboundFromTroughPct", ">=", 2), ("recentPriceChangePct", ">", 0))]
+        recovery["sourceMeasurements"] = measurement_packet(RECOVERY_RULE, "NVDA", "model", "feature", AT, rows)
+        summary = compact_rulebox_summary(packet)
+        title = "저점 대비 반등 기준 충족 · 현재가는 매수 대기 범위 안"
+        self.assertEqual(title, summary["checkTitle"])
+        self.assertIn("신규 매수 검토 근거가 추가됐습니다", summary["ruleDecisionStory"]["evidenceReason"])
+        self.assertIn("매수 대기 범위 안입니다", summary["ruleDecisionStory"]["evidenceReason"])
+        self.assertEqual("NO_ACTION", summary["decisionChange"]["finalAction"])
+        event["ruleComparisons"][0]["comparison"] = "unverified"
+        self.assertNotEqual(title, compact_rulebox_summary(packet)["checkTitle"])
+        event["ruleComparisons"][0]["comparison"] = "verified"
+        rows[0]["observedValue"] = 1.99
+        recovery["sourceMeasurements"] = measurement_packet(RECOVERY_RULE, "NVDA", "model", "feature", AT, rows)
+        self.assertNotEqual(title, compact_rulebox_summary(packet)["checkTitle"])
+
     def test_verified_crossing_headline_reports_result_and_keeps_next_check(self):
         from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary

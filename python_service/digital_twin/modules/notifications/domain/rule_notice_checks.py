@@ -270,6 +270,17 @@ def _rebound_comparison(selections):
     return ""
 
 
+def _confirmed_recovery(selections):
+    fields = set()
+    for selection in selections:
+        row = selection["measurement"]
+        actual, threshold = numeric(row.get("observedValue")), numeric(row.get("expectedValue"))
+        compare = NUMBER_OPERATORS.get(row.get("operator"))
+        if compare and None not in (actual, threshold, _usable_clock(row)) and compare(actual, threshold):
+            fields.add(selection["field"])
+    return {"reboundFromTroughPct", "recentPriceChangePct"} <= fields
+
+
 def _rate_and_stock_observation(selections, facts):
     """Pair the confirmed numeric witnesses of one rule, with their own periods."""
     rates, prices = [], []
@@ -392,6 +403,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                        "observedTitle": _observation_reason(selections, currency, investor_coverage, headline=True) if change else "",
                        "reboundComparison": _rebound_comparison(selections) if change else "",
                        "containsQuote": bool(buy_wait and average_band_prices(band, currency, facts)),
+                       "confirmedRecovery": rid == RECOVERY_RULE and _confirmed_recovery(selections),
                        "performance": _performance(rule, current)})
 
     original = {key: (title, rows) for key, title, rows in summary["sections"]}
@@ -404,6 +416,17 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     recovery_with_wait = any(g["buyWaitBand"] for g in groups) and any(
         g["ruleId"] == RECOVERY_RULE and g["values"] and g["state"] in CONFIRMATIONS
         and g["role"] == "신규 매수 검토 근거" for g in groups)
+    recovery_title = ""
+    if (recovery_with_wait and brief.get("finalActionSelected") is False and brief.get("action") == "NO_ACTION"
+            and any(g["containsQuote"] for g in groups)
+            and any(g["trigger"] and g["confirmedRecovery"] for g in groups)
+            and all(e.get("changeKind") == "support-added" and any(
+                r.get("ruleId") == RECOVERY_RULE and r.get("comparison") == "verified"
+                for r in e.get("ruleComparisons") or []) for e in events)):
+        recovery_title = "저점 대비 반등 기준 충족 · 현재가는 매수 대기 범위 안"
+        evidence_reason = ("저점에서 반등한 폭이 기준을 충족해 신규 매수 검토 근거가 추가됐습니다. "
+                           "다만 현재가는 매수 대기 범위 안입니다.")
+        reason = evidence_reason
     if recovery_with_wait and lead.startswith("신규 매수 보류 · "):
         lead = lead.replace("신규 매수 보류 · ", "신규 매수 보류 · 저점 이후 회복 조건은 충족했습니다. ", 1)
     elif any(g["buyWaitBand"] for g in groups) and lead == NO_ENTRY_LEAD:
@@ -447,5 +470,5 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         if not quote_repeated:
             sections.append(("current-snapshot", *snapshot))
     sections.append(("next-check-contract", "다음 확인", next_rows))
-    return {**summary, "lead": lead, "sections": sections, "ruleChecks": groups,
+    return {**summary, "lead": lead, "sections": sections, "ruleChecks": groups, "observedChangeTitle": recovery_title,
             "ruleDecisionStory": {"reason": reason, "evidenceReason": evidence_reason, "nextChecks": next_rows}}

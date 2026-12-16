@@ -253,6 +253,8 @@ class PortfolioAnalysisTests(unittest.TestCase):
         self.assertEqual("supported", report["overall"]["overview"]["status"])
         self.assertIn("단일 분기 · 연결 · USD · 단위 USD", render_document(report))
         self.assertIn("단일 분기 · 연결 · USD · 단위 USD", report_summary(report)["body"])
+        self.assertIn("인용 실적 기간 ·", report_summary(report)["body"])
+        self.assertIn("공시 발표 ·", render_document(report))
         for record in report["subjects"][0]["sources"].values():
             if record["kind"] == "company-report:statements":
                 record["data"]["calculations"][0]["value"] = 90
@@ -678,6 +680,18 @@ class HoldingResearchFocusTests(unittest.TestCase):
         html = render_document(report)
         self.assertIn('href="https://example.com/report"', html)
         self.assertIn("다음 분기 보고서를 확인합니다.", html)
+        dated = deepcopy(report)
+        dated["periodDisplayVersion"] = 1
+        dated["researchFocus"] = f.report_progress({**focus, "state": "waiting"}, [], show_periods=True)
+        dated["contentHash"] = c.digest({k: v for k, v in dated.items() if k != "contentHash"})
+        body = report_summary(dated)["body"]
+        self.assertIn("질문 대상 기간 · 2026년 2분기", body)
+        self.assertIn("마지막 답변 검토일 · 2026-11-01 KST", body)
+        self.assertLess(body.index("이어가는 조사"), body.index(case["question"]))
+        self.assertNotIn("당시 확인된 사실", body)
+        full = render_document(dated)
+        self.assertLess(full.index("전체 종합"), full.index("이어가는 조사"))
+        self.assertIn("당시 확인된 사실", full)
         self.assertEqual(2, review_new_report(report)["questionEvidence"]["withNextAction"])
         candidate = deepcopy(candidates[0])
         def compared():

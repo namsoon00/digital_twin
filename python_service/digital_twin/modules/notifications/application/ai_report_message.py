@@ -73,6 +73,7 @@ def analysis_summary(report):
     from digital_twin.modules.ai_orchestration.contracts import render_portfolio_report_document
     c = report["coverage"]
     new_synthesis = bool(report.get("synthesisVersion"))
+    show_periods = report.get("periodDisplayVersion") == 1
     review_coverage = report.get("synthesisCoverage")
     if review_coverage is None:
         coverage_lines = [f"검토된 설명 {c['withReviewedAnalysis']}종목 · 부족 항목이 남은 종목 {c['withGaps']}개"]
@@ -80,7 +81,7 @@ def analysis_summary(report):
         coverage_lines = [f"일부라도 근거를 확인한 종목 {c['withReviewedAnalysis']}/{c['subjects']}",
                           f"종합 검토 · 종합 설명 {review_coverage['synthesis']} · 범위 한정 {review_coverage['scoped']} · 보류 {review_coverage['withheld']}"]
     lines = [NOTIFICATION_KINDS["ai-report"].icon + " 보유·관심 전체 AI 분석", "", "분석 완료 " + date_label(report["createdAt"]),
-        *(["계좌 자료 기준 " + date_label(report["snapshotAt"])] if new_synthesis else []),
+        *(["계좌 자료 기준 " + date_label(report["snapshotAt"])] if new_synthesis or show_periods else []),
         f"전체 {c['subjects']}종목 · 보유 {c['holdings']} · 관심 {c['watchlist']}",
         *coverage_lines, ""]
     if report["overall"]["market"]["status"] == "unknown" and any(
@@ -88,7 +89,7 @@ def analysis_summary(report):
         lines += ["공용 거시경제 자료를 확보하지 못했습니다. 시장·산업 판단은 보류했습니다.", ""]
     briefs = report.get("holdingBriefs", [])
     focus = report.get("researchFocus") or {}
-    if focus:
+    if focus and not show_periods:
         lines += [*focus["lines"], ""]
     for brief in briefs[:2]:
         weight = f" · 계좌 비중 {brief['weightPct']}%" if brief["weightPct"] is not None else " · 계좌 비중 미확인"
@@ -114,6 +115,8 @@ def analysis_summary(report):
                 scope = "보유" if subject["scope"] == "holding" else "관심"
                 state = "부분 확인" if claim["status"] == "partial" else "근거 확인"
                 lines += [f"• {subject['name']} ({scope} · {state})", claim["text"]]
+                if show_periods and item.get("statementPeriods"):
+                    lines.append("인용 실적 기간 · " + " / ".join(item["statementPeriods"]))
                 if claim["missing"]:
                     lines.append("남은 확인 · " + " / ".join(claim["missing"]))
             lines.append("")
@@ -138,6 +141,8 @@ def analysis_summary(report):
         lines += ["종합 판단 보류 · " + " / ".join(deferred), ""]
         if len(deferred) == 4 and review_coverage is None:
             lines[-1:] = ["종목별로 검토한 내용은 있지만, 계좌 전체의 결론을 낼 만큼 검증된 근거는 없습니다.", ""]
+    if focus and show_periods:
+        lines += ["이어가는 조사", *focus.get("summaryLines", focus["lines"]), ""]
     lines += ["모든 종목의 분석·반대 근거·원문은 함께 보내는 전문 HTML 파일에서 확인할 수 있습니다.",
               "확보한 자료 범위의 설명이며 매매 지시가 아닙니다.", "보고서 번호 " + report["reportId"][:12]]
     document = render_portfolio_report_document(report)

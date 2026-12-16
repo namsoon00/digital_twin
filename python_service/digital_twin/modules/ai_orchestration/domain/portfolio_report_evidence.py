@@ -163,8 +163,9 @@ def statement_citation(record, path):
 def statement_link_detail(record, path):
     if record["kind"] == "company-report:statements":
         row = statement_citation(record, path)
-        return {"text": row["statementDisplay"], "url": row.get("sourceUrl") or (
-            row["operands"][0].get("sourceUrl", "") if row.get("operands") else "")}
+        operands = row.get("operands") or [row]
+        return {"text": row["statementDisplay"], "url": row.get("sourceUrl") or operands[0].get("sourceUrl", ""),
+                "publications": list(dict.fromkeys(x["publishedAt"] for x in operands if x.get("publishedAt")))}
     if record["kind"] == "reviewed-report-section" and path.startswith("claims."):
         witnesses = record["data"]["claims"][path.split(".")[1]].get("evidence", [])
         labels = [w["context"]["statementDisplay"] for w in witnesses
@@ -262,7 +263,22 @@ def briefing(row):
 
 
 
-def company_highlights(subjects):
+def cited_periods(subject, claim):
+    durations = {"quarterly": "단일 분기", "year-to-date": "누적", "annual": "연간", "instant": "기말 잔액"}
+    labels = {}
+    for ref in claim["refs"]:
+        row = statement_citation(subject["sources"][ref["sourceId"]], ref["field"])
+        if not row:
+            continue
+        for index, operand in enumerate(row.get("operands") or [row]):
+            end, duration = operand.get("periodEnd"), durations.get(operand.get("durationBasis"))
+            if end and duration:
+                comparison = row.get("operation") == "yearOverYear" and index == 1
+                labels[(end, duration, comparison)] = f"{end} 종료 ({'전년 비교 · ' if comparison else ''}{duration})"
+    return [labels[key] for key in sorted(labels, reverse=True)]
+
+
+def company_highlights(subjects, *, show_periods=False):
     """A bounded index into approved company findings, never a portfolio conclusion."""
     result = []
     for subject in sorted(subjects, key=lambda s: s["scope"] != "holding"):
@@ -274,7 +290,10 @@ def company_highlights(subjects):
             if not any(r["symbol"] == subject["symbol"] and (r["kind"].startswith("company-report:")
                        or r["kind"] in {"graph:valuation-input-bundle", "graph:valuation-assessment"}) for r in refs):
                 continue
-            result.append({"symbol": subject["symbol"], "dimension": dimension})
+            highlight = {"symbol": subject["symbol"], "dimension": dimension}
+            if show_periods:
+                highlight["statementPeriods"] = cited_periods(subject, claim)
+            result.append(highlight)
             break
         if len(result) == 3:
             break

@@ -486,6 +486,7 @@ def build_analysis_report(run, overall, now):
               "accountId": run["accountId"], "requestId": run["requestId"], "analysisId": run["analysisId"],
               "createdAt": now, "analysisStartedAt": run["createdAt"], "snapshotAt": run["source"]["snapshotAt"],
               "title": "보유·관심 전체 AI 분석 보고서", "creationMode": "reviewed-portfolio-analysis",
+              "periodDisplayVersion": 1,
               "boundary": "모든 보유·관심 종목을 검토했습니다. 확보한 자료 범위의 분석이며 전 세계 정보의 완전한 수집을 뜻하지 않습니다. 자료별 기준 시각이 다르고 부족 항목은 보류했습니다. 매매 지시가 아닙니다.",
               "coverage": coverage, "subjects": results, "overall": overall,
               "overallSources": synthesis_data(run)["selectedSources"], "execution": [{k: deepcopy(v) for k, v in step.items() if k != "response"} for step in run["execution"]]}
@@ -500,7 +501,7 @@ def build_analysis_report(run, overall, now):
                                        "withheld": len(overall) - len(supported)}
     if run.get("researchFocus"):
         from .portfolio_research_focus import report_progress
-        report["researchFocus"] = report_progress(run["researchFocus"], results)
+        report["researchFocus"] = report_progress(run["researchFocus"], results, show_periods=True)
     if run["version"] == CITED_VERSION:
         from .portfolio_report_evidence import briefing
         report["holdingBriefs"] = [briefing(row) for row in results if row["scope"] == "holding"]
@@ -508,6 +509,6 @@ def build_analysis_report(run, overall, now):
         report["financialPeriodPolicy"] = STATEMENT_PERIOD_POLICY
     if synthesis_version == NUMBERED_SYNTHESIS_VERSION:
         from .portfolio_report_evidence import company_highlights
-        report["companyHighlights"] = company_highlights(results)
+        report["companyHighlights"] = company_highlights(results, show_periods=True)
     report["contentHash"] = digest(report)
     return report

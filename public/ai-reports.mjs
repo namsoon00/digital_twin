@@ -1,4 +1,4 @@
-import { renderAIReport, reportDate, deliveryLabel, analysisLabel } from "./modules/reports/ai-report.mjs?v=6690e0f2e663770f";
+import { renderAIReport, reportDate, deliveryLabel, analysisLabel } from "./modules/reports/ai-report.mjs?v=876346981e7e482f";
 
 const $ = id => document.getElementById(id);
 let current = null;

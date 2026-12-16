@@ -158,28 +158,39 @@ def confirmation_label(part):
             "changed-explanation": "기존 근거를 다시 검토한 내용"}.get(part.get("comparison"), "당시 확인된 사실")
 
 
-def report_progress(focus, results):
+def report_progress(focus, results, *, show_periods=False):
     focus = deepcopy(focus)
     focus["label"] = LABELS[focus["state"]]
     focus["researchClaimReused"] = any(s["symbol"] == focus["symbol"] and
         s["claims"]["research"].get("reviewedInReport") for s in results)
-    lines = ["우선 조사 · " + focus["question"], "조사 진행 · " + focus["label"]]
+    lines = [("기존 질문 · " if show_periods else "우선 조사 · ") + focus["question"],
+             "조사 진행 · " + focus["label"]]
     plan = focus.get("evidencePlan") or {}
     if plan:
         focus["evidenceDetails"] = evidence_details(plan)
+    at = instant(focus["at"])
+    if show_periods:
+        period = (plan.get("originalContract") or {}).get("period")
+        if period:
+            lines.append("질문 대상 기간 · " + period)
+        if at:
+            day = at.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
+            lines.append("마지막 답변 검토일 · " + day + " KST")
+        if focus["state"] == "waiting":
+            focus["summaryLines"] = [*lines, "남은 확인 · " + focus["need"]]
     if plan.get("confirmed"):
         order = {"new-citation": 0, "changed-explanation": 1}
         first = min(plan["confirmed"], key=lambda part: order.get(part.get("comparison"), 2))
         source = next(s for s in focus["sources"] if s["factId"] == first["evidenceIds"][0])
         lines.append(confirmation_label(first) + " · " + first["text"])
         if source.get("title"):
-            label = source["title"] + (" · " + source["periodEnd"] if source.get("periodEnd") else "")
+            period_label = " · 자료 기간 종료 " if show_periods else " · "
+            label = source["title"] + (period_label + source["periodEnd"] if source.get("periodEnd") else "")
             extra = len(set(first["evidenceIds"])) - 1
             lines.append("인용 자료 · " + label + (f" 외 {extra}건" if extra else ""))
-    at = instant(focus["at"])
     if at and focus["impact"]:
         day = at.astimezone(timezone(timedelta(hours=9))).strftime("%Y-%m-%d")
-        lines.append(f"마지막 검토 의견 · {focus['impact']} ({day} KST)")
+        lines.append(f"마지막 검토 의견 · {focus['impact']}" + ("" if show_periods else f" ({day} KST)"))
     if focus.get("previousConclusion") and len(focus["previousConclusion"]) <= 250:
         lines.append("이전 판단 · " + focus["previousConclusion"])
     if focus.get("lastConclusion") and (plan or len(focus["lastConclusion"]) <= 250):

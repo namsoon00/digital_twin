@@ -19,12 +19,12 @@ function sourceLink(source) {
   return `<a href="${e(url.href)}" target="_blank" rel="noopener noreferrer">${e(source.title || "원문 보기")}</a>`;
 }
 
-function focusEvidence(focus) {
+function focusEvidence(focus, showPeriods) {
   if (!focus.evidenceDetails?.length) return "";
   const sources = new Map(focus.sources.map(source => [source.factId, source]));
   const rows = focus.evidenceDetails.map(row => {
     const citations = row.evidenceIds.map(id => sources.get(id)).filter(Boolean).map(source =>
-      sourceLink(source) + (source.periodEnd ? " · " + e(source.periodEnd) : ""));
+      sourceLink(source) + (source.periodEnd ? (showPeriods ? " · 자료 기간 종료 " : " · ") + e(source.periodEnd) : ""));
     return `<p><strong>${e(row.label)}</strong><br>${e(row.text)}${citations.length ? "<br>" + citations.join("<br>") : ""}</p>`;
   });
   return `<details><summary>질문별 근거와 다음 조사</summary>${rows.join("")}</details>`;
@@ -101,7 +101,8 @@ function reportStatementDetail(source, path) {
   const parts = path.split(".");
   if (source.kind === "company-report:statements") {
     const row = source.data[parts[0]]?.[Number(parts[1])];
-    return {text: row?.statementDisplay || "", url: row?.sourceUrl || row?.operands?.[0]?.sourceUrl};
+    const publications = [...new Set((row?.operands || [row]).map(value => value?.publishedAt).filter(Boolean))];
+    return {text: row?.statementDisplay || "", url: row?.sourceUrl || row?.operands?.[0]?.sourceUrl, publications};
   }
   if (source.kind === "reviewed-report-section" && parts[0] === "claims") {
     const witnesses = source.data.claims?.[parts[1]]?.evidence || [];
@@ -109,7 +110,7 @@ function reportStatementDetail(source, path) {
   }
   return {text: ""};
 }
-function claimsView(claims, titles, sources = {}) {
+function claimsView(claims, titles, sources = {}, showPeriods = false) {
   return Object.entries(titles).map(([key, title]) => {
     const claim = claims[key];
     const status = {supported: "근거 확인", partial: "일부 근거", unknown: "판단 보류"}[claim.status];
@@ -120,8 +121,9 @@ function claimsView(claims, titles, sources = {}) {
         const statement = reportStatementDetail(source, ref.field);
         return `<details><summary>인용 근거 · ${e(source.data.title || source.data.label || source.kind)}</summary>
           <p>${e(ref.field)}: ${e(String(referenceValue(source, ref.field)))}</p>
-          ${statement.text ? `<p class="meta">${e(statement.text)}</p>` : ""}
-          <p class="meta">자료 시각 ${e(reportDate(source.asOf))}</p>${sourceLink({...source.data, sourceUrl: statement.url || source.data.sourceUrl, factId: source.originalId})}</details>`;
+          ${statement.text ? `<p class="meta">${showPeriods ? "실적 기간 · " : ""}${e(statement.text)}</p>` : ""}
+          ${showPeriods && statement.publications?.length ? `<p class="meta">공시 발표 · ${e(statement.publications.join(" / "))}</p>` : ""}
+          <p class="meta">${showPeriods && source.kind === "company-report:statements" ? "재무 자료 조회 기준" : "자료 시각"} ${e(reportDate(source.asOf))}</p>${sourceLink({...source.data, sourceUrl: statement.url || source.data.sourceUrl, factId: source.originalId})}</details>`;
       }).join("")}</article>`;
   }).join("");
 }
@@ -151,11 +153,22 @@ function qualityReviewView(report) {
 }
 function renderAnalysis(report) {
   const c = report.coverage;
+  const showPeriods = report.periodDisplayVersion === 1;
+  const focus = report.researchFocus;
+  const research = focus ? `<section class="subject"><h2>${showPeriods ? "이어가는 조사" : "우선 확인할 보유 종목 질문"}</h2>${lines(focus.lines || [])}${focusEvidence(focus, showPeriods)}</section>` : "";
+  const highlights = showPeriods ? (report.companyHighlights || []).map(item => {
+    const subject = report.subjects.find(subject => subject.symbol === item.symbol);
+    const claim = subject?.claims[item.dimension];
+    if (!claim) return "";
+    return `<article><h3>${e(subject.name)}</h3><p>${e(claim.text)}</p>
+      ${item.statementPeriods?.length ? `<p class="meta">인용 실적 기간 · ${e(item.statementPeriods.join(" / "))}</p>` : ""}</article>`;
+  }).join("") : "";
   const holdingBriefs = (report.holdingBriefs || []).map(brief => {
     const index = report.subjects.findIndex(row => row.symbol === brief.symbol);
     const weight = Number.isFinite(brief.weightPct) ? ` · 계좌 비중 ${e(brief.weightPct)}%` : " · 계좌 비중 미확인";
     const basis = (brief.evidence || []).map(item => `${item.label} ${item.value}${item.unit ? " " + item.unit : ""} (${item.statementDisplay || item.period || reportDate(item.asOf)})`);
-    return `<article><h3>${e(brief.name)}${weight}</h3><p><strong>이전 판단에서 달라진 점</strong><br>${e(brief.change)}</p>
+    const changeLabel = showPeriods && focus?.state === "waiting" && brief.symbol === focus.symbol ? "저장된 조사 판단" : "이전 판단에서 달라진 점";
+    return `<article><h3>${e(brief.name)}${weight}</h3><p><strong>${changeLabel}</strong><br>${e(brief.change)}</p>
       ${basis.length ? `<p><strong>확인한 근거</strong></p>${lines(basis)}` : ""}
       ${brief.statementAvailability && !brief.statementAvailability.confirmed ? `<p class="meta">재무 근거 미확인 · ${e(brief.statementAvailability.unconfirmedDisplay || "기간·연결 범위·통화·단위 미확인")}</p>` : ""}
       <p><strong>다시 확인할 조건</strong><br>${e(brief.nextCheck)}</p>
@@ -166,13 +179,15 @@ function renderAnalysis(report) {
     <div class="metrics"><div><strong>${e(c.subjects)}</strong>전체 종목</div><div><strong>${e(c.withReviewedAnalysis)}</strong>검토된 설명이 있는 종목</div>
       <div><strong>${e(c.withGaps)}</strong>부족 항목이 있는 종목</div><div><strong>${e(c.sourcesRead)} / ${e(c.sourcesAvailable)}</strong>본문 확인 / 확보 자료</div></div>
     <nav class="contents">${report.subjects.map((s, i) => `<a href="#subject-${i}">${e(s.name)} (${e(s.symbol)})</a>`).join("")}</nav></section>
-    ${report.researchFocus ? `<section class="subject"><h2>우선 확인할 보유 종목 질문</h2>${lines(report.researchFocus.lines || [])}${focusEvidence(report.researchFocus)}</section>` : ""}
+    ${showPeriods ? "" : research}
     ${qualityReviewView(report)}
     ${holdingBriefs.length ? `<section class="subject"><h2>보유 종목부터 확인</h2>${holdingBriefs.join("")}</section>` : ""}
-    <section class="subject"><h2>전체 종합</h2>${claimsView(report.overall, globalDimensions, report.overallSources)}</section>
+    <section class="subject"><h2>전체 종합</h2>${claimsView(report.overall, globalDimensions, report.overallSources, showPeriods)}</section>
+    ${highlights ? `<section class="subject"><h2>이번 보고서에서 확인한 사업·가치 근거</h2>${highlights}</section>` : ""}
+    ${showPeriods ? research : ""}
     ${report.subjects.map((s, i) => `<section class="subject" id="subject-${i}"><header><span class="tag">${s.scope === "holding" ? "보유" : "관심"}</span><h2>${e(s.name)} <small>${e(s.symbol)}</small></h2></header>
       <p class="meta">분석 ${e(reportDate(s.analyzedAt))} · 확보 자료 ${e(s.sourceCoverage.available)}건 중 ${e(s.sourceCoverage.read)}건 확인</p>
-      ${claimsView(s.claims, dimensions, s.sources)}
+      ${claimsView(s.claims, dimensions, s.sources, showPeriods)}
       ${s.sourceCoverage.statementAvailability?.unconfirmedDisplay ? `<p class="boundary">확정 재무 근거 미확인 · ${e(s.sourceCoverage.statementAvailability.unconfirmedDisplay)}</p>` : ""}
       ${s.sourceCoverage.statementAvailability?.omittedMetrics || s.sourceCoverage.statementAvailability?.omittedCalculations ? '<p class="boundary">용량 제한으로 일부 재무 수치·계산을 포함하지 않았습니다.</p>' : ""}
       ${s.sourceCoverage.graphLimitation ? '<p class="boundary">검증된 그래프 자료를 확보하지 못한 항목이 있어 과거 조사와 계좌 자료 범위로 제한했습니다.</p>' : ""}

@@ -9,6 +9,7 @@ from .portfolio_report_evidence import statement_link_detail
 def render_document(report):
     if report.get("version") != "ai-portfolio-report-v2" or not verify_report(report):
         raise ValueError("invalid full report")
+    show_periods = report.get("periodDisplayVersion") == 1
     def claims(values, labels, sources=None):
         rows = []
         for key, label in labels.items():
@@ -29,9 +30,13 @@ def render_document(report):
                     url = safe_url(statement["url"] or data.get("sourceUrl") or data.get("url"))
                     label = data.get("title") or data.get("label") or record["kind"]
                     title = '<a rel="noreferrer" href="' + escape(url, quote=True) + '">' + escape(str(label)) + '</a>' if url else escape(str(label))
-                    basis = '<p class="meta">' + escape(statement["text"]) + '</p>' if statement["text"] else ""
+                    basis = ('<p class="meta">' + ("실적 기간 · " if show_periods else "") +
+                             escape(statement["text"]) + '</p>') if statement["text"] else ""
+                    if show_periods and statement.get("publications"):
+                        basis += '<p class="meta">공시 발표 · ' + escape(" / ".join(statement["publications"])) + '</p>'
+                    clock_label = "재무 자료 조회 기준 " if show_periods and record["kind"] == "company-report:statements" else "자료 시각 "
                     rows.append('<details><summary>인용 근거 · ' + title + '</summary><p>' + escape(ref["field"]) + ': '
-                                + escape(str(value)) + '</p>' + basis + '<p>자료 시각 '
+                                + escape(str(value)) + '</p>' + basis + '<p>' + clock_label
                                 + escape(record["asOf"] or "미확인") + '</p></details>')
         return ''.join(rows)
     c = report["coverage"]
@@ -47,6 +52,7 @@ def render_document(report):
         '<p class="meta">분석 시작 ' + escape(report["analysisStartedAt"]) + '<br>완료 ' + escape(report["createdAt"]) + '<br>계좌 기준 ' + escape(report["snapshotAt"]) + '</p>',
         f'<p>전체 {c["subjects"]}종목 · 보유 {c["holdings"]} · 관심 {c["watchlist"]} · {subject_coverage}<br>확보 자료 {c["sourcesAvailable"]}건 중 본문 확인 {c["sourcesRead"]}건</p>',
         '<section><h2>전체 종합</h2>' + claims(report["overall"], GLOBAL_DIMENSIONS, report["overallSources"]) + '</section>']
+    focus_section = ""
     if focus := report.get("researchFocus"):
         details = []
         sources = {s["factId"]: s for s in focus.get("sources", [])}
@@ -58,18 +64,24 @@ def render_document(report):
                 url = safe_url(src.get("sourceUrl"))
                 if url:
                     title = '<a rel="noreferrer" href="' + escape(url, quote=True) + '">' + title + '</a>'
-                links.append(title + (" · " + escape(src["periodEnd"]) if src.get("periodEnd") else ""))
+                period_label = " · 자료 기간 종료 " if show_periods else " · "
+                links.append(title + (period_label + escape(src["periodEnd"]) if src.get("periodEnd") else ""))
             details.append("<p><strong>" + escape(row["label"]) + "</strong><br>" + escape(row["text"])
                            + ("<br>" + "<br>".join(links) if links else "") + "</p>")
         detail_view = '<details><summary>질문별 근거와 다음 조사</summary>' + ''.join(details) + '</details>' if details else ''
-        parts[-1:-1] = ['<section><h2>보유 종목 조사</h2><p>' + '<br>'.join(escape(s) for s in focus["lines"]) + '</p>' + detail_view + '</section>']
+        title = "이어가는 조사" if show_periods else "보유 종목 조사"
+        focus_section = '<section><h2>' + title + '</h2><p>' + '<br>'.join(escape(s) for s in focus["lines"]) + '</p>' + detail_view + '</section>'
+        if not show_periods:
+            parts[-1:-1] = [focus_section]
     briefs = report.get("holdingBriefs") or []
     if briefs:
         overview = ['<section><h2>보유 종목부터 확인</h2>']
         for brief in briefs:
             weight = f' · 계좌 비중 {brief["weightPct"]}%' if brief["weightPct"] is not None else ' · 계좌 비중 미확인'
+            prior_review = show_periods and focus and focus.get("state") == "waiting" and brief["symbol"] == focus.get("symbol")
+            change_label = "저장된 조사 판단" if prior_review else "이전 판단에서 달라진 점"
             overview.extend(['<h3>' + escape(brief["name"] + weight) + '</h3>',
-                '<p><strong>이전 판단에서 달라진 점</strong><br>' + escape(brief["change"]) + '</p>'])
+                '<p><strong>' + change_label + '</strong><br>' + escape(brief["change"]) + '</p>'])
             if brief["evidence"]:
                 overview.append('<p><strong>확인한 근거</strong></p><ul>' + ''.join('<li>' + escape(
                     f'{item["label"]} {item["value"]} {item["unit"]} ({item.get("statementDisplay") or item["period"] or item["asOf"] or "시각 미확인"})')
@@ -80,6 +92,18 @@ def render_document(report):
                                 or "기간·연결 범위·통화·단위 미확인") + '</p>')
             overview.append('<p><strong>다시 확인할 조건</strong><br>' + escape(brief["nextCheck"]) + '</p>')
         parts[-1:-1] = [*overview, '</section>']
+    if show_periods and report.get("companyHighlights"):
+        subjects = {s["symbol"]: s for s in report["subjects"]}
+        parts.append('<section><h2>이번 보고서에서 확인한 사업·가치 근거</h2>')
+        for item in report["companyHighlights"]:
+            subject = subjects[item["symbol"]]
+            claim = subject["claims"][item["dimension"]]
+            parts.append('<h3>' + escape(subject["name"]) + '</h3><p>' + escape(claim["text"]) + '</p>')
+            if item.get("statementPeriods"):
+                parts.append('<p class="meta">인용 실적 기간 · ' + escape(" / ".join(item["statementPeriods"])) + '</p>')
+        parts.append('</section>')
+    if show_periods and focus_section:
+        parts.append(focus_section)
     for subject in report["subjects"]:
         parts += ['<section><h2>' + escape(subject["name"]) + ' (' + escape(subject["symbol"]) + ') · ' + ('보유' if subject["scope"] == 'holding' else '관심') + '</h2>',
                   '<p class="meta">분석 ' + escape(subject["analyzedAt"]) + '</p>', claims(subject["claims"], DIMENSIONS, subject["sources"])]

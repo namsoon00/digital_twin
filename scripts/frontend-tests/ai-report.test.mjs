@@ -60,4 +60,14 @@ test("whole portfolio report renders every subject, scoped gaps and escaped cita
   const withStatementPolicy = renderAIReport(report);
   assert.match(withStatementPolicy, /누적 · 별도 · KRW · 단위 KRW · &lt;원문 미확인&gt;/);
   assert.match(withStatementPolicy, /용량 제한으로 일부 재무 수치·계산을 포함하지 않았습니다/);
+  report.periodDisplayVersion = 1;
+  report.holdingBriefs[0].symbol = "S0";
+  report.companyHighlights = [{symbol: "S0", dimension: "business",
+    statementPeriods: ["2026-09-30 종료 (단일 분기)"]}];
+  report.researchFocus = {symbol: "S0", state: "waiting",
+    lines: ["질문 대상 기간 · 2025년 회계연도", "마지막 답변 검토일 · 2026-11-01 KST"]};
+  const dated = renderAIReport(report);
+  assert.ok(dated.indexOf("인용 실적 기간 · 2026-09-30") < dated.indexOf("이어가는 조사"));
+  assert.match(dated, /질문 대상 기간 · 2025년 회계연도/);
+  assert.match(dated, /저장된 조사 판단/);
 });

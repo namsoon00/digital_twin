@@ -4,7 +4,7 @@ import html
 import re
 
 from ...domain.composed_rule_presentation import FLOW_PARTIES, number_comparison, selected_measurements, removal_measurements, removal_measurement_text
-from ...domain.investment_notice_change import DecisionView
+from ...domain.investment_notice_change import DecisionView, qualification_wait_label
 from ...domain.observation_market_snapshot import snapshot_facts, numeric
 from ...domain.relation_change_presentation import FIELDS, OPERATORS, condition_clause, measurement
 from ...domain.relation_notice_focus import SCOPE, changed_rule_rows, notice_rule_ids, plain_change_state, rule_display_name
@@ -41,7 +41,9 @@ def _blocks(packet):
         judgment = {}
     policy = policy_notice_evidence(packet)
     view = DecisionView.read(cur)
-    decision = ("이 규칙의 결과만으로 최종 매매 판단을 확인할 수 없습니다." if not view else
+    wait = qualification_wait_label(cur, view) if view else ""
+    decision = ("종합 규칙 판단: " + wait + " (성과 검증 기준 미충족)." if wait else
+                "이 규칙의 결과만으로 최종 매매 판단을 확인할 수 없습니다." if not view else
                 "종합 규칙 판단에서는 매수나 매도를 결정하지 않았습니다." if view.final == "NO_ACTION" else
                 "종합 규칙 판단: " + ACTION_LABELS[view.final] + ". 개별 규칙 하나의 결론은 아닙니다.")
     by_rule = {}

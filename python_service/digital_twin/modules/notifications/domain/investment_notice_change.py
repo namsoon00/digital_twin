@@ -6,7 +6,7 @@ from typing import Optional
 from .observation_market_snapshot import numeric, snapshot_facts
 from .relation_notice_focus import SCOPE
 from .relation_observation_proof import source_time
-from .rule_event_presentation import ACTION_LABELS
+from .rule_event_presentation import ACTION_LABELS, scoped_response_plan
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,33 @@ class DecisionView:
     def visible(self):
         # HOLD for an unheld stock is recovery evidence, not a portfolio decision.
         return tuple(a for a in self.candidates if a != "HOLD" or self.quantity != 0)
+
+
+def qualification_pending_rules(snapshot):
+    judgment = (snapshot.get("decisionBrief") or {}).get("judgment") or {}
+    if (judgment.get("authority") != "typedb-materialized-synthesis"
+            or any(not snapshot.get(k) or judgment.get(k) != snapshot[k] for k in SCOPE)):
+        return {}
+    plan = scoped_response_plan(judgment)
+    blocked = set(judgment.get("blockedActions") or []) | set(snapshot["decisionBrief"].get("blockedActions") or [])
+    pending = {}
+    for row in plan.get("pendingCandidates") or []:
+        action = row.get("action")
+        if (action in {"BUY", "ADD", "TRIM", "SELL"} and action not in blocked
+                and row.get("executionEligible") is False
+                and row.get("pendingReason") == "execution-qualification-pending"
+                and row.get("supportingRuleIds")):
+            pending.setdefault(action, set()).update(row["supportingRuleIds"])
+    return pending
+
+
+def qualification_wait_label(snapshot, view):
+    actions = view.visible()
+    if view.final != "NO_ACTION" or len(actions) != 1:
+        return ""
+    if actions[0] in qualification_pending_rules(snapshot):
+        return ACTION_LABELS[actions[0]] + " 보류"
+    return ""
 
 
 def investment_notice_change(packet):
@@ -60,6 +87,7 @@ def investment_notice_change(packet):
     # not manufacture a new candidate merely because its display label changed.
     added = [a for a in visible if last and a not in last.candidates]
     removed = [a for a in last.visible() if a not in now.candidates] if last else []
+    wait = qualification_wait_label(current, now)
     if now.final != "NO_ACTION":
         state = "유지" if last and now.final == last.final else "변경" if last else "확인"
         title = ACTION_LABELS[now.final] + " 판단 " + state
@@ -85,7 +113,8 @@ def investment_notice_change(packet):
             watchlist = now.quantity == 0 and (snapshot_facts(current).get("source") or current.get("source")) == "watchlist"
             title = "관심종목 근거 변화" if watchlist else "판단 근거 변화"
             lead = "현재 보유하지 않은 관심종목입니다." if watchlist else "이번 알림은 판단에 쓰인 근거의 변화입니다."
-        lead += " 이번에 매수나 매도를 결정하지 않았습니다."
+        lead = (wait + " 상태입니다. 근거의 성과 검증 기준이 충족되면 다시 평가합니다. " + lead
+                if wait else lead + " 이번에 매수나 매도를 결정하지 않았습니다.")
     return {"title": title, "lead": lead, "currentCandidates": list(now.candidates),
             "previousCandidates": list(last.candidates) if last else None, "finalAction": now.final,
             "previousAction": last.final if last else None}

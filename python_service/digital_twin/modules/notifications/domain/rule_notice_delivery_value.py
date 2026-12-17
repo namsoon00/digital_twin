@@ -4,10 +4,11 @@
 from digital_twin.modules.model_registry.contracts import rule_notification_intent
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 
+from .investment_notice_change import DecisionView, qualification_pending_rules
 from .rule_dispatch_validity import rule_event_proof
 
 
-VERSION = "rule-notice-delivery-value-v2"
+VERSION = "rule-notice-delivery-value-v3"
 
 
 def verified_observation(event, current):
@@ -113,6 +114,34 @@ def already_reported_reactivation(event, current, previous):
     return before.keys() == ids and before == proven_claims(current)
 
 
+def unchanged_watchlist_entry(event, current, previous):
+    """A new supporting observation is not a new pending entry decision."""
+    if (not delivered_baseline(current, previous)
+            or event.get("changeKind") not in {"observed", "reactivated", "support-added"}
+            or (event.get("decisionImpact") or {}).get("status") != "unchanged"
+            or any(row.get("kind") != "support-added" for row in event.get("evidenceChanges") or [])):
+        return False
+    now, last = DecisionView.read(current), DecisionView.read(previous)
+    if (not now or not last or now.quantity != 0 or last.quantity != 0
+            or now.final != "NO_ACTION" or last.final != "NO_ACTION"
+            or now.visible() != ("BUY",) or last.visible() != ("BUY",)
+            or "BUY" not in qualification_pending_rules(previous)):
+        return False
+    key = event.get("intentKey")
+    # If the user was told this premise stopped, its return can be actionable news.
+    if any(key and row.get("intentKey") == key and premise_correction(row)
+           for row in previous.get("customerEvents") or []):
+        return False
+    continuity = (previous.get("notificationIntentContinuity") or {}).get(key) or {}
+    if premise_correction(continuity):
+        return False
+    ids = set(event.get("sourceRuleIds") or [])
+    support = {r.get("ruleId") for r in current["decisionBrief"].get("candidates") or []
+               if r.get("action") == "BUY" and r.get("evidenceRole") == "support"
+               and r.get("decisionEffect") == "support" and r.get("executionEligible") is False}
+    return bool(ids and ids <= support & qualification_pending_rules(current).get("BUY", set()))
+
+
 def delivery_value(event, current, previous):
     if event.get("purpose") != "hypothesis-evidence" or event.get("outcome") or event.get("strategyPhases"):
         return {"version": VERSION, "allowed": True, "reasonCode": "separate-notice-contract"}
@@ -125,7 +154,9 @@ def delivery_value(event, current, previous):
     changed = bool(added or removed)
     repeated = already_reported_after_expiry(event, current, previous)
     reactivation = already_reported_reactivation(event, current, previous)
-    observation = not (repeated or reactivation) and verified_observation(event, current)
+    verified = not (repeated or reactivation) and verified_observation(event, current)
+    unchanged_entry = verified and unchanged_watchlist_entry(event, current, previous)
+    observation = verified and not unchanged_entry
     allowed = changed or (received and correction) or observation
     return {"version": VERSION, "allowed": allowed,
             "previousEligibleActions": sorted(before), "currentEligibleActions": sorted(after),
@@ -136,12 +167,14 @@ def delivery_value(event, current, previous):
                           and received and correction else "verified-observation-change" if observation
                           else "same-reported-rule-after-expiry" if repeated
                           else "same-reported-rule-after-reactivation" if reactivation
+                          else "unchanged-pending-watchlist-entry" if unchanged_entry
                           else "hypothesis_evidence_history_only",
             "reason": "검증된 대응 후보가 달라졌습니다." if changed else
                       "앞서 전달한 설명의 반대 근거 또는 해제 조건을 확인했습니다." if received and correction else
                       "검증 중인 관찰: 규칙의 근거 조건이 새로 확인됐습니다. 매매 대응 자격을 부여하지 않습니다." if observation else
                       "직전 발송에서도 같은 규칙이 성립했습니다. 내부 만료 후 재확인은 상세 이력에 남깁니다." if repeated else
                       "직전 알림과 확인된 조건·매매 판단이 같아 내부 재확인은 상세 이력에 남깁니다." if reactivation else
+                      "새 지지 근거는 확인됐지만 신규 매수 검토와 성과 검증 대기 상태는 그대로여서 웹 이력에 남깁니다." if unchanged_entry else
                       "가설 근거는 달라졌지만 새로 사용할 대응이나 앞선 판단의 철회가 없어 상세 이력에 남깁니다."}
 
 

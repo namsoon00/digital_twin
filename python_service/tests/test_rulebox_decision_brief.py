@@ -266,7 +266,8 @@ class RuleBoxDecisionBriefTests(unittest.TestCase):
         text = message(context)
         doc = context["customerInvestmentDetailDocument"]
         self.assertIn("일부 축소 가능성을 검토 중", doc["lead"])
-        self.assertIn("매수나 매도를 결정하지 않았습니다", doc["lead"])
+        self.assertIn("일부 축소 보류", doc["lead"])
+        self.assertIn("성과 검증 기준이 충족되면 다시 평가", doc["lead"])
         cause = next(s for s in doc["sections"] if s["key"] == "delivery-cause")
         self.assertIn("‘장중 하락 속도가 빨라짐’ 규칙이 가설의 지지 근거에 추가", str(cause))
         self.assertNotIn("평가 수익률", str(cause))

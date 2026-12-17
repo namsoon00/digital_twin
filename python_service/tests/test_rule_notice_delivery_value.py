@@ -138,6 +138,51 @@ class RuleNoticeDeliveryValueTests(TestCase):
         self.assertFalse(delivery_value(original, {**packet['current'], 'proofIdentityVerified': False}, {})['allowed'])
         self.assertFalse(delivery_value(original, {**packet['current'], 'rules': []}, {})['allowed'])
 
+    def test_same_pending_entry_with_new_support_stays_in_history(self):
+        from digital_twin.modules.notifications.domain.investment_notice_signal import relation_signal_presentation
+        from digital_twin.modules.notifications.domain.relation_notice_focus import SCOPE
+
+        packet = rule_delivery_comparison(readable_fixture(), {})['relationChangeEvidence']
+        current, notice = packet['current'], packet['customerEvents'][0]
+        rid = notice['sourceRuleIds'][0]
+        scope = {k: current[k] for k in SCOPE}
+        subject_scope = {**scope, 'inferenceGenerationId': 'another-generation', 'sourceAboxSnapshotId': 'another-abox'}
+
+        def brief(identity, rule_id):
+            group = {'action': 'BUY', 'supportingRuleIds': [rule_id], 'executionEligible': False}
+            plan = {**identity, 'version': 'native-response-plan-v2', 'authority': 'typedb-materialized-synthesis',
+                    'pendingCandidates': [{**group, 'pendingReason': 'execution-qualification-pending'}]}
+            return {**identity, 'authority': 'typedb-materialized-decision-effects', 'candidateActions': ['BUY'],
+                    'action': 'NO_ACTION', 'finalActionSelected': False, 'judgment': {**identity,
+                        'authority': 'typedb-materialized-synthesis', 'candidateGroups': [group], 'responsePlan': plan},
+                    'candidates': [{'ruleId': rule_id, 'action': 'BUY', 'evidenceRole': 'support',
+                                    'decisionEffect': 'support', 'executionEligible': False}]}
+
+        current['facts'] = [r for r in current['facts'] if r['id'] != 'quantity'] + [{'id': 'quantity', 'value': 0}]
+        current['decisionBrief'] = brief(scope, rid)
+        receipt = {**deepcopy(current), **subject_scope, 'receiptJobId': 'previous', 'deliveredAt': '2026-11-14T01:00:00Z',
+                   'decisionBrief': brief(subject_scope, 'earlier-support-rule')}
+        notice.update(decisionImpact={'status': 'unchanged'}, changeKind='reactivated')
+        original_receipt = deepcopy(receipt)
+        value = delivery_value(notice, current, receipt)
+        self.assertFalse(value['allowed'])
+        self.assertEqual('unchanged-pending-watchlist-entry', value['reasonCode'])
+        self.assertEqual(original_receipt, receipt)
+        self.assertIn('최종 판단: 신규 매수 보류', relation_signal_presentation(packet, scope['accountId'], scope['symbol'])[1])
+
+        self.assertTrue(delivery_value(notice, current, {**receipt, 'deliveredAt': ''})['allowed'])
+        self.assertTrue(delivery_value(notice, current, {**receipt, 'worldId': 'another-world'})['allowed'])
+        earlier = {**notice, 'changeKind': 'invalidated'}
+        self.assertTrue(delivery_value(notice, current, {**receipt, 'customerEvents': [earlier]})['allowed'])
+        next_notice = {**notice, 'decisionImpact': {'status': 'changed'}}
+        self.assertTrue(delivery_value(next_notice, current, receipt)['allowed'])
+        for risk in ('risk', 'context'):
+            current['decisionBrief']['candidates'][0]['evidenceRole'] = risk
+            self.assertTrue(delivery_value(notice, current, receipt)['allowed'])
+        current['decisionBrief']['candidates'][0]['evidenceRole'] = 'support'
+        current['decisionBrief']['judgment']['candidateGroups'][0]['executionEligible'] = True
+        self.assertEqual('eligible-response-changed', delivery_value(notice, current, receipt)['reasonCode'])
+
     def test_only_native_new_eligible_actions_authorize_a_positive_hypothesis_notice(self):
         old, new = subject(), subject(['TRIM'])
         self.assertTrue(delivery_value(event(), new, old)['allowed'])

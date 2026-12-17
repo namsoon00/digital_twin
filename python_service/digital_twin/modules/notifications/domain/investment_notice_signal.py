@@ -2,7 +2,7 @@
 
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 
-from .investment_notice_change import DecisionView
+from .investment_notice_change import DecisionView, qualification_wait_label
 from .message_types import INVESTMENT_INSIGHT, PAPER_STUDY_REPORT
 from .relation_notice_focus import SCOPE
 from .rule_event_presentation import ACTION_LABELS
@@ -88,7 +88,8 @@ def relation_signal_presentation(packet, account_id, symbol):
                 directions.add(direction)
     direction = "mixed" if len(directions) > 1 else next(iter(directions), "neutral")
     candidates = "·".join(ACTION_LABELS[a] for a in view.visible()) or "없음"
-    final = "매수·매도 결정 없음" if view.final == "NO_ACTION" else ACTION_LABELS[view.final]
+    final = (qualification_wait_label(current, view) or "매수·매도 결정 없음"
+             if view.final == "NO_ACTION" else ACTION_LABELS[view.final])
     return direction, "매매 검토 후보: " + candidates + " · 최종 판단: " + final
 
 

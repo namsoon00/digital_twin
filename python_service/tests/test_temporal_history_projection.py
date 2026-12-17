@@ -186,6 +186,54 @@ class TemporalHistoryStorageTests(StabilizationDatabaseCase):
         self.assertEqual(2,len(calls))
         self.assertTrue(all(sql.count("LIMIT %s")<=4 and "ROW_NUMBER" not in sql for sql,_ in calls))
 
+    def test_portfolio_daily_series_reads_indexed_tails_with_provider_preference(self):
+        from datetime import datetime, timedelta, timezone
+        from digital_twin.infrastructure.mysql_operational_connection import MySQLConnectionProxy
+        from digital_twin.modules.market_data.infrastructure.mysql_market_time_series import MySQLMarketTimeSeriesStore
+
+        store = MySQLMarketTimeSeriesStore(self.settings)
+        base = datetime(2026, 9, 10, tzinfo=timezone.utc)
+        cutoff = base.isoformat().replace("+00:00", "Z")
+        insert = (
+            "INSERT INTO market_time_series_observations "
+            "(account_id,symbol,granularity,bucket_at,observed_at,current_price) "
+            "VALUES (%s,%s,%s,%s,%s,%s)"
+        )
+        with store.transaction() as connection:
+            for account, symbol, period, prefix in (
+                ("__market_data__", "PORTGLOBAL", "1d", 100),
+                (self.account, "PORTGLOBAL", "1d", 200),
+                (self.account, "PORTLOCAL", "1d", 300),
+                (self.account + "-other", "PORTFOREIGN", "1d", 400),
+                ("__market_data__", "PORTLOCAL", "3m", 500),
+            ):
+                for offset in range(35):
+                    bucket = (base - timedelta(days=35 - offset)).isoformat().replace("+00:00", "Z")
+                    observed = (base + timedelta(minutes=1)).isoformat().replace("+00:00", "Z") if offset == 34 else bucket
+                    connection.execute(insert, (account, symbol, period, bucket, observed, prefix + offset))
+
+        queries = []
+        execute = MySQLConnectionProxy.execute
+
+        def capture(connection, sql, params=None):
+            queries.append(sql)
+            return execute(connection, sql, params)
+
+        with patch.object(MySQLConnectionProxy, "execute", capture):
+            result = store.load_portfolio_analysis_series(
+                self.account, [" portlocal ", "PORTGLOBAL", "PORTFOREIGN", "PORTGLOBAL"],
+                as_of=cutoff, limit_per_symbol=20,
+            )
+        self.assertEqual(
+            {"PORTGLOBAL": list(range(114, 134)), "PORTLOCAL": list(range(314, 334))},
+            {symbol: [row["currentPrice"] for row in rows] for symbol, rows in result.items()},
+        )
+        reads = [sql for sql in queries if "FROM market_time_series_observations" in sql]
+        self.assertEqual(2, len(reads))
+        self.assertTrue(all("FORCE INDEX (PRIMARY)" in sql and sql.count("LIMIT %s") <= 4 for sql in reads))
+        self.assertTrue(all("ROW_NUMBER" not in sql for sql in reads))
+        self.assertEqual(1, sum("WITH CONSISTENT SNAPSHOT" in sql for sql in queries))
+
     def test_prepared_reads_preserve_replay_order_limit_account_and_source(self):
         for minute in [1, 2, 3]:
             self.save(history_state("2026-07-29T00:0%d:00Z" % minute))

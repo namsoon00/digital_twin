@@ -414,49 +414,22 @@ class MySQLMarketTimeSeriesStore(MySQLOperationalConnection):
         if not self.enabled() or not clean_symbols:
             return {}
         limit_value = positive_int(limit_per_symbol, 260, 20, 1000)
-        cutoff = iso_utc(as_of)
-        placeholders = ",".join(["%s"] * len(clean_symbols))
-        cutoff_clause = " AND observations.observed_at <= %s" if cutoff else ""
-        params: List[object] = [
-            str(account_id or ""),
-            GLOBAL_MARKET_ACCOUNT_ID,
-            *clean_symbols,
-        ]
-        if cutoff:
-            params.append(cutoff)
-        params.append(limit_value)
-        with self.connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM (
-                    SELECT observations.*,
-                           ROW_NUMBER() OVER (
-                               PARTITION BY account_id, symbol
-                               ORDER BY bucket_at DESC
-                           ) AS row_number_value
-                    FROM market_time_series_observations observations
-                    WHERE account_id IN (%s, %s)
-                      AND granularity = '1d'
-                      AND symbol IN (""" + placeholders + ")" + cutoff_clause + """
-                ) ranked
-                WHERE ranked.row_number_value <= %s
-                ORDER BY symbol, bucket_at ASC
-                """,
-                params,
-            ).fetchall()
-        grouped: Dict[tuple, List[Dict[str, object]]] = defaultdict(list)
-        for row in rows or []:
-            grouped[(str(row.get("account_id") or ""), str(row.get("symbol") or "").upper())].append(
-                self.observation_payload(row)
+        account = str(account_id or "")
+        with self.connect() as connection, temporal_read_snapshot(connection):
+            rows = latest_group_rows(
+                connection, [account, GLOBAL_MARKET_ACCOUNT_ID], clean_symbols, "1d", iso_utc(as_of), limit_value,
             )
-        result: Dict[str, List[Dict[str, object]]] = {}
+        grouped = defaultdict(list)
+        for row in rows:
+            key = (str(row.get("account_id") or ""), str(row.get("symbol") or "").upper())
+            grouped[key].append(row)
+        preferred = {}
         for symbol in clean_symbols:
-            global_rows = grouped.get((GLOBAL_MARKET_ACCOUNT_ID, symbol), [])
-            account_rows = grouped.get((str(account_id or ""), symbol), [])
-            selected = global_rows or account_rows
+            selected = grouped.get((GLOBAL_MARKET_ACCOUNT_ID, symbol)) or grouped.get((account, symbol))
             if selected:
-                result[symbol] = list(selected[-limit_value:])
-        return result
+                # Each account/symbol group is read newest first.
+                preferred[symbol] = [self.observation_payload(row) for row in reversed(selected)]
+        return preferred
 
     def load_instrument_series(
         self,

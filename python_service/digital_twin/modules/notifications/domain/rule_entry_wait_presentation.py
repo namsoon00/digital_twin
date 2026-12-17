@@ -4,6 +4,7 @@ from .alert_formatting import price_money
 from .investment_notice_change import DecisionView
 from .observation_market_snapshot import clock, decimal
 from .relation_notice_focus import SCOPE
+from .relation_observation_proof import source_time
 from .rule_event_presentation import ACTION_LABELS
 
 
@@ -30,12 +31,26 @@ def _decision_context(state, snapshot, prior_state, previous):
     before = DecisionView.read(previous) if (previous and previous.get("receiptJobId") and previous.get("deliveredAt")
         and all(previous.get(k) and previous[k] == prior_state.get(k) for k in SCOPE)
         and all(previous[k] == state[k] for k in ("accountId", "worldId", "symbol"))) else None
+    # The preceding investment receipt may not have contained a waiting rule.
+    prior_candidate = before
+    if not prior_candidate and not prior_state and previous and previous.get("receiptJobId"):
+        delivered, evaluated = source_time(previous.get("deliveredAt")), source_time(state.get("evaluatedAt"))
+        if delivered and evaluated and delivered <= evaluated and all(
+                previous.get(k) and previous[k] == state[k] for k in ("accountId", "worldId", "symbol")):
+            prior_candidate = DecisionView.read(previous)
+    removed_buy = (state["state"] == "applied" and view.final == "NO_ACTION"
+                   and prior_candidate and "BUY" in prior_candidate.visible() and "BUY" not in view.visible())
     prefix = ("직전과 같은 검토 후보: " if before and before.visible() == view.visible()
               else "종합 판단의 검토 후보: ")
+    decision = "이번에 매수나 매도를 결정하지 않았습니다."
+    if view.final != "NO_ACTION":
+        decision = "이번 최종 판단은 " + ACTION_LABELS[view.final] + "입니다."
+    elif removed_buy:
+        decision = "이동평균 기준으로 대기하며, 종합 매매 결정은 내리지 않았습니다."
     return " ".join(filter(None, [
+        "직전 알림의 신규 매수 후보는 이번 검토 목록에 없습니다." if removed_buy else "",
         prefix + candidate + "." if candidate else "",
-        "이번에 매수나 매도를 결정하지 않았습니다." if view.final == "NO_ACTION"
-        else "이번 최종 판단은 " + ACTION_LABELS[view.final] + "입니다.",
+        decision,
     ]))
 
 
@@ -73,7 +88,7 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
         lead = "현재가는 " + price + "입니다. " + days + "일 평균 대기 범위 안에 있어 이동평균 기준으로는 매수 대기입니다."
         reason = "이전에는 매수 대기가 해제됐지만, 이번 시세는 이동평균 대기 범위 안입니다." if returned else (
             "이번 시세가 이동평균 대기 범위 안에 있습니다. 이전 대기 상태를 비교할 기록은 없습니다.")
-        check = "새 시세로 " + days + "일 평균 대기 범위를 다시 계산해 주가가 그 안에 머무는지 확인하세요."
+        check = "시스템이 새 시세로 " + days + "일 평균 대기 범위를 다시 계산하고, 주가가 그 안에 있는지 확인합니다."
     else:
         positions = {r["position"] for r in current["bands"].values()}
         edges = [(r, _boundary(r, "low" if r["position"] == "below" else "high"))
@@ -87,7 +102,7 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
         reason = ("이전에는 주가가 이동평균 대기 범위 중 하나에 있었습니다. 이번에는 어느 범위에도 들어가지 않습니다."
                   if prior else "이번 시세에서는 이동평균 대기 범위에 들어가지 않습니다.")
         check = ("이번 시세에서 가장 가까운 경계는 " + str(nearest["days"]) + "일 평균 기준 약 " + reference
-                 + "입니다. 새 시세가 나오면 갱신된 범위 안으로 주가가 돌아오는지 확인하세요.")
+                 + "입니다. 시스템이 새 시세에서 주가가 갱신된 범위 안으로 돌아오는지 확인합니다.")
     impact = _decision_context(current, snapshot, prior, previous) + " 이 규칙은 고평가·저평가를 판단하지 않습니다."
     rule = ("이동평균 근처 매수 대기: 주가가 여러 이동평균 대기 범위 중 하나에 들어 있으면 매수를 미룹니다. "
             "모든 범위를 벗어나면 이 대기 조건이 풀립니다.")

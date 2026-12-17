@@ -175,6 +175,28 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         self.assertNotIn("종합 판단의 검토 후보", text)
         self.assertNotIn("이번에 매수나 매도를 결정하지 않았습니다.", text)
 
+    def test_wait_notice_reports_removed_buy_from_a_scoped_non_wait_receipt(self):
+        stored = packet(captured_state(101, NEXT))
+        current = stored["current"]
+        identity = {k: current[k] for k in ("accountId", "worldId", "symbol", "sourceAboxSnapshotId", "inferenceGenerationId")}
+        current["decisionBrief"] = {**identity, "authority": "typedb-materialized-decision-effects",
+                                    "candidateActions": [], "finalActionSelected": False, "action": "NO_ACTION"}
+        prior = deepcopy(current)
+        prior.update(receiptJobId="prior", deliveredAt=FIRST, sourceAboxSnapshotId="prior-abox")
+        prior["decisionBrief"].update(sourceAboxSnapshotId="prior-abox", candidateActions=["BUY"])
+        stored["previous"] = prior
+        self.assertFalse(stored["customerEvents"][0].get("previousEntryWaitState"))
+        summary = compact_rulebox_summary(stored)
+        text = str(summary["sections"])
+        self.assertIn("직전 알림의 신규 매수 후보는 이번 검토 목록에 없습니다.", text)
+        self.assertIn("종합 매매 결정은 내리지 않았습니다", text)
+        self.assertIn("이전 대기 상태를 비교할 기록은 없습니다", text)
+        self.assertIn("시스템이 새 시세로", text)
+        self.assertNotIn("확인하세요", text)
+        for changes in ({"deliveredAt": ""}, {"deliveredAt": "2026-12-30T00:00:00Z"}, {"symbol": "OTHER"}):
+            stored["previous"] = {**prior, **changes}
+            self.assertNotIn("직전 알림의 신규 매수 후보", str(compact_rulebox_summary(stored)["sections"]))
+
     def test_wait_and_release_work_through_receipt_comparison_and_rendering(self):
         first_context = captured_state(101, FIRST)
         self.assertEqual("NO_ACTION", typedb_context_observation_contract(first_context)["action"])

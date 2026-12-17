@@ -175,6 +175,42 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         self.assertNotIn("종합 판단의 검토 후보", text)
         self.assertNotIn("이번에 매수나 매도를 결정하지 않았습니다.", text)
 
+    def test_wait_release_explains_verified_qualification_hold_separately(self):
+        prior = received(packet(captured_state(101, FIRST)))
+        context = captured_state(103, NEXT)
+        stored = packet(context, prior)
+        current = stored["current"]
+        scope = {k: current[k] for k in ("accountId", "worldId", "symbol", "sourceAboxSnapshotId", "inferenceGenerationId")}
+        synthesis = {**scope, "authority": "typedb-materialized-synthesis"}
+        plan = {**synthesis, "version": "native-response-plan-v2", "pendingCandidates": [{
+            "action": "BUY", "executionEligible": False, "pendingReason": "execution-qualification-pending",
+            "supportingRuleIds": ["graph.watchlist.temporal.recovery_entry.v1"],
+        }]}
+        current["facts"] = [r for r in current["facts"] if r["id"] != "quantity"] + [{"id": "quantity", "value": 0}]
+        brief = {**scope, "authority": "typedb-materialized-decision-effects", "candidateActions": ["BUY", "HOLD"],
+                 "qualificationPending": True, "finalActionSelected": False, "action": "NO_ACTION",
+                 "judgment": {**synthesis, "responsePlan": plan}}
+        current["decisionBrief"] = brief
+
+        def render():
+            job = NotificationJob.create("", account_id="acct", message_type="investmentInsight", context={
+                **context, "displayTarget": "Palantir", "relationChangeEvidence": stored,
+            })
+            return NotificationRenderingService().render(job)
+
+        body = render()
+        self.assertIn("5·20·60일 평균 매수 대기 조건 해제", body.splitlines()[0])
+        self.assertIn("근거 방향: 방향 없음", body)
+        self.assertIn("매매 검토 후보: 신규 매수 · 최종 판단: 신규 매수 보류", body)
+        self.assertIn("이동평균 조건과 별개로 최종 판단은 신규 매수 보류입니다.", body)
+        self.assertIn("성과 검증 기준을 아직 충족하지 못했습니다.", body)
+        self.assertIn("20일 평균 기준 $99 ~ $101.5 · 범위 상단 위", body)
+
+        plan["sourceAboxSnapshotId"] = "different-abox"
+        body = render()
+        self.assertNotIn("성과 검증 기준을 아직 충족하지 못했습니다.", body)
+        self.assertIn("이번에 매수나 매도를 결정하지 않았습니다.", body)
+
     def test_wait_notice_reports_removed_buy_from_a_scoped_non_wait_receipt(self):
         stored = packet(captured_state(101, NEXT))
         current = stored["current"]

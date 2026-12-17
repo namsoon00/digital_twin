@@ -1,7 +1,7 @@
 """Explain only the captured waiting transition and its price comparisons."""
 
 from .alert_formatting import price_money
-from .investment_notice_change import DecisionView
+from .investment_notice_change import DecisionView, qualification_wait_label
 from .observation_market_snapshot import clock, decimal
 from .relation_notice_focus import SCOPE
 from .relation_observation_proof import source_time
@@ -47,6 +47,9 @@ def _decision_context(state, snapshot, prior_state, previous):
         decision = "이번 최종 판단은 " + ACTION_LABELS[view.final] + "입니다."
     elif removed_buy:
         decision = "이동평균 기준으로 대기하며, 종합 매매 결정은 내리지 않았습니다."
+    elif wait := qualification_wait_label(snapshot, view):
+        decision = ("이동평균 조건과 별개로 최종 판단은 " + wait + "입니다. "
+                    "이 후보의 근거는 성과 검증 기준을 아직 충족하지 못했습니다.")
     return " ".join(filter(None, [
         "직전 알림의 신규 매수 후보는 이번 검토 목록에 없습니다." if removed_buy else "",
         prefix + candidate + "." if candidate else "",

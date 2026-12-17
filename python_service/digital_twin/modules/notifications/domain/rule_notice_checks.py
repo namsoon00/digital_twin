@@ -434,17 +434,21 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         lead = observations[0] + " " + lead
     recovery_with_wait = any(g["buyWaitBand"] for g in groups) and any(
         g["ruleId"] == RECOVERY_RULE and g["values"] and g["state"] in CONFIRMATIONS
-        and g["role"] == "신규 매수 검토 근거" for g in groups)
+        and g["role"] in {"신규 매수 검토 근거", "신규 매수 후보에는 미반영"} for g in groups)
     recovery_title = ""
     if (recovery_with_wait and brief.get("finalActionSelected") is False and brief.get("action") == "NO_ACTION"
             and any(g["containsQuote"] for g in groups)
             and any(g["trigger"] and g["confirmedRecovery"] for g in groups)
-            and all(e.get("changeKind") == "support-added" and any(
+            and all(e.get("changeKind") in {"support-added", "reactivated"} and any(
                 r.get("ruleId") == RECOVERY_RULE and r.get("comparison") == "verified"
                 for r in e.get("ruleComparisons") or []) for e in events)):
         recovery_title = "저점 대비 반등 기준 충족 · 현재가는 매수 대기 범위 안"
-        evidence_reason = ("저점에서 반등한 폭이 기준을 충족해 신규 매수 검토 근거가 추가됐습니다. "
-                           "다만 현재가는 매수 대기 범위 안입니다.")
+        if all(e.get("changeKind") == "support-added" for e in events) and any(
+                g["trigger"] and g["confirmedRecovery"] and g["role"] == "신규 매수 검토 근거" for g in groups):
+            evidence_reason = "저점에서 반등한 폭이 기준을 충족해 신규 매수 검토 근거가 추가됐습니다."
+        elif all(e.get("changeKind") == "support-added" for e in events):
+            evidence_reason = "저점 대비 반등 기준을 충족했습니다."
+        evidence_reason += " 다만 현재가는 매수 대기 범위 안입니다."
         reason = evidence_reason
     if recovery_with_wait and lead.startswith("신규 매수 보류 · "):
         lead = lead.replace("신규 매수 보류 · ", "신규 매수 보류 · 저점 이후 회복 조건은 충족했습니다. ", 1)

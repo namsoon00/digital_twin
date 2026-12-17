@@ -803,6 +803,22 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         recovery["sourceMeasurements"] = measurement_packet(RECOVERY_RULE, "NVDA", "model", "feature", AT, rows)
         self.assertNotEqual(title, compact_rulebox_summary(packet)["checkTitle"])
 
+        # Reverified market support can coexist with a price deferral and no BUY candidate.
+        rows[0]["observedValue"] = 2.09
+        recovery["sourceMeasurements"] = measurement_packet(RECOVERY_RULE, "NVDA", "model", "feature", AT, rows)
+        brief["unavailableCandidates"] = [{**brief["candidates"].pop(), "exclusionReasons": ["outside-allowed-actions"]}]
+        brief["candidateActions"] = []
+        event.update(changeKind="reactivated", sourceRuleIds=[RECOVERY_RULE])
+        summary = compact_rulebox_summary(packet)
+        self.assertEqual(title, summary["checkTitle"])
+        story = summary["ruleDecisionStory"]
+        self.assertIn("매수 대기 범위 안입니다", story["evidenceReason"])
+        self.assertNotIn("신규 매수 검토 근거가 추가", story["evidenceReason"])
+        self.assertEqual([], summary["decisionChange"]["currentCandidates"])
+        self.assertEqual("NO_ACTION", summary["decisionChange"]["finalAction"])
+        event["ruleComparisons"][0]["comparison"] = "unverified"
+        self.assertNotEqual(title, compact_rulebox_summary(packet)["checkTitle"])
+
     def test_verified_crossing_headline_reports_result_and_keeps_next_check(self):
         from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary

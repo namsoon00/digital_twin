@@ -310,8 +310,11 @@ class MinimalWebSocket:
     def connect(self) -> None:
         from websockets.sync.client import connect
 
+        # websockets 15.0.1 can race while clearing pending keepalive pings
+        # during close. KIS supplies its own heartbeat, echoed in collect().
         self.socket = connect(
             self.url, open_timeout=self.timeout, close_timeout=2,
+            ping_interval=None,
             compression=None, proxy=None, max_size=1024 * 1024,
         )
 

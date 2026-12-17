@@ -104,18 +104,20 @@ class KISRealtimeIntegrityTests(unittest.TestCase):
         self.assertNotIn("155,000,000원", str(investor_rows(current)))
 
     def test_idle_receive_keeps_connection_and_accepts_next_tick(self):
+        heartbeat = '{"header":{"tr_id":"PINGPONG"}}'
         for timeout in (TimeoutError, socket.timeout):
             with self.subTest(timeout=timeout):
                 ws = Mock()
-                ws.recv_text.side_effect = [timeout("idle"), frame(tick_values())]
+                ws.recv_text.side_effect = [timeout("idle"), heartbeat, frame(tick_values())]
                 client = self.client()
                 client.websocket_factory = lambda *args: ws
                 client.approval_key = "test-only"
-                with patch("digital_twin.infrastructure.kis_realtime_ws.time.monotonic", side_effect=[0, 0, 0, 2, 2]), patch("digital_twin.infrastructure.kis_realtime_ws.time.sleep"):
+                with patch("digital_twin.infrastructure.kis_realtime_ws.time.monotonic", side_effect=[0, 0, 0, 0, 2, 2]), patch("digital_twin.infrastructure.kis_realtime_ws.time.sleep"):
                     result = client.collect(["000680"], 1)
                 self.assertEqual("ok", result["status"])
                 self.assertEqual(1, result["savedCount"])
-                self.assertEqual(2, ws.recv_text.call_count)
+                self.assertEqual(3, ws.recv_text.call_count)
+                self.assertEqual(heartbeat, ws.send_text.call_args.args[0])
                 ws.connect.assert_called_once()
                 ws.close.assert_called_once()
 
@@ -136,6 +138,7 @@ class KISRealtimeIntegrityTests(unittest.TestCase):
         from websockets.sync.server import serve
 
         first_fragment = Event()
+        pong_received = Event()
         release = Event()
         raw = frame(tick_values())
 
@@ -145,7 +148,8 @@ class KISRealtimeIntegrityTests(unittest.TestCase):
                 first_fragment.set()
                 release.wait(3)
                 yield raw[23:]
-            connection.ping(b"health")
+            if connection.ping(b"health").wait(3):
+                pong_received.set()
             connection.send(fragments())
 
         with serve(handle, "127.0.0.1", 0) as server:
@@ -154,6 +158,8 @@ class KISRealtimeIntegrityTests(unittest.TestCase):
             client = MinimalWebSocket("ws://127.0.0.1:" + str(server.socket.getsockname()[1]))
             try:
                 client.connect()
+                self.assertIsNone(client.socket.keepalive_thread)
+                self.assertTrue(pong_received.wait(3))
                 self.assertTrue(first_fragment.wait(3))
                 with self.assertRaises(TimeoutError):
                     client.recv_text(timeout=0.02)

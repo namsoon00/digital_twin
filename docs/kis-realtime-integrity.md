@@ -40,7 +40,10 @@ normalized source snapshot and outbox anchors establish the contamination chain.
 The socket port uses `websockets==15.0.1` for frame assembly, ping/pong, UTF-8 and
 timeouts. The old hand-written receiver could discard partially received bytes
 on timeout and returned fragments as whole messages. The compatibility port name
-does not retain that implementation. KIS JSON `PINGPONG` is echoed separately.
+does not retain that implementation. The client disables library-generated
+keepalive pings for KIS to avoid a close race in 15.0.1. It still answers
+incoming WebSocket Ping frames and echoes KIS JSON `PINGPONG`. Receive timeouts,
+the collection window, and reconnect behavior still govern stalled sessions.
 
 ## Validation
 

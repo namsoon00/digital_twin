@@ -39,6 +39,46 @@ class CompiledReleaseTransactionTests(StabilizationDatabaseCase):
             self.registry.switch_compiled_release(self.deployment,target,receipt,expected_version=version)
         self.assertEqual(target,self.registry.control().delivery_deployment_id)
 
+    def test_delivery_release_requests_small_wait_crossing_after_snapshot_commit(self):
+        from digital_twin.infrastructure.storage_values import json_value
+        from digital_twin.infrastructure.transactions.monitoring import MySQLMonitoringCycleRecorder
+        from digital_twin.modules.model_registry.contracts import ENTRY_WAIT_RULE_ID
+        from digital_twin.modules.reasoning.infrastructure.mysql_rule_boundary_plan import MySQLRuleBoundaryPlan
+        from test_verified_snapshot_reasoning import VerifiedSnapshotReasoningTests
+
+        target, receipt, version = self.candidate()
+        loader = MySQLRuleBoundaryPlan()
+        with self.jobs.connect() as connection:
+            self.assertIsNone(loader.current(connection), "a validation candidate cannot drive live scheduling")
+        self.registry.switch_compiled_release(self.deployment, target, receipt, expected_version=version)
+        with self.jobs.connect() as connection:
+            plan = loader.current(connection)
+            self.assertEqual(target, plan.release_id)
+            self.assertIs(plan, loader.current(connection), "a stable pointer reuses extracted predicates")
+
+        recorder = MySQLMonitoringCycleRecorder(self.settings)
+        for price, minute in ((99.04, 1), (98.96, 2), (98.93, 3)):
+            snapshot, _ = VerifiedSnapshotReasoningTests.boundary_snapshot(price, minute, watchlist=True)
+            snapshot.account_id = self.deployment
+            recorder.record_cycle([self.deployment], [snapshot], [])
+        rows = self.sql(
+            "SELECT payload_json FROM domain_events WHERE name='ontology.reasoning_requested' "
+            "AND JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.accountId')) = %s",
+            (self.deployment,), all_rows=True,
+        )
+        boundaries = [json_value(row["payload_json"], {}).get("verifiedSourceSnapshot") or {} for row in rows]
+        crossings = [row for row in boundaries if row.get("ruleBoundaryCrossings")]
+        self.assertEqual(1, len(crossings))
+        self.assertEqual(target, crossings[0]["ruleBoundaryReleaseId"])
+        self.assertIn(ENTRY_WAIT_RULE_ID, crossings[0]["ruleBoundaryCrossings"]["AAPL"])
+        self.assertTrue(crossings[0]["sourceFactCoverageComplete"])
+        self.assertEqual("2026-07-29T14:02:00Z", crossings[0]["generatedAt"])
+        source = self.sql("SELECT COUNT(*) AS n FROM reasoning_engine_job_sources "
+                          "WHERE deployment_id=%s", (target,))
+        self.assertGreaterEqual(source["n"], 1)
+        notices = self.sql("SELECT COUNT(*) AS n FROM notification_jobs WHERE account_id=%s", (self.deployment,))
+        self.assertEqual(0, notices["n"], "a scheduling comparison does not send a notification")
+
     def test_failure_before_pointer_write_rolls_back_both_deployment_changes(self):
         target,receipt,version=self.candidate()
         original=MySQLConnectionProxy.execute

@@ -30,6 +30,7 @@ from digital_twin.modules.reasoning.domain.ontology_projection_input import comp
 from digital_twin.modules.portfolio.contracts import AccountSnapshot, Position
 from digital_twin.modules.reasoning.domain.reasoning_source_snapshot import reasoning_source_snapshot_id
 from digital_twin.modules.reasoning.domain.reasoning_source_facts import reasoning_source_fact
+from digital_twin.modules.reasoning.domain.rule_boundary_monitoring import crossed_rule_boundaries
 
 
 VERIFIED_MONITOR_SNAPSHOT_TRIGGER = "verified-monitor-snapshot"
@@ -806,6 +807,7 @@ def verified_monitor_snapshot_reasoning_event(
     previous_state: Mapping[str, object] = None,
     settings: Mapping[str, object] = None,
     observation_followup_symbols: Iterable[str] = None,
+    rule_boundaries=None,
 ) -> DomainEvent | None:
     """Create one current-state reasoning request for changed facts or a queued quote follow-up.
 
@@ -818,6 +820,7 @@ def verified_monitor_snapshot_reasoning_event(
     previous = dict(previous_state or {}) if isinstance(previous_state, Mapping) else {}
     current_positions = _snapshot_position_map(snapshot)
     previous_positions = _state_position_map(previous)
+    boundary_crossings = crossed_rule_boundaries(rule_boundaries, snapshot, previous, settings)
     subjects = sorted(set(current_positions) | set(previous_positions))
 
     current_portfolio = _portfolio_context(snapshot)
@@ -915,7 +918,8 @@ def verified_monitor_snapshot_reasoning_event(
             or "positionRemoved" in position_fields
         )
         market_requires_reasoning = bool(assessment and assessment.passed)
-        if assessment and not assessment.passed and position_fields and not bootstrap_or_position_context:
+        boundary = boundary_crossings.get(symbol) or {}
+        if assessment and not assessment.passed and position_fields and not bootstrap_or_position_context and not boundary:
             deferred_market_symbols.append(symbol)
         if raw_external_groups and not external_groups and not position_fields:
             deferred_supplemental_external_symbols.append(symbol)
@@ -923,7 +927,7 @@ def verified_monitor_snapshot_reasoning_event(
         # (portfolio-activity and portfolio-rebalance-*).  A cash or sibling
         # position change must not promote every immaterial quote in this
         # monitor snapshot into a per-symbol TypeDB turn.
-        if not (bootstrap_or_position_context or market_requires_reasoning or external_groups):
+        if not (bootstrap_or_position_context or market_requires_reasoning or external_groups or boundary):
             continue
 
         # A direct evidence change can share a monitor snapshot with a small
@@ -931,11 +935,9 @@ def verified_monitor_snapshot_reasoning_event(
         # TypeDB turn, while the non-material quote does not become an
         # implicit MarketQuote/ExecutionFlow trigger merely because the same
         # subject was selected for another reason.
-        selected_position_fields = (
-            list(position_fields)
-            if (bootstrap_or_position_context or market_requires_reasoning)
-            else []
-        )
+        selected_position_fields = sorted(set(
+            position_fields if bootstrap_or_position_context or market_requires_reasoning else []
+        ).union(boundary.get("fields") or []))
         fields = list(selected_position_fields)
         fields.extend("external." + group for group in external_groups)
 
@@ -943,6 +945,8 @@ def verified_monitor_snapshot_reasoning_event(
             selected_position_fields,
             external_groups,
         )
+        if boundary.get("portfolio"):
+            fact_types = sorted(set(fact_types) | {"PortfolioSnapshot"})
         all_fact_types.update(fact_types)
         changed_symbols.append(symbol)
         changed_fields_by_symbol[symbol] = fields[:80]
@@ -957,6 +961,7 @@ def verified_monitor_snapshot_reasoning_event(
                 else {}
             ),
             "external": after_external if external_groups else {},
+            **({"accountValuationTotal": snapshot.portfolio.total} if boundary.get("portfolio") else {}),
         }
         revisions[symbol] = fact_revision_id(
             "VerifiedMonitorSnapshot",
@@ -1121,6 +1126,10 @@ def verified_monitor_snapshot_reasoning_event(
                 len(source_facts) == expected_source_fact_count
             ),
             "sourceFactCaptureLimit": MAX_REASONING_SOURCE_FACTS_PER_EVENT,
+            **({
+                "ruleBoundaryReleaseId": rule_boundaries.release_id,
+                "ruleBoundaryCrossings": {symbol: row["ruleIds"] for symbol, row in boundary_crossings.items()},
+            } if boundary_crossings else {}),
         },
         observation_followup_symbols=observation_followups,
         importance_gate="materiality-or-context-transition",

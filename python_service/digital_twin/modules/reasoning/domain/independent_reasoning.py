@@ -509,6 +509,19 @@ def merge_reasoning_events(events: Iterable[object]) -> DomainEvent:
     if assessments:
         payload["materialityAssessments"] = assessments[:100]
 
+    # Keep a pending boundary's scheduling priority when a newer source
+    # replaces its snapshot. The latest facts still own the actual verdict.
+    boundary_symbols = set()
+    for event in ordered:
+        original = event.payload or {}
+        symbols = set(original.get("symbols") or [])
+        boundary_symbols.update(symbols.intersection(original.get("pendingRuleBoundarySymbols") or []))
+        boundary = original.get("verifiedSourceSnapshot") or {}
+        if isinstance(boundary, Mapping) and boundary.get("ruleBoundaryReleaseId"):
+            boundary_symbols.update(symbols.intersection(boundary.get("ruleBoundaryCrossings") or {}))
+    if boundary_symbols:
+        payload["pendingRuleBoundarySymbols"] = sorted(boundary_symbols)
+
     payload["coalescedReasoningChanges"] = {
         "contractVersion": "reasoning-change-coalescing-v1",
         "eventCount": len(ordered),

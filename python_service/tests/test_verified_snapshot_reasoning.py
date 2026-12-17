@@ -33,6 +33,7 @@ from digital_twin.modules.reasoning.domain.ontology_inference_materializer impor
 from digital_twin.modules.model_registry.domain.ontology_rulebox_contracts import (
     GraphInferenceRule,
     GraphRuleCondition,
+    GraphRuleDerivation,
 )
 from digital_twin.modules.portfolio.domain.portfolio import AccountSnapshot, PortfolioSummary, Position
 from digital_twin.modules.reasoning.domain.portfolio_ontology_builder import build_portfolio_ontology
@@ -361,6 +362,139 @@ class VerifiedSnapshotReasoningTests(unittest.TestCase):
         event = verified_monitor_snapshot_reasoning_event(current, previous.to_monitor_state())
 
         self.assertIsNone(event)
+
+    @staticmethod
+    def boundary_snapshot(price, minute, *, watchlist=False):
+        state = snapshot(aapl_price=price, generated_at=f"2026-07-29T14:{minute:02d}:00Z")
+        position = state.positions[0]
+        position.source_as_of = position.source_fetched_at = position.updated_at = state.generated_at
+        position.indicator_as_of = position.indicator_fetched_at = state.generated_at
+        position.quote_status, position.data_quality = "ok", "actual"
+        position.source_timestamp_state, position.freshness_status, position.market_session = "exchange", "fresh", "regular"
+        position.ma5, position.ma20, position.ma60 = 90, 100, 110
+        position.market_value = price
+        position.profit_loss_rate = (price / position.average_price - 1) * 100
+        if watchlist:
+            position.source = "watchlist"
+            state.watchlist.append(state.positions.pop(0))
+        return state, position
+
+    @staticmethod
+    def boundary_plan(*conditions, scope="holding"):
+        from digital_twin.modules.reasoning.domain.rule_boundary_monitoring import rule_boundary_plan
+        rule = GraphInferenceRule(
+            rule_id="fixture:boundary", label="Boundary", version="v1", source_kind="stock",
+            derivations=[GraphRuleDerivation("HAS_INFERRED_RISK", "risk", "fixture", "Fixture", "Risk")],
+            action_group="observe", action_level="watch", prompt_hint="",
+            conditions=[GraphRuleCondition("source", "subject_property", "source", field="source", value=scope), *conditions],
+        )
+        return rule_boundary_plan([rule.to_dict()], [], "fixture-release")
+
+    def test_subthreshold_rule_crossing_schedules_only_the_affected_symbol(self):
+        plan = self.boundary_plan(GraphRuleCondition(
+            "price", "subject_property", "price boundary", field="currentPrice", operator="<", value=100))
+        before, _ = self.boundary_snapshot(100.05, 1)
+        after, _ = self.boundary_snapshot(99.95, 2)
+        event = verified_monitor_snapshot_reasoning_event(after, before.to_monitor_state(), rule_boundaries=plan)
+        self.assertEqual(["AAPL"], event.payload["symbols"])
+        self.assertEqual(["MarketQuote"], event.payload["factTypesBySymbol"]["AAPL"])
+        self.assertEqual(["fixture:boundary"], event.payload["verifiedSourceSnapshot"]["ruleBoundaryCrossings"]["AAPL"])
+        self.assertFalse(event.payload.get("observationFollowupSymbols"))
+        again, _ = self.boundary_snapshot(99.92, 3)
+        self.assertIsNone(verified_monitor_snapshot_reasoning_event(again, after.to_monitor_state(), rule_boundaries=plan))
+        from digital_twin.modules.reasoning.domain.independent_reasoning import merge_reasoning_events
+        from digital_twin.modules.reasoning.infrastructure.mysql_engine_runtime import MySQLReasoningEngineJobStore
+        latest, _ = self.boundary_snapshot(98.95, 4)
+        ordinary = verified_monitor_snapshot_reasoning_event(latest, after.to_monitor_state())
+        merged = merge_reasoning_events([event, ordinary])
+        self.assertEqual(ordinary.payload["verifiedSourceSnapshot"], merged.payload["verifiedSourceSnapshot"])
+        self.assertEqual(["AAPL"], merged.payload["pendingRuleBoundarySymbols"])
+        self.assertEqual(70, MySQLReasoningEngineJobStore.event_priority(merged))
+
+    def test_wait_range_checks_all_average_bands_and_requires_fresh_sources(self):
+        plan = self.boundary_plan(GraphRuleCondition(
+            "wait", "relation", "averages", relation_type="HAS_TECHNICAL_INDICATOR", target_kind="key-level",
+            target_property_filters={"levelType": ["ma5", "ma20", "ma60"], "minValue": -1, "maxValue": 1.5}),
+            scope="watchlist")
+        before, old = self.boundary_snapshot(99.04, 1, watchlist=True)
+        after, new = self.boundary_snapshot(98.96, 2, watchlist=True)
+        def crossing():
+            return verified_monitor_snapshot_reasoning_event(after, before.to_monitor_state(), rule_boundaries=plan)
+        self.assertEqual(["AAPL"], crossing().payload["symbols"])
+        old.ma5 = new.ma5 = 98.5
+        self.assertIsNone(crossing(), "still inside the 5-day band")
+        old.ma5, new.ma5 = 90, 0
+        self.assertIsNone(crossing(), "missing data cannot prove an exit")
+        new.ma5, new.source_as_of = 90, old.source_as_of
+        self.assertIsNone(crossing(), "an unchanged quote clock cannot prove a price transition")
+        new.source_as_of, new.market_session = after.generated_at, "closed"
+        event = crossing()
+        self.assertNotIn("ruleBoundaryCrossings", event.payload["verifiedSourceSnapshot"] if event else {})
+
+    def test_configured_account_threshold_and_denominator_are_checked(self):
+        loss = GraphRuleCondition("loss", "subject_property", "loss", field="profitLossRate", operator="<=",
+                                  value={"field": "strategyLossTolerancePct", "default": -999})
+        before, old = self.boundary_snapshot(100.05, 1)
+        after, new = self.boundary_snapshot(99.95, 2)
+        from digital_twin.modules.portfolio.contracts import investment_strategy_profile
+        limit = investment_strategy_profile()["lossTolerancePct"]
+        old.profit_loss_rate, new.profit_loss_rate = limit + .01, limit - .01
+        event = verified_monitor_snapshot_reasoning_event(after, before.to_monitor_state(),
+                                                         rule_boundaries=self.boundary_plan(loss))
+        self.assertEqual(["AAPL"], event.payload["symbols"])
+        weight = GraphRuleCondition("weight", "subject_property", "weight", field="positionAccountWeight", operator=">", value=10)
+        new.account_value_krw, old.account_value_krw = 100, 100
+        new.source_as_of, new.current_price = old.source_as_of, old.current_price
+        before.portfolio.total, after.portfolio.total = 1001, 999
+        event = verified_monitor_snapshot_reasoning_event(after, before.to_monitor_state(),
+                                                         rule_boundaries=self.boundary_plan(weight))
+        self.assertIn("PortfolioSnapshot", event.payload["factTypesBySymbol"]["AAPL"])
+
+    def test_governed_model_boundaries_follow_the_delivery_release_and_flow_clock(self):
+        from digital_twin.modules.market_data.contracts import TEMPORAL_FEATURE_SET_VERSION
+        from digital_twin.modules.model_registry.contracts import default_graph_inference_rules, ENTRY_WAIT_RULE_ID
+        from digital_twin.modules.reasoning.application.projection_input.model_evidence import governed_statistical_rules_for_catalog
+        from digital_twin.modules.reasoning.domain.rule_boundary_monitoring import rule_boundary_plan
+        from digital_twin.modules.reasoning.infrastructure.mysql_engine_runtime import MySQLReasoningEngineJobStore
+        from digital_twin.modules.reasoning.domain.independent_reasoning import shard_reasoning_event
+
+        flow_id = "graph.flow.accumulation.entry.v1.current-flow.v3"
+        rows = [rule.to_dict() for rule in default_graph_inference_rules()
+                if rule.rule_id in {ENTRY_WAIT_RULE_ID, flow_id}]
+        raw = governed_statistical_rules_for_catalog({"rules": rows}, TEMPORAL_FEATURE_SET_VERSION)
+        plan = rule_boundary_plan(rows, raw, "fixture-release")
+        self.assertIn(ENTRY_WAIT_RULE_ID, {boundary.rule_id for boundary in plan.boundaries if boundary.kind == "levels"})
+
+        before, old = self.boundary_snapshot(103, 1, watchlist=True)
+        after, new = self.boundary_snapshot(103, 2, watchlist=True)
+        for state, position, strength in ((before, old, 114.9), (after, new, 115.1)):
+            state.generated_at = state.generated_at.replace("14:", "01:")
+            position.market, position.currency, position.symbol = "KR", "KRW", "000660"
+            position.source_as_of = position.source_fetched_at = position.updated_at = state.generated_at
+            position.indicator_as_of = position.indicator_fetched_at = state.generated_at
+            position.trade_strength = strength
+            position.market_signal_coverage = {"ccnl": {
+                "observedFields": ["tradeStrength"], "status": "available", "freshnessStatus": "fresh",
+                "sourceAsOf": state.generated_at, "fetchedAt": state.generated_at, "marketSession": "regular",
+                "judgementEvidenceUsable": True, "tradeStrengthDecisionUsable": True,
+            }}
+        event = verified_monitor_snapshot_reasoning_event(after, before.to_monitor_state(), rule_boundaries=plan)
+        self.assertEqual(["000660"], event.payload["symbols"])
+        self.assertEqual(["ExecutionFlow"], event.payload["factTypesBySymbol"]["000660"])
+        self.assertEqual([flow_id], event.payload["verifiedSourceSnapshot"]["ruleBoundaryCrossings"]["000660"])
+        self.assertEqual(70, MySQLReasoningEngineJobStore.event_priority(event))
+        after.positions[0].current_price += 4
+        batch = verified_monitor_snapshot_reasoning_event(after, before.to_monitor_state(), rule_boundaries=plan)
+        shards = {item.payload["symbols"][0]: item for item in shard_reasoning_event(batch, 1)}
+        self.assertEqual(70, MySQLReasoningEngineJobStore.event_priority(shards["000660"]))
+        self.assertEqual(60, MySQLReasoningEngineJobStore.event_priority(shards["MSFT"]))
+        after.positions[0].current_price -= 4
+        new.market_signal_coverage["ccnl"]["sourceAsOf"] = old.market_signal_coverage["ccnl"]["sourceAsOf"]
+        self.assertIsNone(verified_monitor_snapshot_reasoning_event(after, before.to_monitor_state(), rule_boundaries=plan))
+        new.market_signal_coverage["ccnl"]["sourceAsOf"] = after.generated_at
+        disabled = [dict(row, enabled=False) if row["rule_id"] == flow_id else row for row in rows]
+        self.assertIsNone(verified_monitor_snapshot_reasoning_event(
+            after, before.to_monitor_state(), rule_boundaries=rule_boundary_plan(disabled, raw, "new-release")))
 
     def test_portfolio_cash_change_does_not_fan_out_immaterial_symbol_turns(self):
         previous = snapshot()

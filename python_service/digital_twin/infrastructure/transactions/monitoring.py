@@ -42,6 +42,7 @@ from digital_twin.modules.notifications.infrastructure.mysql_notification_jobs i
 from digital_twin.infrastructure.mysql_operational_connection import MySQLOperationalConnection
 from digital_twin.infrastructure.mysql_operational_events import domain_event_from_row, insert_domain_event_with_connection
 from digital_twin.modules.reasoning.infrastructure.mysql_reasoning_ingress import ingress_reasoning_event_with_connection, active_reasoning_engine_with_connection
+from digital_twin.modules.reasoning.infrastructure.mysql_rule_boundary_plan import MySQLRuleBoundaryPlan
 from digital_twin.infrastructure.mysql_operational_helpers import _json_loads, _sent_key_hash
 
 
@@ -627,6 +628,7 @@ class MySQLMonitorStore(MySQLOperationalConnection):
     def __init__(self, settings: Dict[str, str] = None):
         super().__init__(settings)
         self._source_packet_cache = SourcePacketCache()
+        self.rule_boundary_plan = MySQLRuleBoundaryPlan()
         self.payload = {"previous": self.load_previous(), "sent": self.load_sent()}
 
     def load_previous(self) -> Dict[str, object]:
@@ -1018,6 +1020,7 @@ class MySQLMonitorStore(MySQLOperationalConnection):
         state: Dict[str, object],
         stamp: str = "",
         previous_state: Dict[str, object] = None,
+        active_engine_version: str = "",
     ) -> str:
         updated_at = stamp or utc_now()
         generated_at = str(state.get("generatedAt") or updated_at)
@@ -1052,7 +1055,8 @@ class MySQLMonitorStore(MySQLOperationalConnection):
         # V2 consumes the immutable source packet below. Do not maintain a
         # second, mutable per-symbol V1 copy of the same evidence. Read the
         # durable control pointer in this transaction, never a stale env flag.
-        if active_reasoning_engine_with_connection(connection)["engineVersion"] == "v2":
+        engine_version = active_engine_version or active_reasoning_engine_with_connection(connection)["engineVersion"]
+        if engine_version == "v2":
             connection.execute("DELETE FROM monitor_snapshot_reasoning_inputs WHERE account_id = %s", (account_id,))
         else:
             self.upsert_reasoning_snapshot_inputs_with_connection(
@@ -1354,6 +1358,7 @@ class MySQLMonitoringCycleRecorder(MySQLOperationalConnection):
         super().__init__(effective_settings)
         if self.monitor_store is None:
             self.monitor_store = MySQLMonitorStore(effective_settings)
+        self.rule_boundary_plan = getattr(self.monitor_store, "rule_boundary_plan", None) or MySQLRuleBoundaryPlan()
         if self.market_time_series_store is None:
             from digital_twin.infrastructure.time_series_factory import build_versioned_time_series_store
 
@@ -1518,6 +1523,8 @@ class MySQLMonitoringCycleRecorder(MySQLOperationalConnection):
         guarded_events = list(alert_events or [])
         delivery_guard_result: Dict[str, object] = {"status": "not-applied"}
         market_observation_guard_result: Dict[str, object] = {"status": "not-applied"}
+        if live_snapshots:
+            self.rule_boundary_plan.warmup(self.connect)
         with ExitStack() as stack:
             if not source_snapshot_replay and self.snapshot_write_turn:
                 lease = stack.enter_context(self.snapshot_write_turn(quote_refresh=expected_previous is not None))
@@ -1531,6 +1538,7 @@ class MySQLMonitoringCycleRecorder(MySQLOperationalConnection):
                 if (control.get("active_deployment_id") != required_deployment_id
                         or control.get("delivery_deployment_id") != required_deployment_id):
                     raise RuntimeError("Market source delivery ownership changed; retry from current control")
+            rule_boundaries = self.rule_boundary_plan.current(connection) if live_snapshots else None
             if not source_snapshot_replay:
                 authoritative_states = self.monitor_store.lock_previous_states_with_connection(
                     connection,
@@ -1668,6 +1676,7 @@ class MySQLMonitoringCycleRecorder(MySQLOperationalConnection):
                     state,
                     stamp,
                     previous_state=previous_states.get(account_id),
+                    active_engine_version="v2" if rule_boundaries else "",
                 )
                 if isinstance(payload_json, str):
                     snapshot_payloads[account_id] = payload_json
@@ -1697,6 +1706,7 @@ class MySQLMonitoringCycleRecorder(MySQLOperationalConnection):
                     previous_states.get(snapshot.account_id),
                     self.runtime_settings,
                     observation_followup_symbols=followup_symbols,
+                    rule_boundaries=rule_boundaries,
                 )
                 if not reasoning_event:
                     continue

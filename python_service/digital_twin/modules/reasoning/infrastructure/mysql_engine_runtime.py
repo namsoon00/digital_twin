@@ -1114,7 +1114,13 @@ class MySQLReasoningEngineJobStore(MySQLOperationalConnection):
             # review level, and validation requests retain zero delivery.
             return 100
         level = str(payload.get("reviewLevel") or payload.get("materialityReviewLevel") or "").lower()
-        return {"critical": 100, "urgent": 90, "caution": 80, "check": 70, "observe": 50}.get(level, 60)
+        priority = {"critical": 100, "urgent": 90, "caution": 80, "check": 70, "observe": 50}.get(level, 60)
+        boundary = payload.get("verifiedSourceSnapshot") or {}
+        boundary_symbols = set(payload.get("pendingRuleBoundarySymbols") or [])
+        if (isinstance(boundary, Mapping) and boundary.get("ruleBoundaryReleaseId")
+                and isinstance(boundary.get("ruleBoundaryCrossings"), Mapping)):
+            boundary_symbols.update(boundary["ruleBoundaryCrossings"])
+        return max(priority, 70) if set(payload.get("symbols") or []).intersection(boundary_symbols) else priority
 
     @staticmethod
     def stored_source_event(row: Mapping[str, object]):

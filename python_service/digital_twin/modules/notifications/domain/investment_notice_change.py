@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from typing import Optional
 
+from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
+
 from .observation_market_snapshot import numeric, snapshot_facts
 from .relation_notice_focus import SCOPE
 from .relation_observation_proof import source_time
@@ -61,6 +63,32 @@ def qualification_wait_label(snapshot, view):
     return ""
 
 
+def _review_scope_exclusions(snapshot, events, removed):
+    """Separate a verified condition from permission to include its action in review."""
+    if not removed:
+        return []
+    confirmed = {comparison.get("ruleId") for event in events
+                 if event.get("changeKind") in {"observed", "reactivated", "support-added"}
+                 for comparison in event.get("ruleComparisons") or []
+                 if comparison.get("comparison") == "verified"}
+    rules = {row.get("id") for row in snapshot.get("rules") or []
+             if row.get("id") in confirmed and row.get("matched") is True
+             and row.get("evidenceUsableForJudgement") is True
+             and not row.get("referenceOnly") and rule_notice_execution_proven(row)}
+    unavailable = snapshot["decisionBrief"].get("unavailableCandidates") or []
+    result = []
+    for action in removed:
+        rows = [row for row in unavailable if row.get("action") == action]
+        if rows and all(row.get("ruleId") in rules and row.get("decisionEffect") == "support"
+                        and row.get("exclusionReasons") == ["outside-allowed-actions"]
+                        and (row.get("eligibility") or {}).get("status") == "eligible"
+                        and (row.get("eligibility") or {}).get("freshnessStatus") == "fresh"
+                        and (row.get("eligibility") or {}).get("evidenceUsableForJudgement") is True
+                        for row in rows):
+            result.append(action)
+    return result
+
+
 def investment_notice_change(packet):
     events = packet.get("customerEvents") or []
     current, previous = packet.get("current") or {}, packet.get("previous") or {}
@@ -113,6 +141,10 @@ def investment_notice_change(packet):
             watchlist = now.quantity == 0 and (snapshot_facts(current).get("source") or current.get("source")) == "watchlist"
             title = "관심종목 근거 변화" if watchlist else "판단 근거 변화"
             lead = "현재 보유하지 않은 관심종목입니다." if watchlist else "이번 알림은 판단에 쓰인 근거의 변화입니다."
+        if excluded := _review_scope_exclusions(current, events, removed):
+            reason = ("이번 시장 조건은 충족했지만 종합 판단의 검토 범위에는 "
+                      + names(excluded) + "가 포함되지 않아 이전 후보에서 제외됐습니다.")
+            lead = reason if not visible and set(excluded) == set(removed) else lead + " " + reason
         lead = (wait + " 상태입니다. 근거의 성과 검증 기준이 충족되면 다시 평가합니다. " + lead
                 if wait else lead + " 이번에 매수나 매도를 결정하지 않았습니다.")
     return {"title": title, "lead": lead, "currentCandidates": list(now.candidates),

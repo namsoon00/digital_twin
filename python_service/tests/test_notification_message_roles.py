@@ -64,6 +64,32 @@ class NotificationMessageRoleTests(unittest.TestCase):
             self.assertIn(expected, notification_heading("investmentInsight", context))
             self.assertEqual(packet, original)
 
+        packet = {"current": snapshot("2", [], "NO_ACTION"), "previous": snapshot("1", ["BUY"], "NO_ACTION"),
+                  "baselineAvailable": True, "customerEvents": [{**event, "changeKind": "reactivated",
+                      "ruleComparisons": [{"ruleId": "recovery", "comparison": "verified"}]}]}
+        current = packet["current"]
+        current["rules"] = [{"id": "recovery", "matched": True, "evidenceUsableForJudgement": True,
+                             "nativeProof": True}]
+        current["decisionBrief"]["unavailableCandidates"] = [{"action": "BUY", "ruleId": "recovery",
+            "decisionEffect": "support", "exclusionReasons": ["outside-allowed-actions"],
+            "eligibility": {"status": "eligible", "freshnessStatus": "fresh", "evidenceUsableForJudgement": True}}]
+        original = deepcopy(packet)
+        change = investment_notice_change(packet)
+        self.assertIn("시장 조건은 충족했지만", change["lead"])
+        self.assertIn("검토 범위에는 신규 매수가 포함되지 않아 이전 후보에서 제외됐습니다", change["lead"])
+        self.assertEqual([], change["currentCandidates"])
+        self.assertEqual("NO_ACTION", change["finalAction"])
+        self.assertEqual(packet, original)
+        for invalid in ("unverified", "stale", "blocked"):
+            altered = deepcopy(packet)
+            if invalid == "unverified":
+                altered["customerEvents"][0]["ruleComparisons"][0]["comparison"] = "unverified"
+            elif invalid == "stale":
+                altered["current"]["decisionBrief"]["unavailableCandidates"][0]["eligibility"]["freshnessStatus"] = "stale"
+            else:
+                altered["current"]["decisionBrief"]["unavailableCandidates"][0]["exclusionReasons"].append("blocked-action")
+            self.assertNotIn("시장 조건은 충족했지만", investment_notice_change(altered)["lead"])
+
         packet["current"] = snapshot("2", ["TRIM"], "NO_ACTION")
         packet["current"]["facts"][0]["value"] = 5
         packet["previous"] = snapshot("1", ["HOLD"], "HOLD")

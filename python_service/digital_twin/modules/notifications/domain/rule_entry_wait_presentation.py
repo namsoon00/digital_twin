@@ -65,8 +65,10 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
     price = price_money(current["price"], current["currency"])
     quote = "현재가 " + price
     prior_notice = "이전 대기 해제 시세" if applied else "이전 대기 적용 시세"
+    prior_rule_quote = "이 대기 규칙의 이전 비교 시세"
     if prior:
         prior_notice += " (" + clock(prior.get("sourceAsOf")) + ")"
+        prior_rule_quote += " (" + clock(prior.get("sourceAsOf")) + ")"
     if prior and level in prior["bands"]:
         quote = prior_notice + " " + price_money(prior["price"], prior["currency"]) + " → " + quote
     bands_by_period = sorted(current["bands"], key=lambda name: current["bands"][name]["days"])
@@ -89,7 +91,7 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
         returned = prior.get("state") == "released"
         title = days + "일 평균 매수 대기 범위 " + ("재진입" if returned else "안")
         lead = "현재가는 " + price + "입니다. " + days + "일 평균 대기 범위 안에 있어 이동평균 기준으로는 매수 대기입니다."
-        reason = "이전에는 매수 대기가 해제됐지만, 이번 시세는 이동평균 대기 범위 안입니다." if returned else (
+        reason = prior_rule_quote + "에서는 대기 조건이 해제됐지만, 이번 시세는 이동평균 대기 범위 안입니다." if returned else (
             "이번 시세가 이동평균 대기 범위 안에 있습니다. 이전 대기 상태를 비교할 기록은 없습니다.")
         check = "시스템이 새 시세로 " + days + "일 평균 대기 범위를 다시 계산하고, 주가가 그 안에 있는지 확인합니다."
     else:
@@ -102,7 +104,7 @@ def entry_wait_presentation(event, snapshot=None, previous=None):
         placement = ({"below": "모두 밑돌아", "above": "모두 웃돌아"}.get(band["position"])
                      if len(positions) == 1 else "모두 벗어나")
         lead = "현재가는 " + price + "입니다. " + periods + "일 평균 대기 범위를 " + placement + " 이동평균에 따른 매수 대기가 풀렸습니다."
-        reason = ("이전에는 주가가 이동평균 대기 범위 중 하나에 있었습니다. 이번에는 어느 범위에도 들어가지 않습니다."
+        reason = (prior_rule_quote + "에서는 주가가 이동평균 대기 범위 중 하나에 있었습니다. 이번에는 어느 범위에도 들어가지 않습니다."
                   if prior else "이번 시세에서는 이동평균 대기 범위에 들어가지 않습니다.")
         check = ("이번 시세에서 가장 가까운 경계는 " + str(nearest["days"]) + "일 평균 기준 약 " + reference
                  + "입니다. 시스템이 새 시세에서 주가가 갱신된 범위 안으로 돌아오는지 확인합니다.")

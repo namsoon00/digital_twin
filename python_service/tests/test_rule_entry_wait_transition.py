@@ -256,6 +256,7 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         synopsis = str(compact_rulebox_summary(stored)["sections"])
         prior_application = "이전 대기 적용 시세 (12/02 00:00 KST) $101 → 현재가 $103"
         self.assertIn(prior_application, synopsis)
+        self.assertIn("이 대기 규칙의 이전 비교 시세 (12/02 00:00 KST)에서는", synopsis)
         self.assertIn("범위 상단 위", synopsis)
         self.assertIn("$101 → 현재가 $103", str(relation_change_summary(stored)["sections"]))
         job = NotificationJob.create("", account_id="acct", message_type="investmentInsight", context={
@@ -287,6 +288,7 @@ class RuleEntryWaitTransitionTests(unittest.TestCase):
         reapplied_summary = compact_rulebox_summary(reapplied)
         self.assertEqual("20일 평균 매수 대기 범위 재진입", reapplied_summary["checkTitle"])
         self.assertIn("이전 대기 해제 시세 (12/02 00:02 KST) $103 → 현재가 $101", str(reapplied_summary["sections"]))
+        self.assertIn("이 대기 규칙의 이전 비교 시세 (12/02 00:02 KST)에서는", str(reapplied_summary["sections"]))
         mixed_receipt = {**first_receipt, "symbol": "TSLA"}
         self.assertFalse(packet(released, mixed_receipt)["eligible"])
 

@@ -519,10 +519,22 @@ def compact_rulebox_summary(packet):
     display = entry_wait_presentation(entry, packet.get("current"), packet.get("previous"))
     remaining = [e for e in events if e is not entry]
     if remaining:
-        combined = _compact_rulebox_summary({**packet, "customerEvents": remaining})
-        sections = [("entry-wait-change", display["ruleTitle"], [display["lead"], *display["rows"]]), *combined["sections"]]
-        title = rule_notice_check_title(combined, {**packet, "customerEvents": remaining})
-        return {**combined, "sections": sections, "checkTitle": title}
+        combined = compact_rulebox_summary({**packet, "customerEvents": remaining})
+        sections = [("entry-wait-change", display["ruleTitle"], [*display["rows"], display["impact"]])]
+        for key, title, rows in combined["sections"]:
+            if key == "notification-purpose":
+                sections.insert(0, (key, title, [display["reason"], *rows]))
+            elif key == "next-check-contract":
+                sections.append((key, title, [display["check"], *rows]))
+            else:
+                sections.append((key, title, rows))
+        story = combined.get("ruleDecisionStory")
+        if story:
+            combined = {**combined, "ruleDecisionStory": {**story,
+                "reason": display["reason"] + " " + story["reason"],
+                "nextChecks": [display["check"], *story["nextChecks"]]}}
+        return {**combined, "sections": sections, "checkTitle": display["title"] + " · 판단 근거 변화",
+                "lead": display["lead"] + " " + combined["lead"]}
     return {"version": VERSION, "purpose": "entry-wait", "checkTitle": display["title"], "lead": display["lead"], "sections": [
         ("notification-purpose", "이번 알림이 온 이유", [display["reason"]]),
         ("decision-impact", "적용 규칙과 비교값", display["rows"]),

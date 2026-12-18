@@ -1228,6 +1228,64 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertNotIn("금리", summary["checkTitle"])
         self.assertEqual(frozen, packet)
 
+    def test_entry_wait_and_removed_support_do_not_share_the_current_comparison(self):
+        from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        rid = "graph.watchlist.pullback.entry.v1"
+        current.update(observedAt=AT, source="watchlist")
+        next(r for r in current["facts"] if r["id"] == "quantity")["value"] = 0
+        current["facts"].append({"id": "ma5", "value": 100 / 1.0134})
+        for rule in current["rules"]:
+            if rule["id"] == RELATIVE:
+                rule.update(id=rid, label="이동평균 주변 가격 범위 확인")
+            rule.update(matched=True, claimContract={"claimType": "market-hypothesis"})
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", candidateActions=["HOLD"],
+                     finalActionSelected=False, action="NO_ACTION", checks=[{"ruleId": rid, "decisionEffect": "defer"}])
+        groups = brief["judgment"]["evidenceComposition"]["evidenceGroups"]
+        group = next(g for g in groups if g["ruleId"] == RELATIVE)
+        rows = [{"conditionId": "level-retest", "evidenceId": "stock:NVDA#ma5", "field": "ma5Distance",
+                 "observedValue": 1.34, "operator": op, "expectedValue": boundary,
+                 "provenance": {"sourceAsOf": AT}} for op, boundary in ((">=", -1), ("<=", 1.5))]
+        group.update(ruleId=rid, sourceMeasurements=measurement_packet(rid, "NVDA", "model", "feature", AT, rows))
+        event.update(eligible=True, changeKind="support-removed", sourceRuleIds=[RATE], ruleComparisons=[
+            {"ruleId": rid, "comparison": "verified", "current": {"contractMatched": True}}],
+            evidenceChanges=[{"kind": "support-removed", "evidence": [{"change": "removed", "evidence": {
+                "ruleId": rid, "label": "이동평균 주변 가격 범위 확인"}}]}])
+        packet["customerEvents"].append({**IDENTITY, "eventId": "entry-wait", "purpose": "entry-wait",
+            "changeKind": "entry-wait-applied", "sourceRuleIds": [rid], "entryWaitState": {
+                **IDENTITY, "state": "applied", "level": "ma5", "price": 100, "currency": "USD", "sourceAsOf": AT,
+                "bands": {"ma5": {"days": 5, "average": 100 / 1.0134, "distance": 1.34,
+                                    "low": -1, "high": 1.5, "position": "inside"}}}})
+        frozen = deepcopy(packet)
+        summary = compact_rulebox_summary(packet)
+        self.assertIn("5일 평균 매수 대기 범위 안", summary["checkTitle"])
+        self.assertNotIn("확인하세요", summary["checkTitle"])
+        self.assertIn("이동평균 기준으로는 매수 대기", summary["lead"])
+        group, = summary["ruleChecks"]
+        self.assertEqual("이동평균 부근의 주가 회복 가능성", group["title"])
+        self.assertEqual([], group["values"], "current waiting data cannot prove removal of a different evidence role")
+        self.assertEqual("지지 근거 제외", group["state"])
+        sections = {key: rows for key, _, rows in summary["sections"]}
+        self.assertIn("범위 안", str(sections["entry-wait-change"]))
+        self.assertIn("비교 수치가 확인되지 않았습니다", str(sections["rule-check-1"]))
+        self.assertNotIn("1.34%", str(sections["rule-check-1"]))
+        from digital_twin.modules.notifications.domain.relation_notice_focus import changed_rule_rows
+        changes = changed_rule_rows(packet)
+        self.assertEqual(["이동평균 부근의 주가 회복 가능성", "이동평균 근처 매수 대기"],
+                         [r["displayName"] for r in changes])
+        self.assertEqual(["지지 근거 제외", "매수 대기 적용"], [r["state"] for r in changes])
+        ctx = {"symbol": "NVDA", "relationChangeEvidence": packet}
+        final = ensure_final_rule_evidence("본문", ctx, IDENTITY["accountId"])
+        self.assertIn("이동평균 부근의 주가 회복 가능성", final)
+        self.assertIn("이 규칙의 실제 비교값과 기준을 확인할 수 없습니다", final)
+        self.assertIn("이동평균 근처 매수 대기", final)
+        self.assertEqual("partial", ctx["finalRuleEvidenceQuality"]["status"])
+        self.assertEqual(frozen, packet)
+
     def test_relative_counter_reason_shows_scoped_comparison_without_changing_rule_roles(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 

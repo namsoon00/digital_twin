@@ -26,13 +26,14 @@ RULE_WORDS = {
 }
 RULE_NAMES = {
     "graph.price.reclaim.thesis_support.v1": "이동평균 위 주가 확인",
-    "graph.watchlist.pullback.entry.v1": "이동평균 주변 가격 범위 확인",
+    "graph.watchlist.pullback.entry.v1": "이동평균 부근의 주가 회복 가능성",
     "graph.watchlist.temporal.recovery_entry.v1": "저점 이후 주가 회복",
     "graph.watchlist.trend_transition.support.v1": "주가 상승세",
     "graph.macro.rate.rise.confirmed_risk.v1": "금리 상승과 주가 하락",
     "graph.temporal.failed_recovery.risk.v1": "반등 뒤 주가 재하락 점검",
 }
 RULE_METHODS = {
+    "graph.watchlist.pullback.entry.v1": "이동평균 근처에서 주가 회복이 이어질 가능성을 살펴봅니다.",
     "graph.watchlist.temporal.recovery_entry.v1": "최근 저점에서 주가가 회복했고 상승 흐름이 이어졌는지 봅니다.",
     "graph.temporal.failed_recovery.risk.v1": "반등했던 주가가 고점에서 밀리고 최근 구간에서도 내렸는지 봅니다.",
 }
@@ -199,6 +200,9 @@ def changed_rule_rows(packet):
     for event in packet.get("customerEvents") or []:
         state = {"applied": "조건 적용", "updated": "적용 근거 변경", "released": "조건 해제"}.get(
             event.get("policyState"), CHANGES.get(event.get("changeKind"), "상태 변경"))
+        entry_wait = event.get("purpose") == "entry-wait" and bool(event.get("entryWaitState"))
+        if entry_wait:
+            state = {"entry-wait-applied": "매수 대기 적용", "entry-wait-released": "매수 대기 해제"}.get(event.get("changeKind"), state)
         if event.get("policyState") == "applied" and not event.get("previousPolicyState"):
             state = "적용 처음 확인"
         for rid in notice_rule_ids(event):
@@ -226,6 +230,9 @@ def changed_rule_rows(packet):
             role = _role(event, rid, kinds, brief) if proven else ""
             meaning = (RULE_METHODS.get(rid) or _meaning(rule, event)) if event_aligned else ""
             short_name = rule_display_name({**rule, "id": rid}, label)
+            if entry_wait:
+                short_name = "이동평균 근처 매수 대기"
+                meaning = "주가가 이동평균 대기 범위에 있으면 매수를 미루고 모든 범위를 벗어나면 이 조건을 해제합니다." if event_aligned else ""
             rows.append({"ruleId": rid, "eventId": event.get("eventId"), "state": own_state, "role": role,
                          "label": label, "displayName": short_name, "meaning": meaning,
                          "text": str(short_name) + " · " + plain_change_state(own_state) + (" — " + meaning if meaning else "")})

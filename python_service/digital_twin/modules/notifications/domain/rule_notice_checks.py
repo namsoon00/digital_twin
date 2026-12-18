@@ -373,7 +373,12 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         removed = removal_measurements(current, previous, [
             {**e, "ruleComparisons": [r for r in e.get("ruleComparisons") or [] if r.get("ruleId") == rid]} for e in events])
         selections = []
-        if usable and not removed:
+        # A currently matched rule may have a different role from its removed
+        # evidence link. Only an actual removal witness can explain that change.
+        removed_only = bool(change) and all(
+            set(row["state"].replace(" · ", "·").split("·")) <= {"지지 근거 제외", "반대 근거 제외", "조건 미충족 확인", "근거 만료"}
+            for row in change)
+        if usable and not removed and not removed_only:
             selections = [s for s in selected_measurements(judgment, before, [{"sourceRuleIds": [rid]}], currency,
                                                            limit=8, cause_only=True, rule_labels={})
                           if s["ruleId"] == rid and s["measurement"].get("operator") in OPERATORS
@@ -401,6 +406,8 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         if observation:
             observations.append(observation)
         title = "금리와 주가 비교" if observation else rule_display_name(rule, change[0]["label"] if change else "추가 확인 조건")
+        if buy_wait:
+            title = "이동평균 근처 매수 대기"
         if role.endswith("후보에는 미반영"):
             title = "확인된 시장 조건"
         if (change and all(row["state"] == "처음 확인" for row in change) and values and selections):
@@ -413,7 +420,8 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                 title += " · 이 신호의 성과 판정 0건"
         groups.append({"ruleId": rid, "title": title,
                        "state": state, "trigger": bool(change), "role": role,
-                       "meaning": RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),
+                       "meaning": next((r["meaning"] for r in change if r["meaning"]), "") if removed_only
+                           else RULE_MEANINGS.get(rid) or next((r["meaning"] for r in change if r["meaning"]), ""),
                        "values": values, "checks": checks, "buyWaitBand": bool(buy_wait),
                        "observationReason": (removal_observation(removed, currency) or _observation_reason(selections, currency, investor_coverage)) if change else "",
                        "rateAndStock": bool(observation),

@@ -1031,10 +1031,12 @@ def typedb_observation_telegram_message(
                 + ("과거 성과 · " + rule["performance"],),
             ) for i, rule in enumerate(compact["ruleChecks"], 1))
             # Rule-specific outcomes are already explained with their own witness.
+            entry_wait_rows = tuple(CustomerInvestmentSection(key, title, tuple(values))
+                                    for key, title, values in compact["sections"] if key == "entry-wait-change")
             normalized = normalized_customer_investment_document(replace(normalized, lead=compact["lead"], sections=(
                 CustomerInvestmentSection("rule-story-reason", "이번 알림이 온 이유", (story["reason"],)),
-                *rows, CustomerInvestmentSection("rule-story-next", "종합 판단을 다시 볼 조건", tuple(story["nextChecks"])),
-                *(section for section in normalized.sections if section.key != "decision-qualification"),
+                *entry_wait_rows, *rows, CustomerInvestmentSection("rule-story-next", "종합 판단을 다시 볼 조건", tuple(story["nextChecks"])),
+                *(section for section in normalized.sections if section.key not in {"decision-qualification", "entry-wait-change"}),
             )))
         elif compact.get("qualificationDetails"):
             normalized = normalized_customer_investment_document(replace(normalized, sections=(

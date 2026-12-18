@@ -451,7 +451,7 @@ def _remove_internal_prose_sentences(value: str) -> str:
     return " ".join(clean).strip()
 
 
-def customer_investment_text(value: object, level: str = "beginner") -> str:
+def customer_investment_text(value: object, level: str = "beginner", *, preserve_numeric_precision: bool = False) -> str:
     """Project technical prose into the vocabulary allowed for one user level."""
 
     normalized_level = str(level or "beginner").strip()
@@ -481,7 +481,7 @@ def customer_investment_text(value: object, level: str = "beginner") -> str:
         text = re.sub(r"관계와", "연결해서 본 신호와", text)
         text = re.sub(r"관계의", "연결해서 본 신호의", text)
         text = _INTERNAL_TOKEN_PATTERN.sub("분석 시스템", text)
-    text = customer_safe_text(text)
+    text = customer_safe_text(text, preserve_numeric_precision=preserve_numeric_precision)
     for before, after in replacements:
         text = text.replace(before, after)
     text = _INTERNAL_TOKEN_PATTERN.sub("분석 시스템", text)
@@ -694,11 +694,11 @@ def customer_investment_text(value: object, level: str = "beginner") -> str:
     return _clean_spaces(text)
 
 
-def _unique_rows(values: Iterable[object], level: str, limit: int = 8) -> Tuple[str, ...]:
+def _unique_rows(values: Iterable[object], level: str, limit: int = 8, *, preserve_numeric_precision: bool = False) -> Tuple[str, ...]:
     rows: List[str] = []
     keys: List[str] = []
     for value in values or []:
-        text = customer_investment_text(value, level)
+        text = customer_investment_text(value, level, preserve_numeric_precision=preserve_numeric_precision)
         key = re.sub(r"[^0-9a-z가-힣]+", "", text.casefold())
         if not text or not key:
             continue
@@ -722,9 +722,12 @@ def normalized_customer_investment_document(
     document: CustomerInvestmentDocument,
 ) -> CustomerInvestmentDocument:
     level = document.language_level or "beginner"
+    # Rule-specific rows already use their captured source precision. A second
+    # generic rounding pass can make a correct boundary comparison look false.
+    compact = document.layout == "compact-rulebox-v1"
     sections = []
     for section in document.sections:
-        rows = _unique_rows(section.rows, level)
+        rows = _unique_rows(section.rows, level, preserve_numeric_precision=compact or section.key == "entry-wait-change")
         title = customer_investment_text(section.title, level)
         if title and rows:
             sections.append(replace(section, title=title, rows=rows))
@@ -739,7 +742,7 @@ def normalized_customer_investment_document(
         headline=customer_investment_text(document.headline, level),
         target=_clean_spaces(document.target),
         role_label=customer_investment_text(document.role_label, level),
-        lead=customer_investment_text(document.lead, level),
+        lead=customer_investment_text(document.lead, level, preserve_numeric_precision=compact),
         sections=tuple(sections),
         links=links,
     )

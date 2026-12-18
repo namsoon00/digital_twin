@@ -167,7 +167,7 @@ def customer_data_limitation_text(value: object) -> str:
     return text
 
 
-def customer_safe_text(value: object) -> str:
+def customer_safe_text(value: object, *, preserve_numeric_precision: bool = False) -> str:
     """Remove implementation identifiers without inventing replacement facts."""
 
     text = customer_data_limitation_text(value)
@@ -198,15 +198,16 @@ def customer_safe_text(value: object) -> str:
         text,
         flags=re.IGNORECASE,
     )
-    score_spans = [(match.start(), match.end()) for match in re.finditer(r"모델 점수[^\n]*?\(확률 아님\)", text)]
-    text = re.sub(
-        r"(?<![\d.])(-?\d+\.\d{3,})(?!\d)",
-        # A small measured quantity/ratio must not turn into an observed zero.
-        lambda match: (match.group(1) if any(start <= match.start() < end for start, end in score_spans)
-                       or 0 < abs(float(match.group(1))) < .01 else
-                       (f"{float(match.group(1)):.2f}").rstrip("0").rstrip(".")),
-        text,
-    )
+    if not preserve_numeric_precision:
+        score_spans = [(match.start(), match.end()) for match in re.finditer(r"모델 점수[^\n]*?\(확률 아님\)", text)]
+        text = re.sub(
+            r"(?<![\d.])(-?\d+\.\d{3,})(?!\d)",
+            # A small measured quantity/ratio must not turn into an observed zero.
+            lambda match: (match.group(1) if any(start <= match.start() < end for start, end in score_spans)
+                           or 0 < abs(float(match.group(1))) < .01 else
+                           (f"{float(match.group(1)):.2f}").rstrip("0").rstrip(".")),
+            text,
+        )
     text = re.sub(
         r"(\d+)일선 차이\s*([-+]?\d+(?:\.\d+)?)(?:%)?(?:과|와)\s*"
         r"기울기\s*([-+]?\d+(?:\.\d+)?)(?:%)?",

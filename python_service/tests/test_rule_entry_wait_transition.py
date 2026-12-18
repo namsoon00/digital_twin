@@ -94,6 +94,40 @@ def received(first):
 
 
 class RuleEntryWaitTransitionTests(unittest.TestCase):
+    def test_boundary_rounding_explains_saved_ratio_without_changing_the_verdict(self):
+        # The raw price is just below the nominal lower price, while the
+        # authored decision uses the rounded percentage and includes -1%.
+        context = captured_state(137.825, FIRST, averages={"ma5": 128.324, "ma20": 139.22275, "ma60": 183.73})
+        stored = packet(context)
+        frozen = deepcopy(stored)
+        event, = stored["customerEvents"]
+        state = event["entryWaitState"]
+        self.assertEqual("applied", state["state"])
+        self.assertEqual(-1, state["bands"]["ma20"]["distance"])
+        self.assertLess(state["price"], state["bands"]["ma20"]["average"] * .99)
+        job = NotificationJob.create("", account_id="acct", message_type="investmentInsight", context={
+            **context, "displayTarget": "Palantir", "relationChangeEvidence": stored,
+        })
+        body = NotificationRenderingService().render(job)
+        self.assertIn("20일 평균 기준 매수 대기 조건 충족", body.splitlines()[0])
+        self.assertIn("현재가 $137.825", body)
+        self.assertIn("판정값 -1%", body)
+        self.assertIn("소수 둘째 자리까지 반올림", body)
+        self.assertIn("환산 가격 범위는 참고값입니다", body)
+        self.assertIn("판정 비율 기준 범위 안", body)
+        self.assertNotIn("대기 범위 안에 있어 이동평균 기준으로는", body)
+        self.assertEqual("verified", job.context["finalRuleEvidenceQuality"]["status"])
+        self.assertEqual(frozen, stored)
+
+        # The next release still explains what happened at that boundary.
+        prior = received(stored)
+        released = packet(captured_state(136, NEXT, averages={"ma5": 128.324, "ma20": 139.22275, "ma60": 183.73}), prior)
+        summary = compact_rulebox_summary(released)
+        self.assertIn("5·20·60일 평균 매수 대기 조건 해제", summary["checkTitle"])
+        self.assertIn("이전 판정:", str(summary["sections"]))
+        self.assertIn("판정 비율이 대기 기준을 충족했습니다", str(summary["sections"]))
+        self.assertIn("$137.825", str(summary["sections"]))
+
     def test_final_text_contract_is_independent_of_template_and_preserves_checkpoints(self):
         source = packet(captured_state(101, FIRST))
         service = NotificationRenderingService(template_renderer=lambda _: "새 양식 본문")

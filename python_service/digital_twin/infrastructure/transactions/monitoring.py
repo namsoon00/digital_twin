@@ -10,6 +10,7 @@ from digital_twin.modules.reasoning.infrastructure import (
 from contextlib import ExitStack
 import copy
 import json
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List
@@ -919,10 +920,31 @@ class MySQLMonitorStore(MySQLOperationalConnection):
         """Read one immutable, queue-owned reasoning source packet."""
 
         del target_symbols  # The packet is already bounded and replayable.
-        payload = _json_loads(self.reasoning_source_snapshot_json(snapshot_id), {})
+        return self.reasoning_source_snapshot_owned_state(snapshot_id)
+
+    def reasoning_source_snapshot_owned_state(self, snapshot_id: str, timings=None) -> Dict[str, object]:
+        """Decode directly into caller-owned facts, without an expanded JSON round trip."""
+        started = time.perf_counter()
+        try:
+            serialized = self._reasoning_source_snapshot_payload(snapshot_id)
+        finally:
+            if timings is not None:
+                timings["inputSourcePacketReadMs"] = round((time.perf_counter() - started) * 1000)
+        started = time.perf_counter()
+        try:
+            payload = snapshot_json_loads(serialized, {})
+        except json.JSONDecodeError:
+            payload = {}
+        finally:
+            if timings is not None:
+                timings["inputSourcePacketDecodeMs"] = round((time.perf_counter() - started) * 1000)
         return payload if isinstance(payload, dict) else {}
 
     def reasoning_source_snapshot_json(self, snapshot_id: str) -> str:
+        """Compatibility port for consumers that need expanded serialized facts."""
+        return expanded_snapshot_json(self._reasoning_source_snapshot_payload(snapshot_id))
+
+    def _reasoning_source_snapshot_payload(self, snapshot_id: str) -> str:
         """Read an exact packet, rechecking durable authority on every cache hit.
 
         Missing rows and DB failures never fall back to cached data. Corrections
@@ -934,7 +956,7 @@ class MySQLMonitorStore(MySQLOperationalConnection):
         with self.connect() as connection:
             if cached is not None:
                 row = connection.execute(
-                    "SELECT fingerprint FROM verified_reasoning_source_snapshots "
+                    "SELECT /* operation:reasoning-source-authority */ fingerprint FROM verified_reasoning_source_snapshots "
                     "WHERE snapshot_id = %s LIMIT 1",
                     (snapshot_id,),
                 ).fetchone() or {}
@@ -943,7 +965,7 @@ class MySQLMonitorStore(MySQLOperationalConnection):
                 self._source_packet_cache.discard(snapshot_id)
             row = connection.execute(
                 """
-                SELECT fingerprint, payload_json
+                SELECT /* operation:reasoning-source-payload */ fingerprint, payload_json
                 FROM verified_reasoning_source_snapshots
                 WHERE snapshot_id = %s
                 LIMIT 1
@@ -954,7 +976,9 @@ class MySQLMonitorStore(MySQLOperationalConnection):
                 from ..mysql_history_archive import read_archived_row
                 row = read_archived_row(connection, "verified_reasoning_source_snapshots",
                                         {"snapshot_id": snapshot_id}) or {}
-        payload_json = expanded_snapshot_json(row.get("payload_json") or "")
+        # Cache encoded storage bytes, not the much larger expanded document.
+        # Evidence envelopes are verified on every decode, including cache hits.
+        payload_json = row.get("payload_json") or ""
         self._source_packet_cache.put(snapshot_id, str(row.get("fingerprint") or ""), payload_json)
         return payload_json
 

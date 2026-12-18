@@ -227,6 +227,23 @@ class ReasoningSnapshotReplayTests(unittest.TestCase):
         self.assertTrue(result["permanent"])
         self.assertEqual("rejected-source-snapshot", result["status"])
 
+    def test_failed_metadata_read_is_retryable_not_missing_source(self):
+        class UnavailableStore(SnapshotStore):
+            def reasoning_source_snapshot_metadata(self, _snapshot_id):
+                raise OSError("database unavailable")
+
+            def reasoning_snapshot_metadata_at(self, _account_id, _generated_at):
+                raise OSError("database unavailable")
+
+        source = LatestMonitorSnapshotReasoningSource(UnavailableStore(monitor_state()))
+        boundary = {"accountId": "acct", "generatedAt": "2026-07-29T00:02:00Z"}
+        for value in (boundary, {**boundary, "snapshotId": "reasoning-source:one"}):
+            result = source.preflight([account()], {"verifiedSourceSnapshot": value})
+            self.assertFalse(result["ready"])
+            self.assertFalse(result["permanent"])
+            self.assertEqual("deferred-source-snapshot", result["status"])
+            self.assertIn("metadata read failed", result["reason"])
+
     def test_source_reads_the_exact_verified_history_boundary(self):
         class PointInTimeStore(SnapshotStore):
             def __init__(self):

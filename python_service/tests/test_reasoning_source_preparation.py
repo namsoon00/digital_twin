@@ -18,6 +18,7 @@ from digital_twin.modules.reasoning.infrastructure import transaction_writes as 
 from digital_twin.modules.reasoning.infrastructure.source_packet_cache import SourcePacketCache
 from digital_twin.modules.reasoning.domain.ontology_projection_input import compact_monitor_state_for_ontology
 from digital_twin.modules.reasoning.domain.reasoning_source_snapshot import build_reasoning_source_snapshot
+from digital_twin.modules.reasoning.application.independent_reasoning_engine import IndependentReasoningInputAssembler
 from digital_twin.modules.portfolio.domain.portfolio import account_snapshot_from_monitor_state
 from test_reasoning_snapshot_replay import monitor_state
 from stabilization_database import StabilizationDatabaseCase, fixture_snapshot
@@ -250,6 +251,57 @@ class ReasoningSourcePreparationTests(TestCase):
         self.assertIsNone(repository.store._source_packet_cache.get('source'))
         repository.save('source', monitor_state(), 'restored')
         self.assertEqual(monitor_state(), source.current_state('acct', context('source')))
+
+    def test_encoded_source_decodes_once_and_transfers_only_owned_facts(self):
+        state = monitor_state()
+        state['externalSignals'] = {'companyKnowledge': {'AAPL': {'text': 'x' * 40000}, 'MSFT': {'text': 'y' * 40000}}}
+        state['metadata']['previousMonitorState'] = deepcopy(state)
+        state['metadata']['monitorStateHistory'] = [monitor_state()]
+        repository = ReadRepository()
+        raw = snapshot_json_dumps(state)
+        self.assertLess(len(raw), len(json_dumps(state)))
+        repository.rows['source'] = {'payload_json': raw, 'fingerprint': 'first'}
+        repository.store.reasoning_source_snapshot_metadata = lambda _id: {
+            key: state[key] for key in ('accountId', 'mode', 'status', 'generatedAt')
+        }
+        source = reasoning_snapshot_source.LatestMonitorSnapshotReasoningSource(repository.store)
+        source.now_provider = lambda: datetime(2026, 7, 29, 0, 2, tzinfo=timezone.utc)
+        account = SimpleNamespace(account_id='acct')
+        request = SimpleNamespace(account_ids=['acct'], symbols=['AAPL'], context=context('source'),
+                                  request_id='request', scope_id='scope', input_fingerprint='fingerprint',
+                                  deployment_id='delivery', source_observed_at=state['generatedAt'])
+        args = (SimpleNamespace(load=lambda: [account]), source, repository.store)
+        legacy = IndependentReasoningInputAssembler(*args).assemble(request)
+        with patch.object(monitoring, 'expanded_snapshot_json', side_effect=AssertionError('expanded JSON round trip')):
+            assembler = IndependentReasoningInputAssembler(*args, include_previous_by_account=False)
+            with patch.object(assembler, 'previous_state', side_effect=AssertionError('redundant previous state copy')):
+                result = assembler.assemble(request)
+        self.assertEqual('ready', result['status'])
+        self.assertEqual(legacy['snapshots'], result['snapshots'])
+        self.assertEqual({}, result['previousByAccount'])
+        self.assertEqual(raw, repository.store._source_packet_cache.get('source')[1])
+        self.assertEqual(state, json.loads(repository.store.reasoning_source_snapshot_json('source')))
+        self.assertEqual(1, sum('payload_json' in sql for sql in repository.queries))
+        for metric in ('inputSourcePacketReadMs', 'inputSourcePacketDecodeMs', 'inputSnapshotRehydrateMs'):
+            self.assertGreaterEqual(result['inputTimingsMs'][metric], 0)
+        result['snapshots'][0].external_signals['companyKnowledge']['MSFT']['text'] = 'mutation'
+        result['snapshots'][0].metadata['previousMonitorState']['portfolio']['total'] = 0
+        self.assertEqual(state, source.current_state('acct', context('source')))
+        ordinary = account_snapshot_from_monitor_state(state)
+        ordinary.external_signals['companyKnowledge']['AAPL']['text'] = 'mutation'
+        self.assertNotEqual('mutation', state['externalSignals']['companyKnowledge']['AAPL']['text'])
+
+    def test_corrupt_encoded_source_cannot_fall_back_to_latest_snapshot(self):
+        repository = ReadRepository()
+        state = monitor_state()
+        state['externalSignals'] = {'companyKnowledge': {'AAPL': {'text': 'x' * 40000}}}
+        raw = json.loads(snapshot_json_dumps(state))
+        raw['externalSignals']['companyKnowledge']['AAPL']['sha256'] = 'invalid'
+        repository.rows['source'] = {'payload_json': json_dumps(raw), 'fingerprint': 'corrupt'}
+        repository.store.payload = {'previous': {'acct': monitor_state()}}
+        source = reasoning_snapshot_source.LatestMonitorSnapshotReasoningSource(repository.store)
+        self.assertEqual({}, source.current_state('acct', context('source')))
+        self.assertEqual({}, source.current_state('acct', context('source')))
 
     def test_missing_invalid_or_unfingerprinted_sources_cannot_gain_cached_authority(self):
         repository = ReadRepository()

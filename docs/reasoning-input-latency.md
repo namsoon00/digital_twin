@@ -1,5 +1,42 @@
 # Reasoning Input Latency
 
+## Exact source decoding and input timing (2026-12-18)
+
+One live job spent about 365 seconds reading its input snapshot during a
+window of widespread MySQL timeouts; its 128-rule evaluation took about four
+seconds. The historical input packet was 606,359 stored bytes and 11,898,947
+expanded bytes. The exact reason for the concurrent host/database latency
+spike is not established by those timings.
+
+The reasoning source now rechecks durable fingerprint authority as before,
+caches the encoded packet, and decodes into a caller-owned object tree. The
+expanded JSON port remains available for other consumers. Integrity checks
+still run on each decode, and an unavailable named source never substitutes
+the current monitor state. The portfolio adapter transfers ownership only
+from an isolated source, preserving defensive copying for other callers.
+The V2 graph candidate builder already ignores the duplicate previous-state
+argument; composition opts out of that copy, leaving the exact previous
+observations in the metadata. Full replay, cross-asset dependencies, portfolio
+state and existing target-scoped projection are unchanged.
+
+A read-only comparison of the same historical packet (three local repetitions,
+excluding the common DB query) measured medians of 2,098 ms for the previous
+cold decode/assembly, 1,358 ms for the previous hot path and 317 ms for the new
+path. Rehydrated snapshots and both scoped and full compacted external signals
+compared equal. This is an input-cost comparison, not an end-to-end inference
+or delivery benchmark.
+The new source adapter also read the same packet through a read-only DB
+transaction: cold packet read/decode/rehydrate 10/426/2 ms and cache-hit
+1/332/2 ms, with equal positions, external facts and previous observations.
+
+Job stage receipts now separate source packet read (including authority check
+and pool acquisition), packet decode, source-state read and snapshot
+rehydration. Slow SQL telemetry labels the authority and payload queries
+separately. Preflight timing is retained even on deferral; an exception while
+reading immutable source metadata defers the job instead of falsely proving
+that its packet is permanently missing. Confirmed missing packets still fail
+closed. No timeout, rule, release, queue priority or investment action is changed.
+
 ## Source-aware queue turns and indexed temporal reads (2026-11-10)
 
 An entry that waited two minutes previously preempted fresh live work on every

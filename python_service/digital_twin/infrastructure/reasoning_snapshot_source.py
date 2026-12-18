@@ -2,6 +2,7 @@
 
 import copy
 import json
+import time
 from datetime import datetime, timezone
 from typing import Dict
 
@@ -98,9 +99,18 @@ class LatestMonitorSnapshotReasoningSource:
         self,
         account_id: str,
         reasoning_context: Dict[str, object] = None,
+        *,
+        timings=None,
     ) -> Dict[str, object]:
         boundary = self.source_snapshot_boundary(account_id, reasoning_context)
         boundary_snapshot_id = str(boundary.get("snapshotId") or "").strip()
+        owned_reader = getattr(self.monitor_store, "reasoning_source_snapshot_owned_state", None)
+        if boundary_snapshot_id and callable(owned_reader):
+            try:
+                state = owned_reader(boundary_snapshot_id, timings=timings)
+            except Exception:
+                return {}
+            return state if isinstance(state, dict) else {}
         serialized_reader = getattr(self.monitor_store, "reasoning_source_snapshot_json", None)
         if boundary_snapshot_id and callable(serialized_reader):
             try:
@@ -183,7 +193,11 @@ class LatestMonitorSnapshotReasoningSource:
             try:
                 value = source_packet_reader(boundary_snapshot_id)
             except Exception:
-                value = None
+                # A failed database read is not proof that an immutable packet
+                # was deleted. Keep the request eligible for source retry.
+                return {"snapshotId": boundary_snapshot_id, "accountId": account_id,
+                        "mode": "deferred", "status": "Reasoning source metadata read failed",
+                        "sourceReadFailed": True}
             if isinstance(value, dict) and value:
                 return dict(value)
             return {
@@ -200,7 +214,8 @@ class LatestMonitorSnapshotReasoningSource:
             try:
                 value = point_in_time_reader(str(account_id or ""), boundary_generated_at)
             except Exception:
-                value = None
+                return {"accountId": account_id, "mode": "deferred",
+                        "status": "Point-in-time source metadata read failed", "sourceReadFailed": True}
             if isinstance(value, dict) and value:
                 return dict(value)
             return {
@@ -315,6 +330,8 @@ class LatestMonitorSnapshotReasoningSource:
                     "reason": (
                         "The immutable reasoning source packet is unavailable and cannot be recreated safely."
                         if metadata.get("permanentMissing")
+                        else "The source metadata read failed; retry instead of rejecting the request."
+                        if metadata.get("sourceReadFailed")
                         else "No verified live monitor snapshot is available for this account."
                     ),
                     "retryAfterSeconds": self.retry_after_seconds(),
@@ -361,11 +378,22 @@ class LatestMonitorSnapshotReasoningSource:
         )
 
     def __call__(self, account, reasoning_context: Dict[str, object] = None) -> AccountSnapshot:
+        return self.read_owned_snapshot(account, reasoning_context=reasoning_context)
+
+    def read_owned_snapshot(self, account, reasoning_context: Dict[str, object] = None, timings=None) -> AccountSnapshot:
+        """Return an isolated snapshot; only top-level metadata needs replacing."""
+        started = time.perf_counter()
         state = self.current_state(
             getattr(account, "account_id", ""),
             reasoning_context=reasoning_context,
+            timings=timings,
         )
-        snapshot = account_snapshot_from_monitor_state(state)
+        if timings is not None:
+            timings["inputSourceStateReadMs"] = round((time.perf_counter() - started) * 1000)
+        started = time.perf_counter()
+        snapshot = account_snapshot_from_monitor_state(state, take_ownership=True)
+        if timings is not None:
+            timings["inputSnapshotRehydrateMs"] = round((time.perf_counter() - started) * 1000)
         if not snapshot or not snapshot.has_live_account_data():
             return self.unavailable_snapshot(
                 account,
@@ -379,7 +407,7 @@ class LatestMonitorSnapshotReasoningSource:
         freshness = self.snapshot_freshness(snapshot, reasoning_context)
         if str(freshness.get("status") or "") != "ready":
             return self.unavailable_snapshot(account, freshness)
-        # The rehydrator already owns a deep copy. Only these top-level replay
+        # The rehydrator owns the freshly read tree. Only these top-level replay
         # fields are replaced; do not copy the frozen previous-state tree again.
         metadata = dict(snapshot.metadata or {})
         account_context = getattr(account, "ontology_account_context", None)

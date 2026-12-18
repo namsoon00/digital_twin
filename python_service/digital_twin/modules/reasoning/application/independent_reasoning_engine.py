@@ -642,6 +642,7 @@ class IndependentReasoningInputAssembler:
         settings=None,
         instrument_subscription_index=None,
         instrument_subscription_state_source=None,
+        include_previous_by_account=True,
     ):
         self.account_repository = account_repository
         self.snapshot_source = snapshot_source
@@ -649,6 +650,7 @@ class IndependentReasoningInputAssembler:
         self.settings = dict(settings or {})
         self.instrument_subscription_index = instrument_subscription_index
         self.instrument_subscription_state_source = instrument_subscription_state_source or monitor_store
+        self.include_previous_by_account = include_previous_by_account
 
     def temporal_history_limit(self) -> int:
         return _int_setting(self.settings, "temporalWindowHistoryLimit", 96, 6, 500)
@@ -778,17 +780,33 @@ class IndependentReasoningInputAssembler:
                     "reason": "No account holds or watches the requested symbol scope.",
                 },
                 "snapshots": [],
+                "inputTimingsMs": timings,
             }
         preflight = measured("inputPreflightMs", lambda: self.preflight(request, accounts))
         if not preflight.get("ready"):
-            return {"status": "deferred", "accounts": accounts, "preflight": preflight, "snapshots": []}
+            return {"status": "deferred", "accounts": accounts, "preflight": preflight, "snapshots": [], "inputTimingsMs": timings}
         snapshots = []
         previous_by_account = {}
         for account in accounts:
             account_id = str(getattr(account, "account_id", "") or "")
-            snapshot = measured("inputSnapshotReadMs", lambda: self.snapshot_source(account, reasoning_context=dict(request.context)))
-            previous = measured("inputPreviousStateMs", lambda: self.previous_state(account_id, snapshot))
-            metadata = measured("inputMetadataCopyMs", lambda: deepcopy(snapshot.metadata or {}))
+            owned_reader = getattr(self.snapshot_source, "read_owned_snapshot", None)
+            owned = callable(owned_reader)
+            source_timings = {}
+            snapshot = measured("inputSnapshotReadMs", lambda: (
+                owned_reader(account, reasoning_context=dict(request.context), timings=source_timings)
+                if owned else self.snapshot_source(account, reasoning_context=dict(request.context))
+            ))
+            for name, elapsed in source_timings.items():
+                timings[name] = timings.get(name, 0) + elapsed
+            metadata = measured("inputMetadataCopyMs", lambda: (
+                dict(snapshot.metadata or {}) if owned else deepcopy(snapshot.metadata or {})
+            ))
+            # The graph candidate builder consumes the frozen metadata, not a
+            # second full previous-state tree. Keep the legacy port by default.
+            needs_previous = self.include_previous_by_account or not isinstance(metadata.get("previousMonitorState"), dict)
+            previous = measured("inputPreviousStateMs", lambda: (
+                self.previous_state(account_id, snapshot) if needs_previous else {}
+            ))
             if previous and not isinstance(metadata.get("previousMonitorState"), dict):
                 metadata["previousMonitorState"] = compact_monitor_state_for_ontology(
                     previous,
@@ -805,7 +823,8 @@ class IndependentReasoningInputAssembler:
             }
             snapshot.metadata = metadata
             snapshots.append(snapshot)
-            previous_by_account[account_id] = previous
+            if self.include_previous_by_account:
+                previous_by_account[account_id] = previous
         return {
             "status": "ready",
             "accounts": accounts,

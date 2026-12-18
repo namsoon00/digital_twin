@@ -189,6 +189,7 @@ def build_v2_reasoning_engine(
             candidate_settings,
             instrument_subscription_index=shared_inference_service,
             instrument_subscription_state_source=subscription_state_store,
+            include_previous_by_account=False,
         ),
         inference_executor=ScopedTypeDBInferenceExecutor(
             projection_recorder,

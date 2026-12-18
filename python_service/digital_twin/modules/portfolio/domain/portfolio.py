@@ -323,19 +323,23 @@ class AccountSnapshot:
         }
 
 
-def account_snapshot_from_monitor_state(state: Dict[str, object]) -> Optional[AccountSnapshot]:
+def account_snapshot_from_monitor_state(state: Dict[str, object], *, take_ownership: bool = False) -> Optional[AccountSnapshot]:
     """Rehydrate one immutable monitoring read-model snapshot.
 
     The realtime monitor persists source facts before TypeDB projection.  A
     reasoning worker can safely rebuild its ABox from that verified state
     without issuing another provider collection cycle.  Keep this conversion
     in the domain layer so every reader preserves the same portfolio contract.
+    Only callers with a freshly decoded or independently copied tree may
+    transfer ownership; shared read models retain the default isolation.
     """
     if not isinstance(state, dict) or not isinstance(state.get("portfolio"), dict):
         return None
 
+    isolate = (lambda value: value) if take_ownership else copy.deepcopy
+
     def from_mapping(cls, value: object):
-        payload = copy.deepcopy(value) if isinstance(value, dict) else {}
+        payload = isolate(value) if isinstance(value, dict) else {}
         allowed = {item.name for item in fields(cls)}
         return cls(**{key: value for key, value in payload.items() if key in allowed})
 
@@ -357,7 +361,7 @@ def account_snapshot_from_monitor_state(state: Dict[str, object]) -> Optional[Ac
         for item in values_from_map(state.get("watchlist"))
         if isinstance(item, dict)
     ]
-    metadata = copy.deepcopy(state.get("metadata") or {})
+    metadata = isolate(state.get("metadata") or {})
     if not portfolio.valuation_basis:
         portfolio.valuation_basis = "legacy-unknown"
         portfolio.account_equity_total = portfolio.total
@@ -395,7 +399,7 @@ def account_snapshot_from_monitor_state(state: Dict[str, object]) -> Optional[Ac
             for item in values_from_map(state.get("decisions"))
             if isinstance(item, dict)
         ],
-        external_signals=copy.deepcopy(state.get("externalSignals") or {}),
+        external_signals=isolate(state.get("externalSignals") or {}),
         watchlist=watchlist,
         metadata=metadata,
     )

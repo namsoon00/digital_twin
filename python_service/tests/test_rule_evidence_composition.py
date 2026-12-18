@@ -1115,6 +1115,27 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertEqual(1, combined.count(title))
         self.assertEqual(combined, header(combined))
 
+        # A confirmed entry-opportunity check can support buying even when
+        # execution is deferred and no trade candidate is published.
+        brief["checks"][0]["relationType"] = "HAS_INFERRED_ENTRY_OPPORTUNITY"
+        self.assertEqual(text.splitlines()[:2], header().splitlines()[:2])
+        brief["checks"][0]["ruleKind"] = "execution-feasibility"
+        self.assertEqual("근거 방향: 방향 없음", header().splitlines()[0])
+        brief["checks"][0]["ruleKind"] = "predictive-hypothesis"
+        brief["checks"][0]["relationType"] = "HAS_INFERRED_SUPPORT"
+
+        from digital_twin.modules.model_registry.domain.rule_claim_contract import ENTRY_WAIT_RULE_ID, ENTRY_WAIT_USE
+        ordinary_id, ordinary_claim = active["id"], active["claimContract"]
+        active.update(id=ENTRY_WAIT_RULE_ID, claimContract={"claimType": "market-hypothesis",
+                                                           "ruleId": ENTRY_WAIT_RULE_ID,
+                                                           "ruleUse": ENTRY_WAIT_USE})
+        brief["checks"][0]["ruleId"] = ENTRY_WAIT_RULE_ID
+        event["sourceRuleIds"] = [ENTRY_WAIT_RULE_ID]
+        self.assertEqual("근거 방향: 방향 없음", header().splitlines()[0])
+        active.update(id=ordinary_id, claimContract=ordinary_claim)
+        brief["checks"][0]["ruleId"] = ordinary_id
+        event["sourceRuleIds"] = [ordinary_id]
+
         addition = {"kind": "counter-added", "evidence": [
             {"change": "added", "evidence": {"ruleId": risk["id"]}},
         ]}

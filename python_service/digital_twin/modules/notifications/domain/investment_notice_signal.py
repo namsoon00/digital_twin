@@ -1,6 +1,7 @@
 """Present the direction of changed evidence, not a new investment decision."""
 
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
+from digital_twin.modules.model_registry.contracts import is_entry_review_deferral_claim
 
 from .investment_notice_change import DecisionView, qualification_wait_label
 from .message_types import INVESTMENT_INSIGHT, PAPER_STUDY_REPORT
@@ -59,7 +60,7 @@ def _rule_direction(row, *, explicit_action):
     # authored effect, never the action enumerated by a restriction.
     action = row.get("action") if explicit_action else None
     if role == "support" and ((action in _BUY and effect == "support")
-                               or (not action and relation == "HAS_INFERRED_SUPPORT")):
+                               or (not action and relation in {"HAS_INFERRED_SUPPORT", "HAS_INFERRED_ENTRY_OPPORTUNITY"})):
         return _UP
     if role == "risk" and ((action in _SELL and effect in {"constrain", "support"})
                             or relation == "HAS_INFERRED_RISK"):
@@ -76,6 +77,7 @@ def relation_signal_presentation(packet, account_id, symbol):
     proven = {rule["id"] for rule in current.get("rules") or [] if rule.get("id") in ids
               and rule.get("matched") is True and rule.get("evidenceUsableForJudgement") is True
               and not rule.get("referenceOnly") and rule_notice_execution_proven(rule)
+              and not is_entry_review_deferral_claim(rule.get("claimContract"))
               and (rule.get("claimContract") or {}).get("claimType") == "market-hypothesis"
               and (rule.get("claimContract") or {}).get("ruleId") == rule["id"]}
     brief = current["decisionBrief"]

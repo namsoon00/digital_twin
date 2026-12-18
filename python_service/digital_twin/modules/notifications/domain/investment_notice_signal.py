@@ -12,11 +12,14 @@ from .rule_event_presentation import ACTION_LABELS
 _UP, _DOWN = "buy-favorable", "sell-trim-favorable"
 _LABELS = {
     _UP: "매수에 우호적",
-    _DOWN: "매도·축소 쪽 위험 근거",
+    _DOWN: "하락 위험 신호",
     "mixed": "매수 우호 근거와 하락 위험 혼재",
     "neutral": "방향 없음",
 }
-_HEADINGS = tuple("근거 방향: " + label for label in _LABELS.values())
+# Stored messages may still have the former heading when they are rendered again.
+_HEADINGS = tuple("근거 방향: " + label for label in _LABELS.values()) + (
+    "근거 방향: 매도·축소 쪽 위험 근거",
+)
 _BUY = {"BUY", "ADD"}
 _SELL = {"SELL", "TRIM"}
 _CONFIRMED = {"observed", "reactivated", "support-added", "counter-added", "mixed-evidence"}

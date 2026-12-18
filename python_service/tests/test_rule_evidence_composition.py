@@ -1141,7 +1141,11 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         ]}
         event.update(changeKind="counter-added", evidenceChanges=[addition])
         brief["candidateActions"] = ["TRIM"]
-        self.assertEqual("근거 방향: 매도·축소 쪽 위험 근거", header().splitlines()[0])
+        risk_text = header()
+        self.assertEqual("근거 방향: 하락 위험 신호", risk_text.splitlines()[0])
+        legacy_text = risk_text.replace("근거 방향: 하락 위험 신호", "근거 방향: 매도·축소 쪽 위험 근거", 1)
+        self.assertEqual(risk_text, header(legacy_text))
+        self.assertEqual(risk_text, header(risk_text))
         self.assertIn("매매 검토 후보: 일부 축소 · 최종 판단: 매수·매도 결정 없음", header())
         brief.update(finalActionSelected=True, action="HOLD")
         self.assertIn("최종 판단: 보유", header())

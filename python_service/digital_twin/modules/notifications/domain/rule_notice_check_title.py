@@ -93,6 +93,11 @@ def rule_notice_check_title(summary, packet):
         return triggering[0]["observedTitle"]
     if title := _reactivated_rule_title(triggering, events, current):
         return title
+    # When no proven observation already supplies a headline, describe the
+    # actual decision transition before falling back to a future check.
+    decision_change = summary.get("decisionChange") or {}
+    if decision_change.get("materialChange") and decision_change.get("title"):
+        return decision_change["title"]
     for row in contract.get("measurements") or []:
         if row["role"] == "cause":
             return _threshold_title(row["field"], row["threshold"], row["operator"], contract["currency"])

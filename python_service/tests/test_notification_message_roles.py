@@ -94,6 +94,18 @@ class NotificationMessageRoleTests(unittest.TestCase):
         packet["current"]["facts"][0]["value"] = 5
         packet["previous"] = snapshot("1", ["HOLD"], "HOLD")
         self.assertEqual(investment_notice_change(packet)["title"], "매매 판단 보류")
+        from digital_twin.modules.notifications.domain.rule_notice_check_title import rule_notice_check_title
+        switched = {**packet, "current": snapshot("2", ["HOLD"], "NO_ACTION"),
+                    "previous": snapshot("1", ["TRIM"], "NO_ACTION")}
+        for side in ("current", "previous"):
+            switched[side]["facts"][0]["value"] = 5
+        change = investment_notice_change(switched)
+        self.assertEqual("일부 축소 → 보유 유지 검토 후보 변경", change["title"])
+        self.assertTrue(change["materialChange"])
+        display = {"decisionChange": change, "sections": [("next-check-contract", "다음 확인", ["주가가 더 하락하는지 확인합니다."])]}
+        self.assertEqual(change["title"], rule_notice_check_title(display, switched))
+        display["observedChangeTitle"] = "주가 하락 기준 충족"
+        self.assertEqual("주가 하락 기준 충족", rule_notice_check_title(display, switched))
         for key, value in (("baselineAvailable", False), ("previous", {}),
                            ("previous", {**packet["previous"], "accountId": "other"}),
                            ("previous", {**packet["previous"], "observedAt": "2026-01-03T09:00:00Z"})):

@@ -12,7 +12,7 @@ from .composed_rule_presentation import (
 )
 from .observation_market_snapshot import clock, decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
-from .relation_notice_focus import RULE_NAMES, SCOPE, changed_rule_rows, evidence_removal_reason, plain_change_state, reactivation_limit, rule_display_name
+from .relation_notice_focus import RULE_NAMES, SCOPE, changed_rule_rows, evidence_removal_reason, notice_rule_ids, plain_change_state, reactivation_limit, rule_display_name
 from .relation_observation_language import hypothesis_words
 from .relation_observation_proof import source_time
 from .rule_event_presentation import ACTION_LABELS, event_impact, horizon_label
@@ -188,6 +188,27 @@ def _relative_counter_evidence(events, active, judgment, currency):
     return title, reason, reference
 
 
+def _mixed_change_reason(events, groups):
+    if not events or any(e.get("changeKind") != "mixed-evidence" for e in events):
+        return ""
+    if any(not set(notice_rule_ids(e)) <= {r.get("ruleId") for r in e.get("ruleComparisons") or []
+                                          if r.get("comparison") == "verified"} for e in events):
+        return ""
+    verified = {r.get("ruleId") for e in events for r in e.get("ruleComparisons") or []
+                if r.get("comparison") == "verified"}
+    changed = [g for g in groups if g["trigger"]]
+    labels = {"지지 근거 추가": "새 지지 근거", "반대 근거 추가": "새 반대 근거",
+              "지지 근거 제외": "이번 판단에서 제외된 지지 근거", "반대 근거 제외": "이번 판단에서 제외된 반대 근거"}
+    if (len(changed) < 2 or any(g["ruleId"] not in verified or g["state"] not in labels
+                               or not g["title"] for g in changed)):
+        return ""
+    parts = [labels[state] + ": " + "·".join(g["title"] for g in changed if g["state"] == state) + "."
+             for state in labels if any(g["state"] == state for g in changed)]
+    if any(g["state"] == "반대 근거 제외" for g in changed):
+        parts.append("제외된 근거만으로 시장 상황이 좋아졌다고 판단할 수 없습니다.")
+    return " ".join(parts)
+
+
 def _alert_reason(events, current, groups, *, rate_and_stock, relative_counter):
     topics = {hypothesis_words(event.get("hypothesis") or {})[0] for event in events}
     kinds = {event.get("changeKind") for event in events}
@@ -201,6 +222,8 @@ def _alert_reason(events, current, groups, *, rate_and_stock, relative_counter):
         reason = named
     elif removal := evidence_removal_reason(events, current):
         reason = removal
+    elif mixed := _mixed_change_reason(events, groups):
+        reason = mixed
     elif rate_and_stock and kinds <= CONFIRMING_KINDS:
         reason = ("신호가 다시 확인됐습니다. " if kinds == {"reactivated"} else "") + "금리와 주가는 각각 현재 기준을 충족합니다."
         rate_values = {v for g in groups if g["rateAndStock"] for v in g["values"]}

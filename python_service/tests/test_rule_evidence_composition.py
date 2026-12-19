@@ -413,6 +413,25 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
             self.assertEqual("외국인·기관 합산 " + text, number_comparison(
                 "smartMoneyNetVolume", value, "KRW", target=0, operator="<"))
 
+    def test_mixed_evidence_reason_separates_confirmed_addition_and_removed_link(self):
+        from digital_twin.modules.notifications.domain.rule_notice_checks import _alert_reason
+
+        risk = "graph.temporal.failed_recovery.risk.v1"
+        removed = "graph.crypto.exposure.volatility_risk.v1"
+        current = {**IDENTITY, "proofIdentityVerified": True}
+        events = [{"purpose": "hypothesis-evidence", "changeKind": "mixed-evidence", "ruleComparisons": [
+            {"ruleId": rid, "comparison": "verified"} for rid in (risk, removed)]}]
+        groups = [{"ruleId": rid, "trigger": True, "title": title, "state": state, "showsCrossing": False, "observationReason": ""}
+                  for rid, title, state in ((risk, "반등 뒤 주가 재하락 점검", "반대 근거 추가"),
+                                            (removed, "가상자산 연동 위험", "반대 근거 제외"))]
+        reason, _ = _alert_reason(events, current, groups, rate_and_stock=False, relative_counter="")
+        self.assertIn("새 반대 근거: 반등 뒤 주가 재하락 점검", reason)
+        self.assertIn("이번 판단에서 제외된 반대 근거: 가상자산 연동 위험", reason)
+        self.assertIn("시장 상황이 좋아졌다고 판단할 수 없습니다", reason)
+        events[0]["ruleComparisons"][1]["comparison"] = "unverified"
+        reason, _ = _alert_reason(events, current, groups, rate_and_stock=False, relative_counter="")
+        self.assertNotIn("제외된 반대 근거: 가상자산 연동 위험", reason)
+
     def test_mixed_evidence_notice_leads_with_both_new_risk_conditions(self):
         from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary

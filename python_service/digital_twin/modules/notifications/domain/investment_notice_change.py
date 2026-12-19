@@ -126,7 +126,8 @@ def investment_notice_change(packet):
         lead = "직전 판단은 " + ACTION_LABELS[last.final] + "였지만 이번에는 매매 행동을 정하지 않았습니다."
     else:
         if added and removed:
-            title, lead = "검토 후보 교체", "직전 검토 후보: " + names(last.visible()) + ". 현재 검토 후보: " + names(visible) + "."
+            title = names(last.visible()) + " → " + names(visible) + " 검토 후보 변경"
+            lead = "직전 검토 후보: " + names(last.visible()) + ". 현재 검토 후보: " + names(visible) + "."
         elif added:
             title, lead = names(added) + " 후보 추가", "이번에 새로 검토하는 선택지는 " + names(added) + "입니다."
         elif removed:
@@ -149,4 +150,5 @@ def investment_notice_change(packet):
                 if wait else lead + " 이번에 매수나 매도를 결정하지 않았습니다.")
     return {"title": title, "lead": lead, "currentCandidates": list(now.candidates),
             "previousCandidates": list(last.candidates) if last else None, "finalAction": now.final,
-            "previousAction": last.final if last else None}
+            "previousAction": last.final if last else None,
+            "materialChange": bool(last and (added or removed or last.final != now.final))}

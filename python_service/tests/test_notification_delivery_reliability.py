@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from types import SimpleNamespace
+import json
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -298,6 +299,35 @@ class DeliveryReliabilityTests(unittest.TestCase):
 
 
 class DeliveryHistoryDatabaseTests(StabilizationDatabaseCase):
+    def test_rule_receipt_index_preserves_legacy_scope_and_full_identity(self):
+        account = "indexed-receipt-fixture"
+        symbol = "S" * 64 + "target"
+        world = "W" * 128 + "target"
+        with self.notifications.connect() as connection:
+            for number, row_symbol, row_world, status in (
+                (1, symbol, world, "delivered"),
+                (2, symbol, world, "delivered"),
+                (3, symbol + "-other", world, "delivered"),
+                (4, symbol, world + "-other", "delivered"),
+                (5, symbol, world, "failed"),
+            ):
+                identity = {"accountId": account, "symbol": row_symbol, "worldId": row_world}
+                stamp = f"2026-12-20T01:00:0{number}Z"
+                # Older receipts need not have notificationSubject/messageType.
+                metadata = json.dumps({"accountId": account, "relationChangeSnapshot": identity})
+                connection.execute(
+                    "INSERT INTO notification_delivery_attempts "
+                    "(attempt_id,job_id,status,reason,metadata_json,started_at,completed_at) "
+                    "VALUES (%s,%s,%s,'',%s,%s,%s)",
+                    (f"indexed-attempt-{number}", f"indexed-job-{number}", status, metadata, stamp, stamp),
+                )
+        with self.notifications.connect() as connection:
+            lookup = self.notifications.rule_receipt_with_connection
+            self.assertEqual("indexed-job-2", lookup(connection, account, symbol, world)["receiptJobId"])
+            self.assertEqual("indexed-job-1", lookup(connection, account, symbol, world, "indexed-job-2")["receiptJobId"])
+            self.assertEqual({}, lookup(connection, account, symbol, world + "-missing"))
+            self.assertEqual({}, lookup(connection, account + "-other", symbol, world))
+
     def test_notification_timing_uses_success_receipts_and_preserves_first_observation(self):
         from digital_twin.modules.notifications.infrastructure.timing_receipts import NotificationTimingReceiptSource
         from digital_twin.modules.outcomes.infrastructure.mysql_notification_timing import MySQLNotificationTimingStore

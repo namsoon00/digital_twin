@@ -2212,11 +2212,13 @@ class MySQLNotificationJobStore(RuleSourceRecheckStore, PriceMetricsStore, Diagn
         row = connection.execute(
             "SELECT job_id, completed_at, JSON_EXTRACT(metadata_json, '$.relationChangeSnapshot') AS snapshot "
             "FROM notification_delivery_attempts WHERE status='delivered' AND job_id != %s "
+            "AND receipt_account_id=LEFT(%s,191) AND receipt_relation_symbol=LEFT(%s,64) "
+            "AND receipt_relation_world=LEFT(%s,128) "
             "AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.accountId'))=%s "
             "AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.relationChangeSnapshot.symbol'))=%s "
             "AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.relationChangeSnapshot.worldId'))=%s "
             "ORDER BY completed_at DESC, attempt_id DESC LIMIT 1",
-            (exclude_job_id, account_id, symbol, world_id)).fetchone()
+            (exclude_job_id, account_id, symbol, world_id, account_id, symbol, world_id)).fetchone()
         baseline = _json_loads(row.get('snapshot'), {}) if row else {}
         if baseline and all(baseline.get(k) == v for k, v in
                             (('accountId', account_id), ('symbol', symbol), ('worldId', world_id))):

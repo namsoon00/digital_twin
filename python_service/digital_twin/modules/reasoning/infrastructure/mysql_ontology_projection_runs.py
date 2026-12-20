@@ -1915,7 +1915,10 @@ class MySQLOntologyProjectionRunStore(MySQLCompiledProjectionAuditMixin, MySQLOp
         if str(account_id or "").strip():
             clauses.append("account_id = %s")
             params.append(str(account_id).strip())
-        sql = "SELECT * FROM ontology_reasoning_rule_runs"
+        sql = (
+            "SELECT rule_id, status, matched, query_count, query_duration_ms, duration_ms, updated_at "
+            "FROM ontology_reasoning_rule_runs"
+        )
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY updated_at DESC LIMIT %s"
@@ -1925,7 +1928,15 @@ class MySQLOntologyProjectionRunStore(MySQLCompiledProjectionAuditMixin, MySQLOp
         grouped: Dict[str, List[Dict[str, object]]] = {}
         audit_rows = []
         for row in rows or []:
-            item = self.rule_trace_row_payload(row)
+            item = {
+                "ruleId": str(row.get("rule_id") or ""),
+                "status": str(row.get("status") or ""),
+                "matched": bool(row.get("matched")),
+                "queryCount": int(row.get("query_count") or 0),
+                "queryDurationMs": int(row.get("query_duration_ms") or 0),
+                "durationMs": int(row.get("duration_ms") or 0),
+                "updatedAt": str(row.get("updated_at") or ""),
+            }
             status = str(item.get("status") or "").lower()
             failed = any(token in status for token in ["error", "timeout", "failed", "blocked"])
             detailed = bool(

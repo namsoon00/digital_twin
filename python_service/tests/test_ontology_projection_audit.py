@@ -939,6 +939,29 @@ class OntologyProjectionAuditTests(unittest.TestCase):
         self.assertIn("ontology_reasoning_run_stages", connection.calls[0][0])
         self.assertNotIn("ontology_projection_runs", connection.calls[0][0])
 
+    def test_rule_runtime_summary_reads_only_aggregate_inputs(self):
+        rows = [
+            {"rule_id": "risk", "status": "timeout", "duration_ms": 100, "updated_at": "2026-12-20T00:02:00Z"},
+            {"rule_id": "risk", "status": "matched", "matched": 1, "query_count": 1, "duration_ms": 20},
+            {"rule_id": "skipped", "status": "not-selected", "duration_ms": 0},
+            {"rule_id": "support", "status": "evaluated-no-match", "query_duration_ms": 4, "duration_ms": 5},
+        ]
+        connection = RecordingConnection(rows=rows)
+        store = MySQLOntologyProjectionRunStore.__new__(MySQLOntologyProjectionRunStore)
+        store.connect = lambda: ConnectionContext(connection)
+        result = store.rule_runtime_summary(account_id="fixture", world_id="world", limit=4)
+        query, parameters = connection.calls[0]
+        self.assertNotIn("SELECT *", query)
+        self.assertNotIn("detail_json", query)
+        self.assertNotIn("target_symbols_json", query)
+        self.assertEqual(("world", "fixture", 4), parameters)
+        self.assertEqual(3, result["sampleCount"])
+        self.assertEqual(2, result["ruleCount"])
+        self.assertEqual({"ruleId": "risk", "sampleCount": 2, "queriedCount": 1, "matchedCount": 1,
+                          "failureCount": 1, "averageDurationMs": 60, "p95DurationMs": 100,
+                          "maxDurationMs": 100, "lastStatus": "timeout", "lastUpdatedAt": "2026-12-20T00:02:00Z"},
+                         result["rules"][0])
+
     def test_mysql_store_recovers_only_stale_audit_rows_for_the_current_world(self):
         connection = RecordingConnection(rows=[])
         store = MySQLOntologyProjectionRunStore.__new__(MySQLOntologyProjectionRunStore)

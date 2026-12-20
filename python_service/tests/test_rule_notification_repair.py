@@ -96,7 +96,9 @@ class RuleNotificationRepairTests(TestCase):
         baseline = store.relation_delivery_snapshot_with_connection(connection, job)
         self.assertEqual('original', baseline['receiptJobId'])
         query, parameters = connection.execute.call_args.args
-        self.assertEqual((job.job_id, 'main', 'MSTR', 'world:fixture'), parameters)
+        self.assertEqual((job.job_id, 'main', 'MSTR', 'world:fixture', 'main', 'MSTR', 'world:fixture'), parameters)
+        self.assertIn('receipt_relation_symbol=LEFT(%s,64)', query)
+        self.assertIn('receipt_relation_world=LEFT(%s,128)', query)
         self.assertNotIn('relationChangeSubjectKey', query, 'dispatch subtype must not choose a different baseline')
         self.assertIn('relationChangeSnapshot.worldId', query)
         connection.execute.return_value.fetchone.return_value['snapshot'] = json.dumps({**previous, 'worldId': 'other'})

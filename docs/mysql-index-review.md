@@ -83,3 +83,33 @@ afterwards; no migration remains active. Both legacy and indexed paths passed
 the isolated MySQL comparison, including prefix collision, failed receipt,
 excluded job and different scope cases. Schedule installation after the
 current storage maintenance work, with competing database writers quiesced.
+
+On 2026-12-20 at 18:48 KST, the owner requested completing the remaining
+installation. No active DDL or queries were observed before the retry. The
+explicit migration completed in 19.9 seconds; its index was visible with
+all six expected columns and no metadata-lock waiters were observed during
+the operation. Read-only production checks confirmed:
+
+* The optimizer selected `idx_notification_delivery_relation_scope` for
+  both a real MSTR scope and an intentionally missing scope.
+* The real scope returned exactly the same receipt and full snapshot JSON
+  as the legacy query. Single timings were 217.6 ms indexed and 145.0 ms
+  legacy; the order and cache make these unsuitable for declaring a speedup
+  on a recent, present receipt.
+* For an intentionally missing scope the estimated index scan fell from
+  roughly 20,950 entries to one. The indexed query returned no rows in
+  0.81 ms; the legacy query exceeded its 2.5-second server execution limit
+  (3024, observed 2,651 ms). This addresses the expensive absence lookup
+  without changing its successful or empty result semantics.
+* No active metadata lock or reasoning queue backlog remained immediately
+  after validation. Historical index retirement and buffer pool tuning are
+  still gated on measured workload and memory headroom.
+
+The project-managed application processes were restarted successfully at
+18:50 KST, with MySQL, TypeDB and the share tunnel preserved. The subsequent
+service status reported all expected workers running; a read-only call to
+the actual `MySQLNotificationJobStore` confirmed optional index detection,
+matching complete receipt identity, and an empty result for a missing
+scope. The reasoning queue had zero pending, running and retrying entries
+at the post-restart check. This verifies the read path and process startup;
+it does not claim new investor-facing alert delivery.

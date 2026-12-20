@@ -25,6 +25,8 @@ from digital_twin.modules.notifications.domain.sent_article_filter import articl
 from digital_twin.infrastructure.mysql_operational_connection import MySQLConnectionProxy, MySQLOperationalConnection, mysql_operation_timeout_seconds
 from digital_twin.infrastructure.mysql_retention import sent_article_delivery_ledger_cutoff
 from digital_twin.infrastructure.mysql_operational_helpers import _is_duplicate_key_error, _json_loads
+from digital_twin.infrastructure.mysql_relation_receipt_index import INDEX as RELATION_RECEIPT_SCOPE_INDEX
+from digital_twin.infrastructure.mysql_schema_tuning import mysql_index_exists
 from digital_twin.infrastructure.operational_common import MAX_NOTIFICATION_DELIVERY_ATTEMPTS, NOTIFICATION_HISTORY_LOOKBACK_LIMIT, json_dumps, notification_history_is_recent_in_flight, rule_from_row
 from digital_twin.infrastructure.settings import utc_now
 from .notification_payload import article_history_summary, compact_payload, expand_payload
@@ -69,6 +71,7 @@ from .rule_source_rechecks import RuleSourceRecheckStore
 class MySQLNotificationJobStore(RuleSourceRecheckStore, PriceMetricsStore, DiagnosticThreadStore, InvestmentConversationStore, ResearchThreadStore, MySQLOperationalConnection):
     _article_delivery_ledger_backfill_lock = Lock()
     _article_delivery_ledger_backfill_ready = set()
+    _relation_receipt_index_available = {}
 
     @contextmanager
     def delivery_subject_lock(self, account_id, symbol):
@@ -2209,16 +2212,29 @@ class MySQLNotificationJobStore(RuleSourceRecheckStore, PriceMetricsStore, Diagn
     def rule_receipt_with_connection(self, connection, account_id, symbol, world_id, exclude_job_id=""):
         if not all((account_id, symbol, world_id)):
             return {}
+        # The optional index is installed by an explicit maintenance operation,
+        # not by each worker constructing a store. Keep legacy reads available.
+        indexed = False
+        if getattr(self, "mysql_config", None):
+            schema = self.schema_key()
+            if schema not in self._relation_receipt_index_available:
+                self._relation_receipt_index_available[schema] = mysql_index_exists(
+                    connection, RELATION_RECEIPT_SCOPE_INDEX.table, RELATION_RECEIPT_SCOPE_INDEX.name,
+                )
+            indexed = self._relation_receipt_index_available[schema]
+        scope_sql = (
+            "AND receipt_account_id=LEFT(%s,191) AND receipt_relation_symbol=LEFT(%s,64) "
+            "AND receipt_relation_world=LEFT(%s,128) " if indexed else ""
+        )
+        scope_params = (account_id, symbol, world_id) if indexed else ()
         row = connection.execute(
             "SELECT job_id, completed_at, JSON_EXTRACT(metadata_json, '$.relationChangeSnapshot') AS snapshot "
             "FROM notification_delivery_attempts WHERE status='delivered' AND job_id != %s "
-            "AND receipt_account_id=LEFT(%s,191) AND receipt_relation_symbol=LEFT(%s,64) "
-            "AND receipt_relation_world=LEFT(%s,128) "
-            "AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.accountId'))=%s "
+            + scope_sql + "AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.accountId'))=%s "
             "AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.relationChangeSnapshot.symbol'))=%s "
             "AND JSON_UNQUOTE(JSON_EXTRACT(metadata_json, '$.relationChangeSnapshot.worldId'))=%s "
             "ORDER BY completed_at DESC, attempt_id DESC LIMIT 1",
-            (exclude_job_id, account_id, symbol, world_id, account_id, symbol, world_id)).fetchone()
+            (exclude_job_id, *scope_params, account_id, symbol, world_id)).fetchone()
         baseline = _json_loads(row.get('snapshot'), {}) if row else {}
         if baseline and all(baseline.get(k) == v for k, v in
                             (('accountId', account_id), ('symbol', symbol), ('worldId', world_id))):

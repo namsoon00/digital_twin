@@ -324,6 +324,15 @@ class DeliveryHistoryDatabaseTests(StabilizationDatabaseCase):
         with self.notifications.connect() as connection:
             lookup = self.notifications.rule_receipt_with_connection
             self.assertEqual("indexed-job-2", lookup(connection, account, symbol, world)["receiptJobId"])
+        from digital_twin.infrastructure.mysql_operational_connection import MySQLConnectionProxy
+        from digital_twin.infrastructure.mysql_relation_receipt_index import install_relation_receipt_index
+        with MySQLConnectionProxy(self.notifications.raw_connection()) as migration:
+            self.assertEqual("installed", install_relation_receipt_index(migration))
+            self.assertEqual("already-installed", install_relation_receipt_index(migration))
+        self.notifications._relation_receipt_index_available.pop(self.notifications.schema_key(), None)
+        with self.notifications.connect() as connection:
+            self.assertEqual("indexed-job-2", lookup(connection, account, symbol, world)["receiptJobId"])
+            self.assertTrue(self.notifications._relation_receipt_index_available[self.notifications.schema_key()])
             self.assertEqual("indexed-job-1", lookup(connection, account, symbol, world, "indexed-job-2")["receiptJobId"])
             self.assertEqual({}, lookup(connection, account, symbol, world + "-missing"))
             self.assertEqual({}, lookup(connection, account + "-other", symbol, world))

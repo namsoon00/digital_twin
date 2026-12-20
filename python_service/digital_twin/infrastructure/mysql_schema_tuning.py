@@ -389,11 +389,6 @@ MYSQL_OPERATIONAL_INDEXES: Dict[str, Sequence[MySQLIndexDefinition]] = {
     "notification_delivery_attempts": (
         MySQLIndexDefinition(
             "notification_delivery_attempts",
-            "idx_notification_delivery_relation_scope",
-            "`receipt_account_id`, `receipt_relation_symbol`, `receipt_relation_world`, `status`, `completed_at`, `attempt_id`",
-        ),
-        MySQLIndexDefinition(
-            "notification_delivery_attempts",
             "idx_notification_delivery_subject_scope",
             "`receipt_message_type`, `receipt_account_id`, `receipt_subject_symbol`, `status`, `completed_at`, `attempt_id`",
         ),
@@ -800,8 +795,6 @@ MYSQL_OPERATIONAL_COLUMNS: Dict[str, Sequence[MySQLColumnDefinition]] = {
             ("receipt_message_type", "messageType", 64),
             ("receipt_account_id", "accountId", 191),
             ("receipt_ai_symbol", "aiControlObservation.symbol", 64),
-            ("receipt_relation_symbol", "relationChangeSnapshot.symbol", 64),
-            ("receipt_relation_world", "relationChangeSnapshot.worldId", 128),
         )
     ) + (MySQLColumnDefinition("notification_delivery_attempts", "receipt_subject_symbol", RECEIPT_SUBJECT_COLUMN),),
     "investment_decision_outcomes": (

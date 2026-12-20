@@ -25,7 +25,14 @@ cause. Storage was already above its configured operating limit.
   snapshot account, symbol and world before applying the original complete
   JSON equality checks. Prefix collisions fail those original checks;
   legacy receipts do not require a new subject/message-type field. The
-  index is installed by the existing operational schema tuning process.
+  index is optional and never installed by store constructors or worker
+  startup. The first attempt through automatic schema tuning caused competing
+  DDL and metadata-lock waits; those operations were cancelled. The new
+  explicit migration uses a database-scoped advisory lock, a two-second
+  metadata-lock timeout and `ALGORITHM=INPLACE, LOCK=NONE`; it cannot silently
+  fall back to copying the table. Workers cache the presence of the index and
+  retain the original lookup when it is absent. Restart readers after a
+  successful migration, or after removing the optional columns/index.
 * Rule runtime summary now reads only the seven input columns needed by its
   existing aggregation. In a single bounded production read of 500 rows,
   full projection took 948 ms and serialized to 506,716 bytes; narrow
@@ -54,3 +61,25 @@ retirement. No large history index is removed by this change. Buffer-pool
 changes require host memory-headroom measurements; do not increase memory
 unconditionally on the shared machine. Coordinate physical reclamation
 with the separate storage maintenance procedure.
+
+## Explicit installation
+
+Only a designated operator should run the migration, after checking that no
+physical compaction or other schema migration is active and there is sufficient
+disk headroom. The default invocation prints its plan without changing the DB.
+
+```sh
+PYTHONPATH=python_service python3 -m digital_twin.infrastructure.mysql_relation_receipt_index
+PYTHONPATH=python_service python3 -m digital_twin.infrastructure.mysql_relation_receipt_index --apply
+```
+
+An unsuccessful or interrupted operation must be inspected before retrying;
+do not start concurrent copies. Existing receipt data is not rewritten by
+the application and the original JSON identity checks remain mandatory.
+
+Production follow-up: the explicit online attempt returned 1205 after about
+2.2 seconds, rather than accumulating lock waiters. The index was not present
+afterwards; no migration remains active. Both legacy and indexed paths passed
+the isolated MySQL comparison, including prefix collision, failed receipt,
+excluded job and different scope cases. Schedule installation after the
+current storage maintenance work, with competing database writers quiesced.

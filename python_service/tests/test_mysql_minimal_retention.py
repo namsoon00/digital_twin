@@ -1614,5 +1614,117 @@ class EvidenceAndTemporalRetentionTests(unittest.TestCase):
         self.assertEqual(1, self.turn("temporal")["deleted"])
 
 
+class RetentionCandidateWindowTests(unittest.TestCase):
+    def test_indexed_status_windows_match_reference_and_preserve_account_boundary(self):
+        import os
+        from unittest.mock import patch
+        from mysql_fixtures import mysql_test_connection
+        from digital_twin.infrastructure.mysql_operational_connection import MySQLConnectionProxy
+        from pymysql.cursors import DictCursor
+
+        with patch.dict(os.environ, {"MYSQL_TEST_DATABASE": "orbit_alpha_test_terminal_notification_window"}):
+            raw = mysql_test_connection()
+        raw.cursorclass = DictCursor
+        connection = MySQLConnectionProxy(raw)
+        try:
+            connection.execute("DROP TABLE IF EXISTS notification_jobs")
+            connection.execute(
+                "CREATE TABLE notification_jobs (job_id VARCHAR(40) PRIMARY KEY, account_id VARCHAR(40), "
+                "status VARCHAR(32), updated_at VARCHAR(40), text LONGTEXT, payload_json LONGTEXT, "
+                "KEY account_status_updated (account_id,status,updated_at,job_id)) "
+                "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+            )
+            statuses = ("done", "suppressed", "superseded", "sent")
+            for account in ("a", "b"):
+                for index in range(25 if account == "a" else 3):
+                    stamp = "2026-08-01T00:%02d:00Z" % (index // 2)
+                    connection.execute("INSERT INTO notification_jobs VALUES (%s,%s,%s,%s,%s,%s)",
+                                       (account + "-%02d" % index, account, statuses[index % 4],
+                                        stamp, "한글" * 500, "{}"))
+                connection.execute("INSERT INTO notification_jobs VALUES (%s,%s,'processing','2026-07-01','x','{}')",
+                                   (account + "-active", account))
+            cutoff = "2026-08-01T00:10:00Z"
+            policy = mysql_minimal_retention_policy({"mysqlMinimalRetentionEnabled": "1"})
+            repo = MySQLMinimalRetentionRepository(connection, candidate_query_timeout_ms=1500)
+            budget = {"started": time.monotonic(), "maxSeconds": 30,
+                      "remainingBytes": 1024 * 1024, "deletedBytes": 0}
+            # Reference the former global ordering across terminal statuses.
+            boundary = connection.execute(
+                "SELECT updated_at,job_id FROM notification_jobs WHERE account_id='a' "
+                "AND status IN ('done','suppressed','superseded','sent') "
+                "ORDER BY updated_at DESC,job_id DESC LIMIT 1 OFFSET 4"
+            ).fetchone()
+            expected = connection.execute(
+                "SELECT job_id,OCTET_LENGTH(text)+OCTET_LENGTH(payload_json) AS payload_bytes "
+                "FROM notification_jobs WHERE account_id='a' "
+                "AND status IN ('done','suppressed','superseded','sent') AND updated_at<%s "
+                "AND (updated_at<%s OR (updated_at=%s AND job_id<%s)) "
+                "ORDER BY updated_at,job_id LIMIT %s",
+                (cutoff, boundary["updated_at"], boundary["updated_at"], boundary["job_id"],
+                 min(8, policy.batch_size)),
+            ).fetchall()
+            with patch("digital_twin.infrastructure.mysql_retention._notification_cooldown_history_cutoff",
+                       return_value="2026-07-01"), patch.object(repo, "_delete_candidates",
+                       return_value=(0, 0)) as delete:
+                repo._delete_terminal_notifications(policy, budget, 5, cutoff)
+            table, key, candidates, guard, params, _ = delete.call_args.args
+            self.assertEqual(("notification_jobs", "job_id"), (table, key))
+            self.assertEqual(expected, candidates)
+            self.assertIn("notification_delivery_attempts", guard)
+            self.assertEqual((*statuses, cutoff, "2026-07-01"), params)
+            self.assertGreaterEqual(budget["candidateReads"], 3)
+        finally:
+            connection.execute("DROP TABLE IF EXISTS notification_jobs")
+            raw.close()
+
+    def test_reasoning_candidates_exclude_pending_direct_and_lineage_anchors(self):
+        import os
+        from unittest.mock import patch
+        from mysql_fixtures import mysql_test_connection
+        from digital_twin.infrastructure.mysql_operational_connection import MySQLConnectionProxy
+        from pymysql.cursors import DictCursor
+
+        with patch.dict(os.environ, {"MYSQL_TEST_DATABASE": "orbit_alpha_test_reasoning_candidate_window"}):
+            raw = mysql_test_connection()
+        raw.cursorclass = DictCursor
+        connection = MySQLConnectionProxy(raw)
+        tables = ("reasoning_engine_job_sources", "market_observation_reasoning_anchors", "reasoning_engine_jobs")
+        try:
+            for table in tables:
+                connection.execute("DROP TABLE IF EXISTS " + table)
+            connection.execute("CREATE TABLE reasoning_engine_jobs (job_id VARCHAR(40) PRIMARY KEY, "
+                               "updated_at VARCHAR(40), job_status VARCHAR(40), source_event_id VARCHAR(40), "
+                               "request_json LONGTEXT, result_json LONGTEXT)")
+            connection.execute("CREATE TABLE market_observation_reasoning_anchors (pending_event_id VARCHAR(40))")
+            connection.execute("CREATE TABLE reasoning_engine_job_sources (survivor_job_id VARCHAR(40), "
+                               "source_event_id VARCHAR(40), PRIMARY KEY(survivor_job_id,source_event_id))")
+            for job_id, status, source, stamp in (
+                ("direct", "completed", "event-direct", "2026-08-01"),
+                ("lineage", "excluded", "event-replaced", "2026-08-01"),
+                ("live", "processing", "live", "2026-08-01"),
+                ("new", "completed", "new", "2026-09-01"),
+                ("eligible", "failed", "old", "2026-08-01"),
+            ):
+                connection.execute("INSERT INTO reasoning_engine_jobs VALUES (%s,%s,%s,%s,%s,%s)",
+                                   (job_id, stamp, status, source, "한글", "{}"))
+            connection.execute("INSERT INTO market_observation_reasoning_anchors VALUES ('event-direct'),('event-lineage')")
+            connection.execute("INSERT INTO reasoning_engine_job_sources VALUES ('lineage','event-lineage')")
+            repo = MySQLMinimalRetentionRepository(connection, candidate_query_timeout_ms=1500)
+            policy = mysql_minimal_retention_policy({"mysqlMinimalRetentionEnabled": "1"})
+            budget = {"started": time.monotonic(), "maxSeconds": 30,
+                      "remainingBytes": 1024 * 1024, "deletedBytes": 0}
+            with patch.object(repo, "_delete_candidates", return_value=(0, 0)) as delete:
+                repo._delete_reasoning_engine_jobs(policy, budget, "2026-08-15")
+            _, _, candidates, guard, params, _ = delete.call_args.args
+            self.assertEqual([{"job_id": "eligible", "payload_bytes": 8}], candidates)
+            self.assertIn("market_observation_reasoning_anchors", guard)
+            self.assertIn("reasoning_engine_job_sources", guard)
+            self.assertEqual("2026-08-15", params[-1])
+        finally:
+            for table in tables:
+                connection.execute("DROP TABLE IF EXISTS " + table)
+            raw.close()
+
+
 if __name__ == "__main__":
     unittest.main()

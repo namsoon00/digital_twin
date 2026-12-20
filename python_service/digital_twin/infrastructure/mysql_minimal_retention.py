@@ -930,7 +930,8 @@ class MySQLMinimalRetentionRepository:
     def _delete_reasoning_engine_jobs(self, policy, budget, cutoff_iso) -> Dict[str, object]:
         statuses = ("completed", "excluded", "failed", "superseded")
         candidates = self._byte_bounded_candidates(
-            "SELECT job_id, OCTET_LENGTH(request_json) + OCTET_LENGTH(result_json) AS payload_bytes "
+            "SELECT job.job_id, OCTET_LENGTH(job.request_json) + OCTET_LENGTH(job.result_json) AS payload_bytes "
+            "FROM (SELECT job_id, updated_at "
             "FROM `reasoning_engine_jobs` WHERE job_status IN ("
             + _status_placeholders(statuses) + ") AND updated_at < " + _cutoff_sql()
             + " AND NOT EXISTS (SELECT 1 FROM `market_observation_reasoning_anchors` anchor "
@@ -939,8 +940,10 @@ class MySQLMinimalRetentionRepository:
             "SELECT 1 FROM `reasoning_engine_job_sources` source "
             "WHERE source.survivor_job_id = `reasoning_engine_jobs`.job_id "
             "AND source.source_event_id = anchor.pending_event_id)))"
-            + " ORDER BY updated_at, job_id LIMIT %s",
-            statuses + (cutoff_iso, policy.batch_size),
+            + " ORDER BY updated_at, job_id LIMIT %s) candidate "
+            "JOIN `reasoning_engine_jobs` job ON job.job_id = candidate.job_id "
+            "ORDER BY candidate.updated_at, candidate.job_id",
+            statuses + (cutoff_iso, min(8, policy.batch_size)),
             "job_id",
             policy,
             budget,
@@ -1214,52 +1217,69 @@ class MySQLMinimalRetentionRepository:
         )
         return self._result("ontology_world_projection_outbox", deleted, bytes_deleted)
 
+    def _terminal_notification_window(self, account_id, limit, *, newest=False, cutoff_iso=None,
+                                      boundary_at=None, boundary_id=None):
+        """Read a bounded ordered window per status using account/status/time keys."""
+        direction = " DESC" if newest else " ASC"
+        order = "updated_at" + direction + ", job_id" + direction
+        branches = []
+        params = []
+        for index, status in enumerate(TERMINAL_NOTIFICATION_STATUSES):
+            where = "account_id = %s AND status = %s"
+            branch_params = [account_id, status]
+            if cutoff_iso is not None:
+                where += (" AND updated_at < " + _cutoff_sql()
+                          + " AND (updated_at < %s OR (updated_at = %s AND job_id < %s))")
+                branch_params.extend((cutoff_iso, boundary_at, boundary_at, boundary_id))
+            branches.append(
+                "SELECT updated_at, job_id FROM (SELECT updated_at, job_id FROM `notification_jobs` WHERE "
+                + where + " ORDER BY " + order + " LIMIT %s) terminal_" + str(index)
+            )
+            params.extend((*branch_params, limit))
+        return " UNION ALL ".join(branches), tuple(params)
+
     def _delete_terminal_notifications(self, policy, budget, keep_count, cutoff_iso) -> Dict[str, object]:
         from .mysql_retention import _notification_cooldown_history_cutoff
         protected_since = _notification_cooldown_history_cutoff(self.connection)
         statuses = _status_placeholders(TERMINAL_NOTIFICATION_STATUSES)
-        account_rows = _fetchall(_execute(
-            self.connection,
+        account_rows = self._candidate_rows(
             "SELECT DISTINCT account_id FROM `notification_jobs` WHERE status IN ("
-            + statuses
-            + ") ORDER BY account_id",
-            TERMINAL_NOTIFICATION_STATUSES,
-        ))
+            + statuses + ") ORDER BY account_id",
+            TERMINAL_NOTIFICATION_STATUSES, budget,
+        )
         candidate_rows = []
         for account_row in account_rows:
-            if len(candidate_rows) >= policy.batch_size:
+            if len(candidate_rows) >= min(8, policy.batch_size) or not self._has_budget(budget):
                 break
             account_id = str(_row_value(account_row, "account_id", fallback="") or "")
-            boundary = _fetchone(_execute(
-                self.connection,
-                "SELECT updated_at, job_id FROM `notification_jobs` WHERE account_id = %s AND status IN ("
-                + statuses
-                + ") ORDER BY updated_at DESC, job_id DESC LIMIT 1 OFFSET %s",
-                (account_id, *TERMINAL_NOTIFICATION_STATUSES, max(0, keep_count - 1)),
-            ))
-            if not boundary:
+            # Each branch can stop after keep_count covering-index entries.
+            # Merge in MySQL so its collation and tie ordering remain exact.
+            boundary_sql, params = self._terminal_notification_window(account_id, keep_count, newest=True)
+            boundary_rows = self._candidate_rows(
+                "SELECT updated_at, job_id FROM (" + boundary_sql + ") terminal_candidates "
+                "ORDER BY updated_at DESC, job_id DESC LIMIT 1 OFFSET %s",
+                (*params, max(0, keep_count - 1)), budget,
+            )
+            if not boundary_rows:
+                if budget.get("candidateReadDeferred"):
+                    break
                 continue
+            boundary = boundary_rows[0]
             boundary_at = str(_row_value(boundary, "updated_at", fallback="") or "")
-            boundary_id = str(_row_value(boundary, "job_id", fallback="") or "")
-            rows = _fetchall(_execute(
-                self.connection,
-                "SELECT job_id, OCTET_LENGTH(`text`) + OCTET_LENGTH(payload_json) AS payload_bytes "
-                "FROM `notification_jobs` WHERE account_id = %s AND status IN ("
-                + statuses
-                + ") AND updated_at < "
-                + _cutoff_sql()
-                + " AND (updated_at < %s OR (updated_at = %s AND job_id < %s)) "
-                "ORDER BY updated_at, job_id LIMIT %s",
-                (
-                    account_id,
-                    *TERMINAL_NOTIFICATION_STATUSES,
-                    cutoff_iso,
-                    boundary_at,
-                    boundary_at,
-                    boundary_id,
-                    policy.batch_size - len(candidate_rows),
-                ),
-            ))
+            boundary_id = str(_row_value(boundary, "job_id", 1, "") or "")
+            limit = min(8, policy.batch_size) - len(candidate_rows)
+            candidate_sql, params = self._terminal_notification_window(
+                account_id, limit, cutoff_iso=cutoff_iso, boundary_at=boundary_at, boundary_id=boundary_id,
+            )
+            # Read large bodies only after selecting the global oldest keys.
+            rows = self._candidate_rows(
+                "SELECT job.job_id, OCTET_LENGTH(job.`text`) + OCTET_LENGTH(job.payload_json) AS payload_bytes "
+                "FROM (SELECT updated_at, job_id FROM (" + candidate_sql + ") terminal_candidates "
+                "ORDER BY updated_at, job_id LIMIT %s) candidate "
+                "JOIN `notification_jobs` job ON job.job_id = candidate.job_id "
+                "ORDER BY candidate.updated_at, candidate.job_id",
+                (*params, limit), budget,
+            )
             candidate_rows.extend(rows)
         candidates = self._bounded_candidate_rows(candidate_rows, "job_id", policy, budget)
         deleted, bytes_deleted = self._delete_candidates(

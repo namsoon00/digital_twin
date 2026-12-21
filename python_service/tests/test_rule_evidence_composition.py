@@ -1455,7 +1455,9 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("과거 방향 적중률 50% / 기준 60% 미달", rows[1])
         current["hypotheses"][0]["claimContract"]["ruleFingerprint"] = "different"
         rows = next(rows for key, _, rows in compact_rulebox_summary(packet)["sections"] if key == "decision-basis")
-        self.assertEqual(1, len(rows))
+        self.assertEqual(2, len(rows))
+        self.assertIn("개별 성과 검증 기록은 확인되지 않았습니다", rows[1])
+        self.assertNotIn("50%", rows[1])
         brief["dispositionCode"] = "NO_MATERIAL_PREDICTIVE_RULE_MATCH"
         self.assertNotIn("성과 검증 기준을 아직 충족하지 않아 매매 후보로 선정하지 않았습니다",
                          str(compact_rulebox_summary(packet)["sections"]))
@@ -1748,9 +1750,10 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("LQD보다 2.14%p 더 하락했습니다. 기준을 충족해 새 주의 근거가 됐습니다.", reason)
         self.assertIn("기준 -2%p 이하 · 충족", result["ruleChecks"][0]["values"][0])
         self.assertNotIn("IEF보다", reason)
-        context, = [rows[0] for key, _, rows in result["sections"] if key == "reference-comparison"]
+        self.assertNotIn("reference-comparison", {key for key, _, _ in result["sections"]})
+        context, = [row for key, title, rows in result["sections"] if key.startswith("rule-check-") and "현재도 적용 중" in title
+                    for row in rows if "IEF보다" in row]
         self.assertIn("IEF보다 수익률이 3%p 높았습니다.", context)
-        self.assertIn("이번 알림을 보낸 조건은 아닙니다", context)
         self.assertIn("새로 정한 매매 대응은 없습니다.", reason)
         self.assertEqual([RATE], [g["ruleId"] for g in result["ruleChecks"] if g["trigger"]])
         self.assertEqual(options["lead"], result["lead"])

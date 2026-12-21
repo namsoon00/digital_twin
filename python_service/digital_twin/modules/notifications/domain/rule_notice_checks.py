@@ -120,7 +120,7 @@ def _qualification_deferral_rows(current, brief, groups, active):
                    if (q := exact_rule_qualification(rule, hypothesis))]
         results = [q for _, q in matched]
         if not results or any(q != results[0] for q in results[1:]):
-            if research_only and group["ruleId"] in unqualified:
+            if ((pending and group["trigger"]) or (research_only and group["ruleId"] in unqualified)):
                 label = group["title"] + ": " if len(groups) > 1 else ""
                 rows.append(label + "이번에 확인된 규칙의 개별 성과 검증 기록은 확인되지 않았습니다.")
                 if len(rows) == 3:
@@ -240,7 +240,7 @@ def _relative_witness(rule_id, active, judgment, currency):
 
 def _relative_counter_evidence(events, active, judgment, currency):
     if not events or any(e.get("changeKind") != "counter-added" for e in events):
-        return "", "", ""
+        return "", "", "", None
     added = set()
     for event in events:
         verified = {r.get("ruleId") for r in event.get("ruleComparisons") or [] if r.get("comparison") == "verified"}
@@ -248,10 +248,10 @@ def _relative_counter_evidence(events, active, judgment, currency):
                   if change.get("kind") == "counter-added" for row in change.get("evidence") or []
                   if row.get("change") == "added"}
         if not causes or None in causes or not causes <= verified:
-            return "", "", ""
+            return "", "", "", None
         added.update(causes)
     if len(added) != 1 or not (cause := _relative_witness(next(iter(added)), active, judgment, currency)):
-        return "", "", ""
+        return "", "", "", None
     row = cause["measurement"]
     context = row["context"]
     proxy = str(context["proxySymbol"])
@@ -262,11 +262,13 @@ def _relative_counter_evidence(events, active, judgment, currency):
     reason = relative_performance_sentence(proxy, value, both_down=both_down) + " 기준을 충족해 새 주의 근거가 됐습니다."
     owners = {rid for e in events for rid in e.get("sourceRuleIds") or []} - added
     reference = ""
+    reference_witness = None
     if len(owners) == 1 and (owner := _relative_witness(next(iter(owners)), active, judgment, currency)):
         if owner["measurement"]["context"].get("proxySymbol") != proxy:
             context_values, _ = compact_market_values([owner], currency)
             reference = context_values[0] + ". 이번 알림을 보낸 조건은 아닙니다."
-    return title, reason, reference
+            reference_witness = owner
+    return title, reason, reference, reference_witness
 
 
 def _mixed_change_reason(events, groups):
@@ -473,7 +475,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     before = (previous.get("decisionBrief") or {}).get("judgment") or {}
     facts = snapshot_facts(current)
     investor_coverage = (current.get("marketSignalCoverage") or {}).get("investor") or {}
-    groups, observations = [], []
+    groups, observations, selections_by_rule = [], [], {}
     for rid in dict.fromkeys([*changes, *related]):
         change = changes.get(rid) or []
         rule = rules.get(rid, {})
@@ -498,6 +500,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
                           and numeric(s["measurement"].get("expectedValue")) is not None]
         if selections and change:
             selections = reactivation_comparisons(selections, events, current["symbol"])
+        selections_by_rule[rid] = selections
         values, _ = compact_market_values(selections, currency, facts)
         if removed:
             values = [removal_measurement_text(row, currency) for row in removed]
@@ -548,7 +551,7 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     original = {key: (title, rows) for key, title, rows in summary["sections"]}
     observations = list(dict.fromkeys(observations))
     shows_rate_and_stock = len(observations) == 1 and all(event.get("changeKind") in CONFIRMING_KINDS for event in events)
-    relative_title, relative_reason, relative_context = _relative_counter_evidence(events, active, judgment, currency)
+    relative_title, relative_reason, relative_context, reference_witness = _relative_counter_evidence(events, active, judgment, currency)
     evidence_reason, reason = _alert_reason(events, current, groups, rate_and_stock=shows_rate_and_stock,
                                             relative_counter=relative_reason)
     if shows_rate_and_stock:
@@ -595,8 +598,22 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         size = len(title) + sum(len(row) + 1 for row in rows)
         if len(shown) == 3:
             break
-        if size > room:
+        # The continuing rule already explains this comparison, including its
+        # previous value when available. Do not print it again as reference.
+        reference_credit = 0
+        if (reference_witness and group["ruleId"] == reference_witness["ruleId"]
+                and group["state"] == "현재도 적용 중"):
+            for selected in selections_by_rule[group["ruleId"]]:
+                if selected["measurement"] == reference_witness["measurement"]:
+                    reference_values, _ = compact_market_values([selected], currency, facts)
+                    if reference_values and reference_values[0] in values:
+                        reference_credit = len(relative_context)
+                        break
+        if size > room + reference_credit:
             continue
+        if reference_credit:
+            room += reference_credit
+            relative_context = ""
         shown.append(group)
         seen_rows.update(values)
         sections.append(("rule-check-" + str(len(shown)), title, rows))

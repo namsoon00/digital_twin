@@ -1353,6 +1353,15 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("비교 수치가 확인되지 않았습니다", str(summary["sections"]))
         self.assertNotIn("금리", summary["checkTitle"])
         self.assertEqual(frozen, packet)
+        self.assertIn("이 신호가 실제로 약해졌는지는 확인되지 않았습니다", summary["ruleDecisionStory"]["reason"])
+        # A continuing rule must not replace the explanation when only the evidence changed.
+        current["decisionBrief"]["candidateActions"] = []
+        prior["decisionBrief"]["candidateActions"] = []
+        summary = compact_rulebox_summary(packet)
+        self.assertIn("근거가 이번 판단에서 빠짐", summary["checkTitle"])
+        self.assertNotIn("확인하세요", summary["checkTitle"])
+        event["ruleComparisons"][0]["comparison"] = "unverified"
+        self.assertNotIn("근거가 이번 판단에서 빠짐", compact_rulebox_summary(packet)["checkTitle"])
 
     def test_entry_wait_and_removed_support_do_not_share_the_current_comparison(self):
         from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence

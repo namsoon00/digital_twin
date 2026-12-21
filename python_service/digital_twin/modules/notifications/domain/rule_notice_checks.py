@@ -277,6 +277,9 @@ def _alert_reason(events, current, groups, *, rate_and_stock, relative_counter):
         reason = named
     elif removal := evidence_removal_reason(events, current):
         reason = removal
+        if kinds == {"support-removed"} and any(g["trigger"] and g["state"] == "지지 근거 제외"
+                                                and not g["values"] for g in groups):
+            reason += " 이 신호가 실제로 약해졌는지는 확인되지 않았습니다."
     elif mixed := _mixed_change_reason(events, groups):
         reason = mixed
     elif rate_and_stock and kinds <= CONFIRMING_KINDS:

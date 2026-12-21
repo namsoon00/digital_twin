@@ -121,6 +121,13 @@ def rule_notice_check_title(summary, packet):
     # actual decision transition before falling back to a future check.
     if decision_change.get("materialChange") and decision_change.get("title"):
         return decision_change["title"]
+    if len(triggering) == 1:
+        group = triggering[0]
+        kind = {"지지 근거 제외": "support-removed", "반대 근거 제외": "counter-removed"}.get(group.get("state"))
+        if (kind and group.get("title") and not group.get("values")
+                and all(e.get("changeKind") == kind and any(r.get("ruleId") == group["ruleId"]
+                        and r.get("comparison") == "verified" for r in e.get("ruleComparisons") or []) for e in events)):
+            return group["title"] + " 근거가 이번 판단에서 빠짐"
     for row in contract.get("measurements") or []:
         if row["role"] == "cause":
             return _threshold_title(row["field"], row["threshold"], row["operator"], contract["currency"])

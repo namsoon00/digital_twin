@@ -58,21 +58,34 @@ def _confirmed_condition_title(current, events):
     return ""
 
 
-def _reactivated_rule_title(triggering, events, current):
-    if len(triggering) != 1 or any(event.get("changeKind") != "reactivated" for event in events):
-        return ""
+def _verified_rule_group(triggering, events, current):
+    if len(triggering) != 1:
+        return None
     group = triggering[0]
-    if not group.get("values") or group.get("state") != "조건 충족" or not group.get("title"):
-        return ""
+    if not group.get("values") or not group.get("title"):
+        return None
     rid = group["ruleId"]
     if not any(rule.get("id") == rid and rule.get("matched") is True
                and rule.get("evidenceUsableForJudgement") is True and not rule.get("referenceOnly")
                and rule_notice_execution_proven(rule) for rule in current.get("rules") or []):
-        return ""
+        return None
     if not all(any(row.get("ruleId") == rid and row.get("comparison") == "verified"
                    for row in event.get("ruleComparisons") or []) for event in events):
+        return None
+    return group
+
+
+def _confirmed_group_title(triggering, events, current):
+    group = _verified_rule_group(triggering, events, current)
+    if not group:
         return ""
-    return group["title"] + " · 조건 재확인"
+    kinds = {event.get("changeKind") for event in events}
+    if kinds == {"reactivated"} and group.get("state") == "조건 충족":
+        return group["title"] + " · 조건 재확인"
+    if kinds == {"counter-added"} and group.get("state") == "반대 근거 추가":
+        value = group["values"][0]
+        return "반대 근거 확인 · " + value if len(value) <= 50 else "기존 판단의 반대 근거 확인"
+    return ""
 
 
 def rule_notice_check_title(summary, packet):
@@ -91,7 +104,7 @@ def rule_notice_check_title(summary, packet):
     triggering = [group for group in summary.get("ruleChecks") or [] if group["trigger"]]
     if len(triggering) == 1 and triggering[0].get("observedTitle"):
         return triggering[0]["observedTitle"]
-    if title := _reactivated_rule_title(triggering, events, current):
+    if title := _confirmed_group_title(triggering, events, current):
         return title
     # When no proven observation already supplies a headline, describe the
     # actual decision transition before falling back to a future check.

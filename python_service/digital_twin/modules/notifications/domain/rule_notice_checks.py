@@ -81,15 +81,18 @@ def _performance(rule, current):
 
 def _qualification_deferral_rows(current, brief, groups, active):
     """Explain a saved qualification delay even when no candidate was published."""
-    if (brief.get("dispositionCode") != HYPOTHESIS_QUALIFICATION_PENDING
-            or brief.get("executionDisposition") != "hypothesis-qualification-required"
-            or brief.get("action") != "NO_ACTION" or brief.get("finalActionSelected") is not False
+    disposition = (brief.get("dispositionCode"), brief.get("executionDisposition"))
+    pending = disposition == (HYPOTHESIS_QUALIFICATION_PENDING, "hypothesis-qualification-required")
+    research_only = disposition == ("HYPOTHESIS_RESEARCH_ONLY", "hypothesis-research-only")
+    if (not (pending or research_only) or brief.get("action") != "NO_ACTION" or brief.get("finalActionSelected") is not False
             or brief.get("candidateActions") != []):
         return []
-    rows = ["종합 판단에서는 근거의 성과 검증 기준을 아직 충족하지 않아 매매 후보로 선정하지 않았습니다."]
+    rows = ["종합 판단에서는 근거의 성과 검증 기준을 아직 충족하지 않아 매매 후보로 선정하지 않았습니다."] if pending else []
+    excluded = {row.get("ruleId") for row in brief.get("unavailableCandidates") or []
+                if row.get("exclusionReasons") == ["no-eligible-linked-hypothesis"]}
     for group in groups:
         rule = active.get(group["ruleId"]) or {}
-        if (not group["trigger"] or group["state"] not in CONFIRMATIONS
+        if (not group["trigger"] or group["state"] not in CONFIRMATIONS | {"반대 근거 추가"}
                 or rule.get("matched") is not True or rule.get("evidenceUsableForJudgement") is not True
                 or rule.get("referenceOnly") or not rule_notice_execution_proven(rule)):
             continue
@@ -102,13 +105,17 @@ def _qualification_deferral_rows(current, brief, groups, active):
         policy = q.get("policy") or {}
         floor, required = numeric(policy.get("activeFloor")), numeric(policy.get("activeMinHitRate"))
         rate = numeric(q.get("directionalHitRate"))
-        if q.get("status") not in {"shadow", "observed", "limited-active"} or count is None or count < 0 or not count.is_integer():
+        quarantined = research_only and q.get("status") == "quarantined" and group["ruleId"] in excluded
+        if not quarantined and not (pending and q.get("status") in {"shadow", "observed", "limited-active"}):
             continue
         details = []
-        if floor is not None and floor.is_integer() and count < floor:
-            details.append("성과 판정 사례 " + decimal(count, 0) + "건 / 최소 " + decimal(floor, 0) + "건 필요")
-        if count > 0 and rate is not None and required is not None and 0 <= rate < required <= 1:
-            details.append("과거 방향 적중률 " + decimal(rate * 100) + "% / 기준 " + decimal(required * 100) + "% 미달")
+        if quarantined:
+            details.append("이 신호는 성과 재검증 중이며 매매 후보에서 제외됐습니다")
+        if count is not None and count >= 0 and count.is_integer():
+            if floor is not None and floor.is_integer() and count < floor:
+                details.append("성과 판정 사례 " + decimal(count, 0) + "건 / 최소 " + decimal(floor, 0) + "건 필요")
+            if count > 0 and rate is not None and required is not None and 0 <= rate < required <= 1:
+                details.append("과거 방향 적중률 " + decimal(rate * 100) + "% / 기준 " + decimal(required * 100) + "% 미달")
         if details:
             label = group["title"] + ": " if len(groups) > 1 else ""
             rows.append(label + " · ".join(details) + ".")

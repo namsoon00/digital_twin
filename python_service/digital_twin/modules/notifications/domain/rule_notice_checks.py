@@ -21,7 +21,7 @@ from .rule_observation_digest import (
     NO_ENTRY_LEAD, average_band_prices, compact_market_values, measured_bands, measurement_next_rows, verified_crossing_text,
     relative_performance_sentence,
 )
-from .investment_notice_change import unheld_holding_observation
+from .investment_notice_change import DecisionView, qualification_pending_rules, unheld_holding_observation
 
 
 BUY_WAIT_RULE = "graph.watchlist.pullback.entry.v1"
@@ -86,11 +86,14 @@ def _qualification_deferral_rows(current, brief, groups, active):
     pending = disposition == (HYPOTHESIS_QUALIFICATION_PENDING, "hypothesis-qualification-required")
     research_only = disposition == ("HYPOTHESIS_RESEARCH_ONLY", "hypothesis-research-only")
     unheld = pending and unheld_holding_observation(current)
+    view = DecisionView.read(current)
+    waiting = {action: ids for action, ids in qualification_pending_rules(current).items()
+               if view and action in view.visible()} if pending else {}
     if (not (pending or research_only) or brief.get("action") != "NO_ACTION" or brief.get("finalActionSelected") is not False
-            or (brief.get("candidateActions") != [] and not unheld)):
+            or (brief.get("candidateActions") != [] and not (unheld or waiting))):
         return []
     rows = (["이 신호는 관심종목 관찰 근거이며 신규 매수 후보는 아닙니다. 성과 검증도 아직 진행 중입니다."] if unheld
-            else ["종합 판단에서는 근거의 성과 검증 기준을 아직 충족하지 않아 매매 후보로 선정하지 않았습니다."] if pending else [])
+            else ["종합 판단에서는 근거의 성과 검증 기준을 아직 충족하지 않아 매매 후보로 선정하지 않았습니다."] if pending and not waiting else [])
     excluded = {row.get("ruleId") for row in brief.get("unavailableCandidates") or []
                 if row.get("exclusionReasons") == ["no-eligible-linked-hypothesis"]}
     unqualified = {row.get("ruleId") for row in brief.get("unavailableCandidates") or []
@@ -104,15 +107,16 @@ def _qualification_deferral_rows(current, brief, groups, active):
                   if candidate.get("executionEligible") is False
                   and group["ruleId"] in (candidate.get("supportingRuleIds") or [])
                   and candidate.get("action") in ACTION_LABELS
-                  and (not unheld or candidate.get("action") == "HOLD")]
+                  and (not unheld or candidate.get("action") == "HOLD")
+                  and (not waiting or group["ruleId"] in waiting.get(candidate.get("action"), set()))]
         continuing = pending and not group["trigger"] and group["state"] == "현재도 적용 중" and bool(linked)
-        if (not (continuing or (group["trigger"] and group["state"] in CONFIRMATIONS | {"반대 근거 추가"}))
+        if ((waiting and not linked) or not (continuing or (group["trigger"] and group["state"] in CONFIRMATIONS | {"반대 근거 추가"}))
                 or rule.get("matched") is not True or rule.get("evidenceUsableForJudgement") is not True
                 or rule.get("referenceOnly") or not rule_notice_execution_proven(rule)):
             continue
         linked_ids = {hid for candidate in linked for hid in candidate.get("hypothesisIds") or []}
         matched = [(hypothesis.get("id"), q) for hypothesis in current.get("hypotheses") or []
-                   if not (continuing or unheld) or hypothesis.get("id") in linked_ids
+                   if not (continuing or unheld or waiting) or hypothesis.get("id") in linked_ids
                    if (q := exact_rule_qualification(rule, hypothesis))]
         results = [q for _, q in matched]
         if not results or any(q != results[0] for q in results[1:]):
@@ -137,12 +141,14 @@ def _qualification_deferral_rows(current, brief, groups, active):
             if floor is not None and floor.is_integer() and count < floor:
                 details.append("성과 판정 사례 " + decimal(count, 0) + "건 / 최소 " + decimal(floor, 0) + "건 필요")
             if count > 0 and rate is not None and required is not None and 0 <= rate < required <= 1:
+                if not (floor is not None and floor.is_integer() and count < floor):
+                    details.append("성과 판정 사례 " + decimal(count, 0) + "건")
                 details.append("과거 방향 적중률 " + decimal(rate * 100) + "% / 기준 " + decimal(required * 100) + "% 미달")
         if details:
             label = group["title"] + ": " if len(groups) > 1 else ""
             if unheld:
                 label += "관찰 근거의 "
-            elif continuing:
+            elif continuing or waiting:
                 matched_ids = {hid for hid, _ in matched}
                 actions = "·".join(dict.fromkeys(ACTION_LABELS[candidate["action"]] for candidate in linked
                                                  if matched_ids.intersection(candidate.get("hypothesisIds") or [])))
@@ -460,6 +466,10 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     related = [r.get("ruleId") for r in brief.get("checks") or [] if r.get("decisionEffect") == "defer"]
     related.extend(rid for event in events if event.get("changeKind") in {"counter-added", "counter-removed"}
                    for rid in event.get("sourceRuleIds") or [] if rid not in changes)
+    view = DecisionView.read(current)
+    if view and view.final == "NO_ACTION" and brief.get("dispositionCode") == HYPOTHESIS_QUALIFICATION_PENDING:
+        related.extend(rid for action, ids in qualification_pending_rules(current).items() if action in view.visible()
+                       for rid in sorted(ids))
     before = (previous.get("decisionBrief") or {}).get("judgment") or {}
     facts = snapshot_facts(current)
     investor_coverage = (current.get("marketSignalCoverage") or {}).get("investor") or {}

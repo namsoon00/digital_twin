@@ -1460,6 +1460,49 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertNotIn("성과 검증 기준을 아직 충족하지 않아 매매 후보로 선정하지 않았습니다",
                          str(compact_rulebox_summary(packet)["sections"]))
 
+    def test_pending_visible_candidate_explains_each_linked_rules_own_performance(self):
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        brief = current["decisionBrief"]
+        current["source"] = "watchlist"
+        next(f for f in current["facts"] if f["id"] == "quantity")["value"] = 0
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", action="NO_ACTION",
+                     candidateActions=["BUY"], finalActionSelected=False, qualificationPending=True,
+                     dispositionCode="HYPOTHESIS_QUALIFICATION_PENDING", executionDisposition="hypothesis-qualification-required")
+        event.update(eligible=True, changeKind="reactivated", sourceRuleIds=[RELATIVE], previousState="invalidated",
+                     ruleComparisons=[{"ruleId": RELATIVE, "comparison": "verified"}])
+        hypotheses = []
+        for rule in current["rules"]:
+            rid = rule["id"]
+            rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": rid,
+                        "claimContractId": "claim:" + rid, "ruleFingerprint": "v1"})
+            hypotheses.append({"id": "hypothesis:" + rid, "claimContract": deepcopy(rule["claimContract"]),
+                "qualification": {"status": "shadow" if rid == RELATIVE else "observed",
+                                  "decisiveOutcomeCount": 0 if rid == RELATIVE else 16,
+                                  "directionalHitRate": 0 if rid == RELATIVE else .375,
+                                  "policy": {"activeFloor": 12, "activeMinHitRate": .6}}})
+        current["hypotheses"] = hypotheses
+        group = {"action": "BUY", "executionEligible": False, "supportingRuleIds": [RELATIVE, RATE],
+                 "hypothesisIds": [h["id"] for h in hypotheses]}
+        judgment = brief["judgment"]
+        judgment["candidateGroups"] = [group]
+        judgment["responsePlan"] = {**IDENTITY, "version": "native-response-plan-v2", "authority": "typedb-materialized-synthesis",
+                                    "pendingCandidates": [{**group, "pendingReason": "execution-qualification-pending"}]}
+        frozen = deepcopy(packet)
+        summary = compact_rulebox_summary(packet)
+        rows = next(rows for key, _, rows in summary["sections"] if key == "decision-basis")
+        self.assertIn("신규 매수 검토 근거의 성과 판정 사례 0건 / 최소 12건 필요", str(rows))
+        self.assertIn("성과 판정 사례 16건 · 과거 방향 적중률 37.5% / 기준 60% 미달", str(rows))
+        self.assertEqual("현재도 적용 중", next(g["state"] for g in summary["ruleChecks"] if g["ruleId"] == RATE))
+        self.assertNotIn("매매 후보로 선정하지 않았습니다", str(rows))
+        self.assertEqual(frozen, packet)
+        group["hypothesisIds"] = ["hypothesis:" + RELATIVE]
+        self.assertNotIn("성과 판정 사례 16건", str(compact_rulebox_summary(packet)["sections"]))
+        judgment["responsePlan"]["worldId"] = "other"
+        self.assertNotIn("성과 판정 사례 0건", str(compact_rulebox_summary(packet)["sections"]))
+
     def test_confirmed_counter_observation_explains_quarantined_evidence(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
 

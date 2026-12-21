@@ -36,6 +36,11 @@ class DecisionView:
         return tuple(a for a in self.candidates if a != "HOLD" or self.quantity != 0)
 
 
+def unheld_holding_observation(snapshot):
+    view = DecisionView.read(snapshot)
+    return bool(view and view.quantity == 0 and view.candidates == ("HOLD",) and view.final == "NO_ACTION")
+
+
 def qualification_pending_rules(snapshot):
     judgment = (snapshot.get("decisionBrief") or {}).get("judgment") or {}
     if (judgment.get("authority") != "typedb-materialized-synthesis"

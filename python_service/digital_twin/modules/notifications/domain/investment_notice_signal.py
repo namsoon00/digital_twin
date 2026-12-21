@@ -72,14 +72,18 @@ def _rule_direction(row, *, explicit_action):
     return ""
 
 
-def verified_rule_directions(current, ids):
-    """Return authored market directions for the specified proven rule IDs."""
-    proven = {rule["id"] for rule in current.get("rules") or [] if rule.get("id") in ids
+def verified_market_rule_ids(current, ids):
+    return {rule["id"] for rule in current.get("rules") or [] if rule.get("id") in ids
               and rule.get("matched") is True and rule.get("evidenceUsableForJudgement") is True
               and not rule.get("referenceOnly") and rule_notice_execution_proven(rule)
               and not is_entry_review_deferral_claim(rule.get("claimContract"))
               and (rule.get("claimContract") or {}).get("claimType") == "market-hypothesis"
               and (rule.get("claimContract") or {}).get("ruleId") == rule["id"]}
+
+
+def verified_rule_directions(current, ids):
+    """Return authored market directions for the specified proven rule IDs."""
+    proven = verified_market_rule_ids(current, ids)
     brief = current["decisionBrief"]
     directions = {}
     for group in ("candidates", "unavailableCandidates", "checks"):

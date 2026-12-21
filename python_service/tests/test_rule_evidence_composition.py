@@ -1624,6 +1624,53 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("주의 근거", combined["lead"])
         self.assertEqual("buy-favorable", relation_signal_presentation(packet, "account-1", "NVDA")[0])
 
+    def test_unheld_recovery_observation_shows_performance_without_promoting_hold(self):
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+        from digital_twin.modules.notifications.domain.investment_notice_perspective import investment_perspective
+        from digital_twin.modules.notifications.domain.investment_notice_signal import relation_signal_presentation
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        rid = "graph.price.reclaim.thesis_support.v1"
+        current.update(source="watchlist", observedAt=AT)
+        next(f for f in current["facts"] if f["id"] == "quantity")["value"] = 0
+        rule = next(r for r in current["rules"] if r["id"] == RELATIVE)
+        rule.update(id=rid, matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": rid,
+                                                       "claimContractId": "claim:reclaim", "ruleFingerprint": "v1"})
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", action="NO_ACTION",
+                     candidateActions=["HOLD"], finalActionSelected=False, qualificationPending=True,
+                     dispositionCode="HYPOTHESIS_QUALIFICATION_PENDING", executionDisposition="hypothesis-qualification-required",
+                     candidates=[{"ruleId": rid, "action": "HOLD", "decisionEffect": "support", "evidenceRole": "support",
+                                  "ruleKind": "predictive-hypothesis", "relationType": "HAS_INFERRED_SUPPORT"}])
+        hypothesis = {"id": "hypothesis:reclaim", "claimContract": deepcopy(rule["claimContract"]),
+                      "qualification": {"status": "observed", "decisiveOutcomeCount": 10, "directionalHitRate": .3,
+                                        "policy": {"activeFloor": 12, "activeMinHitRate": .6}}}
+        current["hypotheses"] = [hypothesis]
+        brief["judgment"]["candidateGroups"] = [{"action": "HOLD", "executionEligible": False,
+                                                "supportingRuleIds": [rid], "hypothesisIds": [hypothesis["id"]]}]
+        group = next(g for g in brief["judgment"]["evidenceComposition"]["evidenceGroups"] if g["ruleId"] == RELATIVE)
+        group.update(ruleId=rid, sourceMeasurements=measurement_packet(rid, "NVDA", "model", "feature", AT, [{
+            "conditionId": "reclaim", "evidenceId": "stock:NVDA#ma5", "field": "ma5Distance",
+            "observedValue": 2.44, "operator": ">=", "expectedValue": 0, "provenance": {"sourceAsOf": AT}}]))
+        event.update(eligible=True, changeKind="reactivated", sourceRuleIds=[rid], previousState="invalidated",
+                     currentState="observed", ruleComparisons=[{"ruleId": rid, "comparison": "verified"}])
+        frozen = deepcopy(packet)
+        summary = investment_perspective(compact_rulebox_summary(packet), packet)
+        self.assertIn("현재 가격 회복을 살펴볼 근거", summary["lead"])
+        self.assertIn("2.44% 위", summary["lead"])
+        rows = next(rows for key, _, rows in summary["sections"] if key == "decision-basis")
+        self.assertIn("관심종목 관찰 근거이며 신규 매수 후보는 아닙니다", str(rows))
+        self.assertIn("성과 판정 사례 10건 / 최소 12건 필요", str(rows))
+        self.assertIn("과거 방향 적중률 30% / 기준 60% 미달", str(rows))
+        self.assertEqual(("neutral", "매매 검토 후보: 없음 · 최종 판단: 매수·매도 결정 없음"),
+                         relation_signal_presentation(packet, "account-1", "NVDA"))
+        self.assertEqual(frozen, packet)
+        hypothesis["claimContract"]["ruleFingerprint"] = "other-version"
+        self.assertNotIn("성과 판정 사례 10건", str(compact_rulebox_summary(packet)["sections"]))
+        next(f for f in current["facts"] if f["id"] == "quantity")["value"] = 1
+        self.assertNotIn("관심종목 관찰 근거이며 신규 매수 후보는 아닙니다", str(compact_rulebox_summary(packet)["sections"]))
+
     def test_relative_counter_reason_shows_scoped_comparison_without_changing_rule_roles(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 

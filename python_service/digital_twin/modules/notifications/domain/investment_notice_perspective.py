@@ -1,8 +1,8 @@
 """Explain the investment meaning of frozen evidence before listing rule checks."""
 
 from .composed_rule_presentation import NUMBER_OPERATORS, _context, _usable_clock, number_comparison, selected_measurements
-from .investment_notice_change import DecisionView
-from .investment_notice_signal import verified_rule_directions
+from .investment_notice_change import DecisionView, unheld_holding_observation
+from .investment_notice_signal import verified_market_rule_ids, verified_rule_directions
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_notice_focus import SCOPE, notice_rule_ids
 from .rule_observation_digest import compact_market_values, relative_performance_sentence
@@ -93,7 +93,14 @@ def _market_perspective(summary, packet, current):
                for rid in notice_rule_ids(e)
                if any(r.get("ruleId") == rid and r.get("comparison") == "verified" for r in e.get("ruleComparisons") or [])}
     directions = verified_rule_directions(current, ids)
-    if not directions:
+    recovery_ids = set()
+    if not directions and unheld_holding_observation(current):
+        recovery = {g["ruleId"] for g in groups if g.get("role") == "회복 흐름을 보는 근거" and g["ruleId"] in ids}
+        recovery_ids = verified_market_rule_ids(current, recovery) & {
+            r.get("ruleId") for r in current["decisionBrief"].get("candidates") or []
+            if r.get("action") == "HOLD" and r.get("decisionEffect") == "support" and r.get("evidenceRole") == "support"
+            and not set(r.get("exclusionReasons") or []) & {"unusable-rule-evidence", "reference-only-rule"}}
+    if not directions and not recovery_ids:
         return "", {}
     judgment = current["decisionBrief"].get("judgment") or {}
     if judgment.get("authority") != "typedb-materialized-synthesis" or any(judgment.get(k) != current[k] for k in SCOPE):
@@ -108,6 +115,10 @@ def _market_perspective(summary, packet, current):
     currency = facts.get("currency") or ("USD" if current.get("market") == "US" else "KRW")
     selected = selected_measurements(judgment, before, [{"sourceRuleIds": sorted(ids)}], currency,
                                      limit=None, cause_only=True, rule_labels={})
+    if recovery_ids:
+        reading = _evidence_reading([s for s in selected if s["ruleId"] in recovery_ids],
+                                    currency, facts, investor_coverage)
+        return ("현재 가격 회복을 살펴볼 근거가 확인됐습니다. " + reading, {}) if reading else ("", {})
     readings = {}
     mixed = any(_UP in v for v in directions.values()) and any(_DOWN in v for v in directions.values())
     for direction in (_UP, _DOWN):

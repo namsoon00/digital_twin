@@ -1731,7 +1731,8 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         brief = current["decisionBrief"]
         brief.update(IDENTITY, authority="typedb-materialized-decision-effects")
         for rule in current["rules"]:
-            rule.update(matched=True, claimContract={"claimType": "market-hypothesis"})
+            rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": rule["id"],
+                        "expectedDirection": "risk" if rule["id"] == RATE else "support"})
         event = packet["customerEvents"][0]
         event.update(changeKind="counter-added", sourceRuleIds=[RELATIVE], evidenceChanges=[
             {"kind": "counter-added", "evidence": [{"change": "added", "evidence": {"ruleId": RATE}}]},
@@ -1758,6 +1759,24 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertEqual([RATE], [g["ruleId"] for g in result["ruleChecks"] if g["trigger"]])
         self.assertEqual(options["lead"], result["lead"])
         self.assertEqual(before, packet)
+        # A relative resilience signal can counter a risk, not only the reverse.
+        cause = next(r for r in current["rules"] if r["id"] == RATE)
+        owner = next(r for r in current["rules"] if r["id"] == RELATIVE)
+        cause["claimContract"]["expectedDirection"] = "support"
+        owner["claimContract"]["expectedDirection"] = "risk"
+        positive = {**row, "operator": ">=", "expectedValue": 2, "observedValue": 2.14,
+                    "context": {**row["context"], "stockChangeRate": -.26, "proxyChangeRate": -2.4}}
+        group["sourceMeasurements"] = measurement_packet(RATE, "NVDA", "model", "feature", AT, [positive])
+        result = grouped_rule_notice({"sections": []}, packet, brief["judgment"], "USD", **options)
+        self.assertIn("LQD보다 2.14%p 덜 하락했습니다. 기준을 충족해 기존 하락 위험 판단의 반대 근거가 됐습니다.",
+                      result["ruleDecisionStory"]["reason"])
+        self.assertNotIn("새 주의 근거", result["ruleDecisionStory"]["reason"])
+        cause["claimContract"].pop("expectedDirection")
+        result = grouped_rule_notice({"sections": []}, packet, brief["judgment"], "USD", **options)
+        self.assertIn("기존 판단과 비교할 근거가 추가됐습니다", result["ruleDecisionStory"]["reason"])
+        cause["claimContract"]["expectedDirection"] = "risk"
+        owner["claimContract"]["expectedDirection"] = "support"
+        group["sourceMeasurements"] = measurement_packet(RATE, "NVDA", "model", "feature", AT, [row])
         next(r for r in current["rules"] if r["id"] == RELATIVE)["evidenceUsableForJudgement"] = False
         result = grouped_rule_notice({"sections": []}, packet, brief["judgment"], "USD", **options)
         self.assertIn("LQD보다", result["ruleDecisionStory"]["reason"])

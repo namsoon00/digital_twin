@@ -259,8 +259,26 @@ def _relative_counter_evidence(events, active, judgment, currency):
     value = numeric(row["observedValue"])
     title = relative_performance_sentence(proxy, value, both_down=both_down, compact=True)
     title = title + " · 기준 충족" if len(title) <= 54 else ""
-    reason = relative_performance_sentence(proxy, value, both_down=both_down) + " 기준을 충족해 새 주의 근거가 됐습니다."
     owners = {rid for e in events for rid in e.get("sourceRuleIds") or []} - added
+    claim = (active[cause["ruleId"]].get("claimContract") or {})
+    direction = claim.get("expectedDirection") if claim.get("ruleId") == cause["ruleId"] else None
+    # A counter link can oppose a risk hypothesis as well as a support
+    # hypothesis. Its relationship role alone does not imply market risk.
+    if direction == "risk" and value < 0:
+        meaning = "기준을 충족해 새 주의 근거가 됐습니다."
+    elif direction == "support" and value > 0:
+        meaning = "기준을 충족해 기존 판단과 비교할 상대 강세 근거가 됐습니다."
+        if len(owners) == 1:
+            rid = next(iter(owners))
+            owner = active.get(rid) or {}
+            owner_claim = owner.get("claimContract") or {}
+            if (owner_claim.get("ruleId") == rid and owner_claim.get("expectedDirection") == "risk"
+                    and owner.get("matched") is True and owner.get("evidenceUsableForJudgement") is True
+                    and not owner.get("referenceOnly") and rule_notice_execution_proven(owner)):
+                meaning = "기준을 충족해 기존 하락 위험 판단의 반대 근거가 됐습니다."
+    else:
+        meaning = "기준을 충족해 기존 판단과 비교할 근거가 추가됐습니다."
+    reason = relative_performance_sentence(proxy, value, both_down=both_down) + " " + meaning
     reference = ""
     reference_witness = None
     if len(owners) == 1 and (owner := _relative_witness(next(iter(owners)), active, judgment, currency)):

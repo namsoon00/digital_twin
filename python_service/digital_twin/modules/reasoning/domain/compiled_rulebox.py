@@ -250,19 +250,41 @@ class CompiledRuleboxEvaluator:
         matches, evaluated, checks = [], [], 0
         entry_wait = {}
         index = evidence_relation_index(graph)
+        model_candidates = {}
 
         def check_budget():
             nonlocal checks
             checks += 1
-            if checks > self.maximum_checks or self.clock() - started > self.deadline_seconds:
-                raise RuleboxExecutionLimit("RuleBox execution budget exhausted; no partial decision published")
+            elapsed = self.clock() - started
+            if checks > self.maximum_checks or elapsed > self.deadline_seconds:
+                raise RuleboxExecutionLimit(f"RuleBox execution budget exhausted ({checks} checks, {elapsed:.3f}s); no partial decision published")
 
         def condition_match(subject, condition):
             check_budget()
             if condition.kind == "subject_property":
                 props = {**subject.properties, "entityId": subject.entity_id, "kind": subject.kind}
                 return value_matches(props.get(condition.field), condition.operator, condition.value, props), []
-            candidates = index["bySubjectDirectionType"].get((subject.entity_id, condition.direction, condition.relation_type), [])
+            key = (subject.entity_id, condition.direction, condition.relation_type)
+            candidates = index["bySubjectDirectionType"].get(key, [])
+            # Governed model rules bind exact contract IDs. Build the lookup
+            # once per subject/direction, retaining unusual non-string inputs
+            # for the original predicate evaluator and preserving every witness.
+            contract = condition.target_property_filters.get("hypothesisContractId")
+            alternatives = [contract] if isinstance(contract, str) else contract
+            if (condition.relation_type == "HAS_MODEL_SIGNAL" and isinstance(alternatives, list)
+                    and alternatives and all(isinstance(v, str) and v.startswith("graph.") for v in alternatives)):
+                if key not in model_candidates:
+                    by_id, fallback = defaultdict(list), []
+                    for pair in candidates:
+                        target = pair[1]
+                        cid = (target.properties or {}).get("hypothesisContractId") if target else None
+                        if isinstance(cid, str):
+                            by_id[cid].append(pair)
+                        else:
+                            fallback.append(pair)
+                    model_candidates[key] = (by_id, fallback)
+                by_id, fallback = model_candidates[key]
+                candidates = [pair for cid in sorted(set(alternatives)) for pair in by_id.get(cid, [])] + fallback
             found = []
             for relation, target in candidates:
                 check_budget()
@@ -371,6 +393,7 @@ class CompiledRuleboxEvaluator:
                     if "_relationId" not in relation.properties:
                         relation.properties["_relationId"] = _relation_identity(relation)
                 index = evidence_relation_index(graph)
+                model_candidates.clear()
         check_budget()
         return {"status": "ok", "backend": COMPILED_RULEBOX_VERSION,
                 "compiledRuleboxFingerprint": self.program.fingerprint,

@@ -48,6 +48,15 @@ released without changing the delivery owner, so the next correction can be save
 Direct database edits that bypass the governed save/restore
 API do not automatically create a runtime release.
 
+Release admission evaluates the account's entire symbol scope without delivery.
+Its execution deadline is ten seconds per target symbol, capped at 120 seconds,
+only for the explicit `compiled-release-admission` validation context. Live
+execution retains the ten-second deadline and existing check limit. Both paths
+require complete execution; a deadline failure publishes no partial result.
+The evaluator indexes exact `HAS_MODEL_SIGNAL` hypothesis-contract identifiers
+per subject, retaining all matching evidence and applying the original filter
+semantics, including non-string fallback values.
+
 Admission checks every account and symbol and can take minutes on this machine;
 the save screen keeps the operation visible instead of abandoning the response
 at the general 30-second API timeout. This is release validation time, separate

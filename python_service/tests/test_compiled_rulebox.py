@@ -37,6 +37,24 @@ class CompiledRuleboxTests(unittest.TestCase):
         self.assertEqual({r.rule_id for r in rules if r.enabled}, set(p.rule_order))
         self.assertEqual(len(rules), len(p.rules()))
 
+    def test_exact_model_contract_index_preserves_witnesses_with_fewer_checks(self):
+        r = rule(conditions=[{"condition_id":"model", "kind":"relation", "relation_type":"HAS_MODEL_SIGNAL",
+            "target_kind":"statistical-model-hypothesis-evidence", "target_property_filters":{
+                "hypothesisContractId":["graph.a", "graph.b"], "contractMatched":True}}])
+        facts = graph()
+        for i in range(100):
+            cid = "graph.a" if i in (2, 4) else "graph.b" if i in (6, 8) else "graph.unrelated."+str(i)
+            node = OntologyEntity("model:"+str(i), cid, "statistical-model-hypothesis-evidence",
+                {"hypothesisContractId": cid, "contractMatched": i != 8})
+            facts.entities.append(node)
+            facts.relations.append(OntologyRelation("stock:A", node.entity_id, "HAS_MODEL_SIGNAL", properties={"_relationId":"model-edge:"+str(i)}))
+        facts.entities.append(OntologyEntity("model:list", "list", "statistical-model-hypothesis-evidence",
+            {"hypothesisContractId":["graph.a", "graph.else"], "contractMatched":True}))
+        facts.relations.append(OntologyRelation("stock:A", "model:list", "HAS_MODEL_SIGNAL", properties={"_relationId":"model-edge:list"}))
+        outcome = evaluate([r], facts, materialize=False)
+        self.assertEqual(["model-edge:2", "model-edge:4", "model-edge:6", "model-edge:list"], outcome["matches"][0]["evidenceRelationIds"])
+        self.assertLess(outcome["checks"], 12)
+
     def test_account_threshold_and_default_are_distinct(self):
         self.assertEqual(1, len(evaluate([rule()], graph(-9))["matches"]))
         self.assertFalse(evaluate([rule()], graph(-9, lossLimit=-12))["matches"])

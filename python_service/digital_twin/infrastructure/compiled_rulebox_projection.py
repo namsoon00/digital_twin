@@ -151,7 +151,14 @@ class CompiledPortfolioProjectionRecorder(PortfolioOntologyProjectionRecorder):
         snapshot_id = "compiled-abox:" + source_fingerprint[:32]
         graph.worldview["aboxSnapshotId"] = snapshot_id
         progress("evaluation.start", ruleCount=len(program.rule_order))
-        evaluation = CompiledRuleboxEvaluator(program).evaluate(graph, symbols=symbols)
+        # Release admission deliberately evaluates all stocks in an account at
+        # once. Keep the live request's ten-second bound while allowing this
+        # zero-delivery batch one equivalent budget per subject (capped).
+        offline_admission = (context.get("validationOnly") is True
+                             and context.get("validationPurpose") == "compiled-release-admission")
+        evaluator = (CompiledRuleboxEvaluator(program, deadline_seconds=min(120, 10 * max(1, len(symbols))))
+                     if offline_admission else CompiledRuleboxEvaluator(program))
+        evaluation = evaluator.evaluate(graph, symbols=symbols)
         progress("evaluation.done", runtimeMs=evaluation["durationMs"], matchedCount=len(evaluation["matches"]))
         inference = inference_snapshot(evaluation, snapshot_id=snapshot_id,
             source_fingerprint=source_fingerprint, account_id=snapshot.account_id,

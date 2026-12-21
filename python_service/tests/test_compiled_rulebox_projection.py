@@ -71,6 +71,17 @@ class CompiledProjectionTests(unittest.TestCase):
         self.assertTrue(packet['rules'])
         self.assertTrue(all(rule_notice_execution_proven(r) and not r['nativeProof'] for r in packet['rules']))
 
+    def test_release_admission_batch_budget_preserves_live_default(self):
+        target = ["005930", "000660"]
+        for context, kwargs in (({}, {}), ({"validationOnly":True}, {}),
+                ({"validationOnly":True,"validationPurpose":"compiled-release-admission"}, {"deadline_seconds":20})):
+            with self.subTest(context=context), patch("digital_twin.infrastructure.compiled_rulebox_projection.CompiledRuleboxEvaluator") as factory:
+                recorder = self.recorder()
+                factory.return_value.evaluate.side_effect = RuntimeError("stop after budget selection")
+                with self.assertRaisesRegex(RuntimeError, "stop after budget selection"):
+                    recorder.record_snapshot(source_snapshot(), target, reasoning_context=context)
+                factory.assert_called_once_with(recorder.repository.program, **kwargs)
+
     def test_failed_durable_commit_cannot_publish_a_complete_projection(self):
         store=MemoryAudit(); store.complete_with_execution_trace=Mock(side_effect=OSError('disk unavailable'))
         recorder=self.recorder(store); snapshot=source_snapshot(); before=deepcopy(snapshot.metadata)

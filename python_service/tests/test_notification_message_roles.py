@@ -217,6 +217,28 @@ class NotificationMessageRoleTests(unittest.TestCase):
         packet["customerEvents"][0]["accountId"] = "other"
         self.assertNotIn("115", rule_notice_check_title(summary, packet))
 
+    def test_confirmed_addition_headings_describe_observations_not_future_checks(self):
+        from digital_twin.modules.notifications.domain.rule_notice_check_title import rule_notice_check_title
+
+        scope = dict(accountId="acct", symbol="TEST", worldId="world", inferenceGenerationId="gen",
+                     sourceAboxSnapshotId="abox")
+        rule = {"id": "rule", "nativeProof": True, "matched": True, "evidenceUsableForJudgement": True}
+        event = {**scope, "sourceRuleIds": ["rule"], "ruleComparisons": [{"ruleId": "rule", "comparison": "verified"}]}
+        group = {"ruleId": "rule", "trigger": True, "title": "가격 흐름", "values": ["20일 구간 후반 주가 0.32% 상승 · 기준 상승 · 충족"],
+                 "checks": ["다음 시세에서도 20일 구간 후반 주가가 상승하는지 확인합니다."]}
+        packet = {"current": {**scope, "proofIdentityVerified": True, "rules": [rule]}, "customerEvents": [event]}
+        summary = {"sections": [], "ruleChecks": [group]}
+        for kind, state, label in (("support-added", "지지 근거 추가", "새 지지 근거 확인"),
+                                   ("observed", "처음 확인", "새 조건 확인"),
+                                   ("counter-added", "반대 근거 추가", "반대 근거 확인")):
+            event["changeKind"], group["state"] = kind, state
+            self.assertEqual(label + " · " + group["values"][0], rule_notice_check_title(summary, packet))
+        event["changeKind"], group["state"] = "support-added", "지지 근거 추가"
+        changed = {**summary, "decisionChange": {"materialChange": True, "title": "신규 매수 후보 변경"}}
+        self.assertEqual("신규 매수 후보 변경", rule_notice_check_title(changed, packet))
+        event["ruleComparisons"][0]["comparison"] = "unverified"
+        self.assertNotIn("새 지지 근거 확인", rule_notice_check_title(summary, packet))
+
     def test_named_counter_reason_distinguishes_added_and_removed_evidence(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import _named_counter_reason
 

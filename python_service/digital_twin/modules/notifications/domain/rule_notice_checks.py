@@ -90,6 +90,10 @@ def _qualification_deferral_rows(current, brief, groups, active):
     rows = ["종합 판단에서는 근거의 성과 검증 기준을 아직 충족하지 않아 매매 후보로 선정하지 않았습니다."] if pending else []
     excluded = {row.get("ruleId") for row in brief.get("unavailableCandidates") or []
                 if row.get("exclusionReasons") == ["no-eligible-linked-hypothesis"]}
+    unqualified = {row.get("ruleId") for row in brief.get("unavailableCandidates") or []
+                   if row.get("exclusionReasons") == ["outside-allowed-actions"]
+                   and any(h.get("executionEligible") is False and h.get("qualification") in {"shadow", "observed", "limited-active"}
+                           for h in row.get("hypotheses") or [])}
     for group in groups:
         rule = active.get(group["ruleId"]) or {}
         if (not group["trigger"] or group["state"] not in CONFIRMATIONS | {"반대 근거 추가"}
@@ -99,6 +103,11 @@ def _qualification_deferral_rows(current, brief, groups, active):
         results = [q for hypothesis in current.get("hypotheses") or []
                    if (q := exact_rule_qualification(rule, hypothesis))]
         if not results or any(q != results[0] for q in results[1:]):
+            if research_only and group["ruleId"] in unqualified:
+                label = group["title"] + ": " if len(groups) > 1 else ""
+                rows.append(label + "이번에 확인된 규칙의 개별 성과 검증 기록은 확인되지 않았습니다.")
+                if len(rows) == 3:
+                    break
             continue
         q = results[0]
         count = numeric(q.get("decisiveOutcomeCount"))

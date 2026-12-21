@@ -82,9 +82,14 @@ def _confirmed_group_title(triggering, events, current):
     kinds = {event.get("changeKind") for event in events}
     if kinds == {"reactivated"} and group.get("state") == "조건 충족":
         return group["title"] + " · 조건 재확인"
-    if kinds == {"counter-added"} and group.get("state") == "반대 근거 추가":
+    confirmed_labels = {
+        ("counter-added", "반대 근거 추가"): "반대 근거 확인",
+        ("support-added", "지지 근거 추가"): "새 지지 근거 확인",
+        ("observed", "처음 확인"): "새 조건 확인",
+    }
+    if len(kinds) == 1 and (label := confirmed_labels.get((next(iter(kinds)), group.get("state")))):
         value = group["values"][0]
-        return "반대 근거 확인 · " + value if len(value) <= 50 else "기존 판단의 반대 근거 확인"
+        return label + " · " + value if len(value) <= 50 else label
     return ""
 
 
@@ -104,11 +109,16 @@ def rule_notice_check_title(summary, packet):
     triggering = [group for group in summary.get("ruleChecks") or [] if group["trigger"]]
     if len(triggering) == 1 and triggering[0].get("observedTitle"):
         return triggering[0]["observedTitle"]
+    decision_change = summary.get("decisionChange") or {}
+    # A changed candidate or final decision takes priority over a generic
+    # confirmation headline; the evidence details remain in the body.
+    if (decision_change.get("materialChange") and decision_change.get("title")
+            and all(e.get("changeKind") in {"support-added", "observed"} for e in events)):
+        return decision_change["title"]
     if title := _confirmed_group_title(triggering, events, current):
         return title
     # When no proven observation already supplies a headline, describe the
     # actual decision transition before falling back to a future check.
-    decision_change = summary.get("decisionChange") or {}
     if decision_change.get("materialChange") and decision_change.get("title"):
         return decision_change["title"]
     for row in contract.get("measurements") or []:

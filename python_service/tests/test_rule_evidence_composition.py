@@ -1488,6 +1488,12 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         current["hypotheses"][0]["claimContract"] = deepcopy(rule["claimContract"])
         brief["unavailableCandidates"][0]["exclusionReasons"] = ["outside-allowed-actions"]
         self.assertNotIn("성과 재검증 중이며 매매 후보에서 제외됐습니다", str(compact_rulebox_summary(packet)["sections"]))
+        # A linked shadow hypothesis is not necessarily proof of this exact rule's performance.
+        brief["unavailableCandidates"][0]["hypotheses"] = [{"qualification": "shadow", "executionEligible": False}]
+        current["hypotheses"][0]["claimContract"]["ruleFingerprint"] = "different"
+        rows = next(rows for key, _, rows in compact_rulebox_summary(packet)["sections"] if key == "decision-basis")
+        self.assertIn("개별 성과 검증 기록은 확인되지 않았습니다", rows[0])
+        self.assertNotIn("성과 판정 사례 5건", str(rows))
 
     def test_relative_counter_reason_shows_scoped_comparison_without_changing_rule_roles(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice

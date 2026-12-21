@@ -1544,6 +1544,86 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         current["hypotheses"][0]["claimContract"]["ruleFingerprint"] = "different"
         self.assertNotIn("성과 판정 사례 0건", str(compact_rulebox_summary(packet)["sections"]))
 
+    def test_investment_perspective_preserves_decision_and_reads_continuing_relative_support(self):
+        from digital_twin.modules.notifications.domain.investment_notice_perspective import investment_perspective
+        from digital_twin.modules.notifications.domain.investment_notice_signal import relation_signal_presentation
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", action="NO_ACTION",
+                     candidateActions=[], finalActionSelected=False,
+                     checks=[{"ruleId": RELATIVE, "ruleKind": "predictive-hypothesis", "evidenceRole": "support",
+                              "relationType": "HAS_INFERRED_SUPPORT", "decisionEffect": "defer"}])
+        for rule in current["rules"]:
+            rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": rule["id"]})
+        event.update(eligible=True, changeKind="counter-removed", sourceRuleIds=[RELATIVE],
+                     evidenceChanges=[{"kind": "counter-removed", "evidence": [
+                         {"change": "removed", "evidence": {"ruleId": RATE}}]}],
+                     ruleComparisons=[{"ruleId": RATE, "comparison": "verified"}])
+        group = next(g for g in brief["judgment"]["evidenceComposition"]["evidenceGroups"] if g["ruleId"] == RELATIVE)
+
+        def measurement(at, stock, proxy, aligned=True):
+            return measurement_packet(RELATIVE, "NVDA", "model", "feature", at, [{
+                "conditionId": "relative", "evidenceId": "stock:NVDA#relative", "field": "relativeReturnPct",
+                "observedValue": stock - proxy, "operator": ">=", "expectedValue": 2,
+                "context": {"comparisonWindow": "session-change", "proxySymbol": "BTC", "stockChangeRate": stock,
+                            "proxyChangeRate": proxy, "timestampsAligned": aligned}, "provenance": {"sourceAsOf": at}}])
+
+        group["sourceMeasurements"] = measurement(AT, -.68, -3.02)
+        previous = deepcopy(current)
+        earlier = "2026-08-09T07:00:00Z"
+        next(g for g in previous["decisionBrief"]["judgment"]["evidenceComposition"]["evidenceGroups"]
+             if g["ruleId"] == RELATIVE)["sourceMeasurements"] = measurement(earlier, .2, -2.63)
+        packet.update(previous=previous, baselineAvailable=True)
+        summary = {"lead": "매매 판단 보류", "ruleChecks": [
+            {"ruleId": RATE, "trigger": True, "state": "반대 근거 제외"},
+            {"ruleId": RELATIVE, "trigger": False, "state": "현재도 적용 중"}],
+            "visibleRuleIds": [RATE, RELATIVE], "sections": [
+                ("notification-purpose", "알림 이유", ["반대 근거 제외"]),
+                ("rule-check-1", "제외된 위험", ["제외 비교 수치 미확인"]),
+                ("rule-check-2", "상대 강세", ["2.34%p / 기준 2%p 이상"]),
+                ("decision-basis", "현재 판단", ["성과 판정 0건"]),
+                ("next-check-contract", "다음 확인", ["비교 자산 대비 차이 확인"])]}
+        frozen = deepcopy(packet)
+        projected = investment_perspective(summary, packet)
+        self.assertIn("BTC보다 2.34%p 덜 하락", projected["lead"])
+        self.assertIn("종목 자체도 0.68% 하락", projected["lead"])
+        self.assertIn("2.83%p에서 2.34%p로 줄었습니다", projected["lead"])
+        self.assertEqual("decision-basis", projected["sections"][1][0])
+        self.assertEqual(["매매 판단 보류", "성과 판정 0건"], projected["sections"][1][2])
+        self.assertIn("긍정 근거", next(s[1] for s in projected["sections"] if s[0] == "rule-check-2"))
+        self.assertEqual("제외된 위험", next(s[1] for s in projected["sections"] if s[0] == "rule-check-1"))
+        self.assertEqual("neutral", relation_signal_presentation(packet, "account-1", "NVDA")[0])
+        self.assertEqual(frozen, packet)
+        previous["worldId"] = "other"
+        self.assertNotIn("2.83%p", investment_perspective(summary, packet)["lead"])
+        group["sourceMeasurements"] = measurement(AT, -.68, -3.02, aligned=False)
+        self.assertIs(summary, investment_perspective(summary, packet))
+        group["sourceMeasurements"] = measurement(AT, -.68, -3.02)
+        brief["checks"][0]["ruleKind"] = "policy-constraint"
+        self.assertIs(summary, investment_perspective(summary, packet))
+
+        # A continuing, proven opposing rule belongs in the overview, not in
+        # the alert's direction header, which is still about the new change.
+        brief["checks"][0]["ruleKind"] = "predictive-hypothesis"
+        brief["unavailableCandidates"] = [{"ruleId": RATE, "ruleKind": "predictive-hypothesis",
+                                           "action": "TRIM", "decisionEffect": "constrain", "evidenceRole": "risk"}]
+        risk_group = next(g for g in brief["judgment"]["evidenceComposition"]["evidenceGroups"] if g["ruleId"] == RATE)
+        risk_group["sourceMeasurements"] = measurement_packet(RATE, "NVDA", "model", "feature", AT, [{
+            "conditionId": "flow", "evidenceId": "stock:NVDA#flow", "field": "smartMoneyNetVolume",
+            "observedValue": -1000, "operator": "<", "expectedValue": 0, "provenance": {"sourceAsOf": AT}}])
+        current["marketSignalCoverage"] = {"investor": {"isEstimate": True, "sourceAsOf": AT}}
+        summary["ruleChecks"][0].update(trigger=False, state="현재도 적용 중")
+        event.update(changeKind="counter-added", sourceRuleIds=[RATE], evidenceChanges=[{
+            "kind": "counter-added", "evidence": [{"change": "added", "evidence": {"ruleId": RELATIVE}}]}])
+        summary["ruleChecks"][1].update(trigger=True, state="반대 근거 추가")
+        combined = investment_perspective(summary, packet)
+        self.assertIn("긍정 근거", combined["lead"])
+        self.assertIn("외국인·기관 합산 순매도 1,000주 (장중 추정)", combined["lead"])
+        self.assertIn("주의 근거", combined["lead"])
+        self.assertEqual("buy-favorable", relation_signal_presentation(packet, "account-1", "NVDA")[0])
+
     def test_relative_counter_reason_shows_scoped_comparison_without_changing_rule_roles(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 

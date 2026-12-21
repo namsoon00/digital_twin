@@ -72,12 +72,8 @@ def _rule_direction(row, *, explicit_action):
     return ""
 
 
-def relation_signal_presentation(packet, account_id, symbol):
-    current = _scoped_snapshot(packet, account_id, symbol)
-    view = DecisionView.read(current) if current else None
-    if view is None:
-        return "neutral", ""
-    ids = set(_changed_evidence_ids(packet["customerEvents"]))
+def verified_rule_directions(current, ids):
+    """Return authored market directions for the specified proven rule IDs."""
     proven = {rule["id"] for rule in current.get("rules") or [] if rule.get("id") in ids
               and rule.get("matched") is True and rule.get("evidenceUsableForJudgement") is True
               and not rule.get("referenceOnly") and rule_notice_execution_proven(rule)
@@ -85,13 +81,24 @@ def relation_signal_presentation(packet, account_id, symbol):
               and (rule.get("claimContract") or {}).get("claimType") == "market-hypothesis"
               and (rule.get("claimContract") or {}).get("ruleId") == rule["id"]}
     brief = current["decisionBrief"]
-    directions = set()
+    directions = {}
     for group in ("candidates", "unavailableCandidates", "checks"):
         for row in brief.get(group) or []:
             excluded = set(row.get("exclusionReasons") or [])
             if (row.get("ruleId") in proven and not excluded & {"unusable-rule-evidence", "reference-only-rule"}
                     and (direction := _rule_direction(row, explicit_action=group != "checks"))):
-                directions.add(direction)
+                directions.setdefault(row["ruleId"], set()).add(direction)
+    return directions
+
+
+def relation_signal_presentation(packet, account_id, symbol):
+    current = _scoped_snapshot(packet, account_id, symbol)
+    view = DecisionView.read(current) if current else None
+    if view is None:
+        return "neutral", ""
+    ids = set(_changed_evidence_ids(packet["customerEvents"]))
+    directions = {direction for values in verified_rule_directions(current, ids).values() for direction in values}
+    brief = current["decisionBrief"]
     direction = "mixed" if len(directions) > 1 else next(iter(directions), "neutral")
     candidates = "·".join(ACTION_LABELS[a] for a in view.visible()) or "없음"
     final = (qualification_wait_label(current, view) or "매수·매도 결정 없음"

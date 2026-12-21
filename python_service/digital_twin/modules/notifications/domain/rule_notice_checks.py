@@ -202,7 +202,7 @@ def _named_counter_reason(events, current):
                 + "’ 판단에 쓰인 조건을 다시 살펴봅니다."
                 + (" 금리와 주가 사이의 원인은 확인되지 않았습니다." if other == "graph.macro.rate.rise.confirmed_risk.v1" else ""))
     return ("‘" + RULE_NAMES[other] + "’ 신호가 이번 판단에서 빠졌습니다. ‘" + RULE_NAMES[owner]
-            + "’은 새 자료에서 다시 확인할 조건입니다.")
+            + "’은 새 자료에서 다시 확인할 조건입니다. 시장 상황이 좋아졌다는 뜻은 아닙니다.")
 
 
 def _relative_witness(rule_id, active, judgment, currency):
@@ -452,6 +452,8 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     # Receipt comparisons keep the actual alert trigger separate from same-generation
     # checks that still matter to the decision. Other candidates stay in the detail.
     related = [r.get("ruleId") for r in brief.get("checks") or [] if r.get("decisionEffect") == "defer"]
+    related.extend(rid for event in events if event.get("changeKind") in {"counter-added", "counter-removed"}
+                   for rid in event.get("sourceRuleIds") or [] if rid not in changes)
     before = (previous.get("decisionBrief") or {}).get("judgment") or {}
     facts = snapshot_facts(current)
     investor_coverage = (current.get("marketSignalCoverage") or {}).get("investor") or {}
@@ -602,5 +604,6 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
             sections.append(("current-snapshot", *snapshot))
     sections.append(("next-check-contract", "다음 확인", next_rows))
     return {**summary, "lead": lead, "sections": sections, "ruleChecks": groups,
+            "visibleRuleIds": [group["ruleId"] for group in shown],
             "observedChangeTitle": recovery_title or (relative_title if relative_reason == evidence_reason else ""),
             "ruleDecisionStory": {"reason": reason, "evidenceReason": evidence_reason, "nextChecks": next_rows}}

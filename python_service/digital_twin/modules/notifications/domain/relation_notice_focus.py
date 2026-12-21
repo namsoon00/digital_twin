@@ -31,6 +31,7 @@ RULE_NAMES = {
     "graph.watchlist.trend_transition.support.v1": "주가 상승세",
     "graph.macro.rate.rise.confirmed_risk.v1": "금리 상승과 주가 하락",
     "graph.temporal.failed_recovery.risk.v1": "반등 뒤 주가 재하락 점검",
+    "graph.market_proxy.relative_resilience.support.v1": "비교 자산 대비 주가 방어력",
     "graph.crypto.exposure.volatility_risk.v1": "가상자산 연동 위험",
 }
 RULE_METHODS = {

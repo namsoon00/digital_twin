@@ -1012,7 +1012,23 @@ def typedb_observation_telegram_message(
             if brief and all(brief.get(k) == current.get(k) for k in ("accountId", "symbol", "worldId", "inferenceGenerationId", "sourceAboxSnapshotId")):
                 summary_packet = {**relation_packet, "current": {**current, "decisionBrief": brief}}
         from digital_twin.modules.notifications.domain.rule_notice_check_title import rule_notice_headline
-        compact = compact_rulebox_summary(summary_packet)
+        from digital_twin.modules.notifications.domain.investment_notice_perspective import investment_perspective
+        base_compact = compact_rulebox_summary(summary_packet)
+        compact = investment_perspective(base_compact, summary_packet)
+
+        def compact_document_for(view):
+            headline = rule_notice_headline(view["checkTitle"], target_name) if view.get("checkTitle") else ""
+            return normalized_customer_investment_document(replace(
+                document, layout="compact-rulebox-v1", role_label="", target="", lead=view["lead"], links=(),
+                headline=headline or document.headline,
+                sections=tuple(CustomerInvestmentSection(key, title, tuple(rows)) for key, title, rows in view["sections"]),
+            ))
+
+        compact_document = compact_document_for(compact)
+        if compact is not base_compact and customer_investment_document_quality(compact_document)["status"] != "passed":
+            # Never discard required rule evidence to fit a synthesized lead.
+            compact = base_compact
+            compact_document = compact_document_for(compact)
         check_headline = (rule_notice_headline(compact["checkTitle"], target_name)
                           if compact.get("checkTitle") else "")
         if compact.get("decisionChange"):
@@ -1047,11 +1063,7 @@ def typedb_observation_telegram_message(
         context["customerInvestmentDetailText"] = render_customer_investment_document(normalized)
         context["customerInvestmentDetailDocumentQuality"] = customer_investment_document_quality(normalized)
         context["ruleboxNotificationSummary"] = compact
-        normalized = normalized_customer_investment_document(replace(
-            document, layout="compact-rulebox-v1", role_label="", target="", lead=compact["lead"], links=(),
-            headline=check_headline or document.headline,
-            sections=tuple(CustomerInvestmentSection(key, title, tuple(rows)) for key, title, rows in compact["sections"]),
-        ))
+        normalized = compact_document
     context["customerInvestmentDocument"] = normalized.to_dict()
     context["customerInvestmentDocumentQuality"] = customer_investment_document_quality(
         normalized, required_sections=("notification-purpose", "decision-impact", "next-check-contract")

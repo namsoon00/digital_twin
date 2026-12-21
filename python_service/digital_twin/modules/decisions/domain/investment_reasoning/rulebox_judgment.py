@@ -106,10 +106,14 @@ def _assemble(identity, management, candidates, restrictions, relation, checks, 
                          for r in management.get('responses') or []],
         'comparisonRequired': len(available_groups) > 1,
         'selectedMarketAction': None, 'orderAuthorized': False}
-    from .rulebox_opinion import market_opinion
+    from .rulebox_opinion import market_opinion, baseline_paper_candidates
     opinion = market_opinion(identity, relation, composition, result["responsePlan"], candidates) if source == "decision-synthesis" else {}
     if opinion:
         result["marketOpinion"] = opinion
+    if source == "decision-synthesis":
+        baseline = baseline_paper_candidates(identity, relation, composition, result["responsePlan"])
+        if baseline:
+            result["baselinePaperCandidates"] = baseline
     # Values and proof identities remain in the record, but repeated polling
     # of the same conclusion is not a new decision.
     semantics = {"status": status, "blockedActions": blocked,

@@ -7,7 +7,7 @@ import json
 from typing import Dict, List, Optional
 
 from digital_twin.modules.decisions.domain.investment_reasoning import SubjectDecisionCase
-from digital_twin.modules.decisions.domain.events import investment_inference_dispatch_decided_event, investment_inference_episode_completed_event, rulebox_opinion_recorded_event
+from digital_twin.modules.decisions.domain.events import investment_inference_dispatch_decided_event, investment_inference_episode_completed_event, rulebox_opinion_paper_events
 from digital_twin.infrastructure.mysql_operational_connection import MySQLOperationalConnection
 from digital_twin.infrastructure.mysql_operational_events import insert_domain_event_with_connection
 from digital_twin.infrastructure.mysql_operational_helpers import _json_loads
@@ -184,8 +184,7 @@ class MySQLSubjectDecisionCaseStore(MySQLOperationalConnection):
                 connection,
                 investment_inference_episode_completed_event(subject_case),
             )
-            opinion = rulebox_opinion_recorded_event(subject_case)
-            if opinion is not None:
+            for opinion in rulebox_opinion_paper_events(subject_case):
                 insert_domain_event_with_connection(connection, opinion)
         if subject_case.inference_dispatch_decision and not existing_dispatch:
             insert_domain_event_with_connection(

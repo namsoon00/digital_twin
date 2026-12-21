@@ -92,3 +92,51 @@ def scoped_market_opinion(judgment):
                 or min(p["validUntil"] for p in opinion["proofs"]) != opinion["validUntil"]):
             return {}
     return opinion
+
+
+def baseline_paper_candidates(identity, relation, composition, plan):
+    """Measure permitted, exactly proven candidates before additional corroboration.
+
+    They remain isolated comparative paper research, including when empirical
+    qualification is pending. They do not become market opinions.
+    """
+    envelope = relation.get("actionEnvelope") or {}
+    if envelope.get("judgementBlocked") or relation.get("dataState") in {"unavailable", "insufficient", "invalid", "failed"}:
+        return []
+    allowed = set(envelope.get("allowedActions") or []) - set(envelope.get("blockedActions") or []) - set(plan.get("notApplicableActions") or [])
+    result = []
+    for group in [*plan.get("reviewCandidates", []), *plan.get("pendingCandidates", [])]:
+        action = group["action"]
+        if action not in allowed & {"BUY", "ADD", "TRIM", "SELL"} or not group.get("hypothesisIds"):
+            continue
+        proofs = [{"sourceRuleId": row["ruleId"], "measurementFingerprint": row["sourceMeasurements"]["measurementFingerprint"],
+                   "validUntil": row["validUntil"]} for row in composition.get("evidenceGroups") or []
+                  if row.get("ruleId") in group.get("supportingRuleIds", []) and row.get("validUntil")]
+        if not proofs:
+            continue
+        result.append({"version": VERSION, "authority": "typedb-materialized-synthesis", **identity,
+            "state": "candidate-baseline", "paperVariant": "candidate-baseline", "action": action,
+            "opinionRuleIds": [], "sourceRuleIds": sorted({p["sourceRuleId"] for p in proofs}), "proofs": proofs,
+            "validUntil": min(p["validUntil"] for p in proofs), "paperEligible": True, "orderAuthorized": False,
+            "executionQualified": False, "combinationQualification": "research",
+            "market": (relation.get("subject") or {}).get("market") or (relation.get("facts") or {}).get("market"),
+            "paperProtocol": "rulebox-opinion-paper-v1"})
+    return result
+
+
+def scoped_baseline_paper_candidates(judgment):
+    composition = judgment.get("evidenceComposition") or {}
+    if any(not judgment.get(k) or composition.get(k) != judgment[k] for k in SCOPE):
+        return []
+    plan = judgment.get("responsePlan") or {}
+    groups = {g["action"]: set(g.get("supportingRuleIds") or []) for g in
+              [*plan.get("reviewCandidates", []), *plan.get("pendingCandidates", [])]}
+    proofs = {(r.get("ruleId"), (r.get("sourceMeasurements") or {}).get("measurementFingerprint"), r.get("validUntil"))
+              for r in composition.get("evidenceGroups") or []}
+    return [r for r in judgment.get("baselinePaperCandidates") or []
+            if r.get("version") == VERSION and r.get("authority") == "typedb-materialized-synthesis"
+            and r.get("state") == "candidate-baseline" and r.get("paperVariant") == "candidate-baseline"
+            and r.get("orderAuthorized") is False and all(r.get(k) == judgment[k] for k in SCOPE)
+            and r.get("proofs") and all(p.get("sourceRuleId") in groups.get(r.get("action"), set())
+                and p.get("validUntil") and (p.get("sourceRuleId"), p.get("measurementFingerprint"), p.get("validUntil")) in proofs
+                for p in r["proofs"]) and r.get("validUntil") == min(p["validUntil"] for p in r["proofs"])]

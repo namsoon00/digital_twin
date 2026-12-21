@@ -265,6 +265,18 @@ class PriceRecoveryPaperQueueTests(StabilizationDatabaseCase):
         self.assertEqual(1, performance["groups"][0]["positiveCount"])
         self.assertEqual(3.49, performance["groups"][0]["meanNetAdvantagePct"])
         self.assertEqual(0, self.replays.run_once())
+        baseline = DomainEvent(EVENT,"case:baseline",payload={**payload,"opinion":{**opinion,
+            "state":"candidate-baseline","paperVariant":"candidate-baseline"}},occurred_at=event.occurred_at)
+        baseline_plan = plan_from_event(baseline)
+        self.assertNotEqual(plan["studyId"],baseline_plan["studyId"])
+        with self.jobs.transaction() as connection:
+            insert_domain_event_with_connection(connection,baseline)
+            insert_domain_event_with_connection(connection,baseline)
+        self.assertEqual(1,self.replays.run_once())
+        baseline_result = self.jobs.get(baseline_plan["studyId"]).result
+        self.assertEqual("closed",baseline_result["status"])
+        self.assertIn("후보 비교 모의투자",self.notifications.get(baseline_result["reportNotificationJobId"]).text)
+        self.assertEqual({"composed","candidate-baseline"}, {r["paperVariant"] for r in self.replays.list(OPINION_KIND)["recentOpinionPerformance"]["groups"]})
 
     def test_forward_paper_registration_waits_for_cutoff_and_fences_interrupted_claim(self):
         self.now = "2026-10-22T04:00:00Z"

@@ -246,3 +246,11 @@ These unit comparisons are separate from actual account orders and from a
 capital-constrained simulated portfolio. They do not establish profitability or
 promote empirical qualification. A new RuleBox version continues to own its
 own trial and evidence lineage.
+
+A second, separately identified candidate-baseline unit trial is registered
+when a native allowed BUY/ADD/TRIM/SELL candidate has exact fresh source
+measurements, even if the additional opinion composition is absent or empirical
+qualification is pending. Baseline and composed trials have distinct identities
+and separate result groups. A baseline trial never selects or publishes a
+market opinion; account restrictions and missing source validity still exclude
+the trial. The two research lanes track the effect of waiting for corroboration.

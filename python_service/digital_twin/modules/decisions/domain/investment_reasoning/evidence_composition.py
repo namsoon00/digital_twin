@@ -75,14 +75,18 @@ def native_evidence_composition(identity, relation):
             if not receipt:
                 missing.add(contract)
                 continue
-            if (condition_execution_proven(condition) and condition.get("judgementEvidenceUsable") is True
-                    and (deadline := _market_deadline(condition))):
+            deadline = (_market_deadline(condition) if condition_execution_proven(condition)
+                        and condition.get("judgementEvidenceUsable") is True else None)
+            if deadline:
                 model_proofs.setdefault(condition.get("conditionId"), []).append((contract, receipt, deadline))
             key = (contract, props.get("releaseId"), receipt["measurementFingerprint"])
+            previous_deadline = receipts.get(key, {}).get("validUntil")
+            clocks = [d for d in (previous_deadline, deadline.isoformat().replace("+00:00", "Z") if deadline else None) if d]
             receipts[key] = {
                 "ruleId": contract, "signalType": props.get("signalType"),
                 "polarity": props.get("polarity"), "horizons": _windows(receipt),
                 "sourceMeasurements": receipt,
+                **({"validUntil": min(clocks)} if clocks else {}),
                 "nativeRuleIds": sorted(set(receipts.get(key, {}).get("nativeRuleIds", [])) | {rid}),
             }
         if (response.get("version") != "rule-evidence-composition-v1"

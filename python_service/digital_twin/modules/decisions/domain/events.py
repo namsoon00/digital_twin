@@ -294,19 +294,28 @@ def investment_validation_changed_event(
     )
 
 
-def rulebox_opinion_recorded_event(subject_case):
-    from digital_twin.modules.decisions.domain.investment_reasoning.rulebox_opinion import scoped_market_opinion
-    opinion = scoped_market_opinion(subject_case.synthesis.rulebox_judgment)
-    if (not subject_case.candidate_set.valid or opinion.get("state") != "selected" or not opinion.get("paperEligible")
-            or opinion.get("action") not in subject_case.candidate_set.allowed_actions
-            or opinion.get("action") in subject_case.candidate_set.blocked_actions
-            or any(opinion.get(k) != v for k, v in {"accountId": subject_case.account_id,
-                "symbol": subject_case.symbol, "inferenceGenerationId": subject_case.inference_generation_id,
-                "sourceAboxSnapshotId": subject_case.source_abox_snapshot_id}.items())):
-        return None
-    name = "investment.rulebox_opinion_recorded"
-    return DomainEvent(name=name, aggregate_id=subject_case.subject_case_id,
-        event_id=_stable_reasoning_event_id(name, subject_case.subject_case_id, subject_case.candidate_set.fingerprint),
-        payload={"subjectCaseId": subject_case.subject_case_id, "candidateFingerprint": subject_case.candidate_set.fingerprint,
-            "deploymentId": subject_case.deployment_id, "releaseFingerprint": subject_case.release_fingerprint,
-            "opinion": opinion})
+def rulebox_opinion_paper_events(subject_case):
+    from digital_twin.modules.decisions.domain.investment_reasoning.rulebox_opinion import scoped_market_opinion, scoped_baseline_paper_candidates
+    judgment = subject_case.synthesis.rulebox_judgment
+    opinion = scoped_market_opinion(judgment)
+    candidates = scoped_baseline_paper_candidates(judgment)
+    values = ([opinion] if opinion.get("state") == "selected" else []) + candidates
+    result = []
+    for value in values:
+        if (not subject_case.candidate_set.valid or not value.get("paperEligible")
+                or value.get("action") not in subject_case.candidate_set.allowed_actions
+                or value.get("action") in subject_case.candidate_set.blocked_actions
+                or any(value.get(k) != v for k, v in {"accountId": subject_case.account_id,
+                    "symbol": subject_case.symbol, "inferenceGenerationId": subject_case.inference_generation_id,
+                    "sourceAboxSnapshotId": subject_case.source_abox_snapshot_id}.items())):
+            continue
+        name = "investment.rulebox_opinion_recorded"
+        parts = [subject_case.subject_case_id, subject_case.candidate_set.fingerprint]
+        if value.get("paperVariant") == "candidate-baseline":
+            parts.extend(["candidate-baseline", value["action"]])
+        result.append(DomainEvent(name=name, aggregate_id=subject_case.subject_case_id,
+            event_id=_stable_reasoning_event_id(name, *parts),
+            payload={"subjectCaseId": subject_case.subject_case_id, "candidateFingerprint": subject_case.candidate_set.fingerprint,
+                "deploymentId": subject_case.deployment_id, "releaseFingerprint": subject_case.release_fingerprint,
+                "opinion": value}))
+    return result

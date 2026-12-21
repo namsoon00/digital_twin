@@ -24,7 +24,10 @@ def paper_study_report_job(event):
         from ..domain.rule_event_presentation import ACTION_LABELS
         trial = data["opinionTrial"]
         action = ACTION_LABELS[data["opinionAction"]]
-        lines = [f"📊 룰박스 모의투자 · {data['symbol']}", f"투자 의견 {action} · {data['startDate']} · 30분 단위 가상거래"]
+        baseline = data.get("paperVariant") == "candidate-baseline"
+        title = "룰박스 후보 비교 모의투자" if baseline else "룰박스 모의투자"
+        description = "규칙 검토 후보" if baseline else "투자 의견"
+        lines = [f"📊 {title} · {data['symbol']}", f"{description} {action} · {data['startDate']} · 30분 단위 가상거래"]
         if trial["status"] == "closed":
             first, last = trial["entry"], trial["exit"]
             lines.extend([f"• 가상 진입 {first['price']:g} {first['currency']} · {first['sourceAsOf']}",

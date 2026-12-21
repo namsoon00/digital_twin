@@ -17,9 +17,11 @@ def plan_from_event(event):
     value = event.payload
     opinion = value.get("opinion") or {}
     action, market = opinion.get("action"), opinion.get("market")
+    variant = opinion.get("paperVariant") or "composed"
     known = clock(event.occurred_at)
     if (event.name != EVENT or opinion.get("paperProtocol") != PROTOCOL
-            or opinion.get("state") != "selected" or opinion.get("paperEligible") is not True
+            or (variant, opinion.get("state")) not in {("composed", "selected"), ("candidate-baseline", "candidate-baseline")}
+            or opinion.get("paperEligible") is not True
             or opinion.get("orderAuthorized") is not False or action not in {"BUY", "ADD", "TRIM", "SELL"}
             or market not in MARKETS or known is None or not all(value.get(k) for k in
                 ("deploymentId", "releaseFingerprint", "subjectCaseId", "candidateFingerprint"))
@@ -39,11 +41,13 @@ def plan_from_event(event):
         "deploymentId": value["deploymentId"], "releaseFingerprint": value["releaseFingerprint"],
         "subjectCaseId": value["subjectCaseId"], "candidateFingerprint": value["candidateFingerprint"],
         "sourceAboxSnapshotId": opinion["sourceAboxSnapshotId"], "inferenceGenerationId": opinion["inferenceGenerationId"],
-        "action": action, "startDate": session, "endDate": session, "knownAt": utc(known),
+        "action": action, "paperVariant": variant, "startDate": session, "endDate": session, "knownAt": utc(known),
         "exitAt": utc(known + HOLDING_WINDOW), "runNotBefore": utc(close), "costBpsPerSide": COST_BPS,
         "opinion": opinion}
-    study["studyId"] = study_identity({k: study[k] for k in (
-        "protocol", "accountId", "symbol", "worldId", "deploymentId", "startDate", "action")})
+    identity = {k: study[k] for k in ("protocol", "accountId", "symbol", "worldId", "deploymentId", "startDate", "action")}
+    if variant == "candidate-baseline":
+        identity["paperVariant"] = variant
+    study["studyId"] = study_identity(identity)
     return study
 
 
@@ -87,9 +91,10 @@ def recent_trial_performance(jobs):
     groups = {}
     for job in jobs:
         study, result = job.request, job.result
-        key = (study.get("deploymentId"), study.get("action"),
-               tuple(sorted((study.get("opinion") or {}).get("opinionRuleIds") or [])))
-        row = groups.setdefault(key, {"deploymentId": key[0], "action": key[1], "opinionRuleIds": list(key[2]),
+        opinion = study.get("opinion") or {}
+        key = (study.get("deploymentId"), study.get("action"), study.get("paperVariant") or "composed",
+               tuple(sorted(opinion.get("opinionRuleIds") or opinion.get("sourceRuleIds") or [])))
+        row = groups.setdefault(key, {"deploymentId": key[0], "action": key[1], "paperVariant": key[2], "ruleIds": list(key[3]),
             "trialCount": 0, "closedCount": 0, "positiveCount": 0, "missingCount": 0, "returns": []})
         row["trialCount"] += 1
         advantage = result.get("netAdvantagePct")

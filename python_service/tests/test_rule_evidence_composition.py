@@ -143,6 +143,28 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         conditions[1]["matchedTargetProperties"]["sourceMeasurements"]={}
         self.assertEqual([],native_evidence_composition(IDENTITY,rel)["compositions"])
 
+    def test_baseline_paper_candidate_uses_exact_fresh_evidence_without_selecting_an_opinion(self):
+        from digital_twin.modules.decisions.domain.investment_reasoning.rulebox_opinion import (
+            baseline_paper_candidates, market_opinion, scoped_baseline_paper_candidates,
+        )
+        rule = "graph.watchlist.temporal.recovery_entry.v1"
+        composition = {**IDENTITY, "compositions": [], "evidenceGroups": [{"ruleId": rule,
+            "sourceMeasurements": {"measurementFingerprint": "frozen"}, "validUntil": "2026-08-10T07:10:00Z"}]}
+        group = {"action": "BUY", "supportingRuleIds": [rule], "hypothesisIds": ["hypothesis:a"], "executionEligible": False}
+        plan = {"pendingCandidates": [group]}
+        relation = {"subject": {"market":"US"}, "actionEnvelope": {"allowedActions": ["BUY"]}}
+        self.assertEqual({}, market_opinion(IDENTITY, relation, composition, plan))
+        candidates = baseline_paper_candidates(IDENTITY, relation, composition, plan)
+        candidate, = candidates
+        self.assertEqual("candidate-baseline", candidate["state"])
+        self.assertFalse(candidate["executionQualified"])
+        judgment = {**IDENTITY, "evidenceComposition": composition, "responsePlan": plan, "baselinePaperCandidates": candidates}
+        self.assertEqual(candidates, scoped_baseline_paper_candidates(judgment))
+        self.assertEqual([], scoped_baseline_paper_candidates({**judgment,"accountId":"other"}))
+        self.assertEqual([], baseline_paper_candidates(IDENTITY,{**relation,"actionEnvelope":{"allowedActions":["BUY"],"blockedActions":["BUY"]}},composition,plan))
+        composition["evidenceGroups"][0].pop("validUntil")
+        self.assertEqual([], baseline_paper_candidates(IDENTITY,relation,composition,plan))
+
     def test_rulebox_market_opinion_requires_both_proofs_and_respects_restrictions(self):
         from digital_twin.modules.decisions.domain.investment_reasoning.rulebox_opinion import market_opinion, scoped_market_opinion
         from digital_twin.modules.notifications.domain.rule_opinion_event import opinion_events

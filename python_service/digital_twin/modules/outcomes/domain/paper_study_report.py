@@ -21,6 +21,6 @@ def paper_study_completed_event(job, result):
             "usableSignalCount": int(result.get("usableSignalCount") or 0),
             "summary": dict(result.get("summary") or {}),
             **({"opinionTrial": {k: result.get(k) for k in ("status", "entry", "exit", "netAdvantagePct", "underlyingReturnPct")},
-                "opinionAction": study["action"], "deploymentId": study["deploymentId"]} if study.get("mode") == "rulebox-opinion" else {}),
+                "opinionAction": study["action"], "paperVariant": study.get("paperVariant") or "composed", "deploymentId": study["deploymentId"]} if study.get("mode") == "rulebox-opinion" else {}),
         },
     )

@@ -1305,6 +1305,45 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertEqual("partial", ctx["finalRuleEvidenceQuality"]["status"])
         self.assertEqual(frozen, packet)
 
+    def test_grouped_observation_explains_qualification_when_no_candidate_is_published(self):
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", action="NO_ACTION",
+                     candidateActions=[], candidates=[], unavailableCandidates=[], finalActionSelected=False,
+                     dispositionCode="HYPOTHESIS_QUALIFICATION_PENDING",
+                     executionDisposition="hypothesis-qualification-required",
+                     checks=[{"ruleId": RELATIVE, "decisionEffect": "defer"}])
+        event.update(changeKind="reactivated", previousState="invalidated", currentState="observed",
+                     decisionImpact={"status": "unchanged"})
+        for rule in current["rules"]:
+            rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": rule["id"],
+                        "claimContractId": "claim:" + rule["id"], "ruleFingerprint": "v1"})
+        rule = next(r for r in current["rules"] if r["id"] == RELATIVE)
+        current["hypotheses"] = [{"id": "hypothesis:relative", "claimContract": deepcopy(rule["claimContract"]),
+                                  "qualification": {"status": "shadow", "decisiveOutcomeCount": 1,
+                                                    "directionalHitRate": 1, "policy": {"activeFloor": 12}}}]
+        frozen = deepcopy(packet)
+        summary = compact_rulebox_summary(packet)
+        sections = {key: rows for key, _, rows in summary["sections"]}
+        self.assertIn("성과 검증 기준을 아직 충족하지 않아 매매 후보로 선정하지 않았습니다", sections["decision-basis"][0])
+        self.assertIn("성과 판정 사례 1건 / 최소 12건 필요", sections["decision-basis"][1])
+        self.assertIn("rule-check-1", sections)
+        self.assertEqual(packet, frozen)
+        qualification = current["hypotheses"][0]["qualification"]
+        qualification.update(decisiveOutcomeCount=12, directionalHitRate=.5)
+        qualification["policy"]["activeMinHitRate"] = .6
+        rows = next(rows for key, _, rows in compact_rulebox_summary(packet)["sections"] if key == "decision-basis")
+        self.assertIn("과거 방향 적중률 50% / 기준 60% 미달", rows[1])
+        current["hypotheses"][0]["claimContract"]["ruleFingerprint"] = "different"
+        rows = next(rows for key, _, rows in compact_rulebox_summary(packet)["sections"] if key == "decision-basis")
+        self.assertEqual(1, len(rows))
+        brief["dispositionCode"] = "NO_MATERIAL_PREDICTIVE_RULE_MATCH"
+        self.assertNotIn("성과 검증 기준을 아직 충족하지 않아 매매 후보로 선정하지 않았습니다",
+                         str(compact_rulebox_summary(packet)["sections"]))
+
     def test_relative_counter_reason_shows_scoped_comparison_without_changing_rule_roles(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 

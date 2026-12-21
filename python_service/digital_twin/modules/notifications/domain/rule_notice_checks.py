@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from digital_twin.modules.decisions.contracts import HYPOTHESIS_QUALIFICATION_PENDING
 from digital_twin.modules.model_registry.contracts import is_entry_review_deferral_claim
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 
@@ -76,6 +77,44 @@ def _performance(rule, current):
     if floor is not None and count < floor:
         row += " · 표본 기준 " + decimal(floor, 0) + "건 미달"
     return row
+
+
+def _qualification_deferral_rows(current, brief, groups, active):
+    """Explain a saved qualification delay even when no candidate was published."""
+    if (brief.get("dispositionCode") != HYPOTHESIS_QUALIFICATION_PENDING
+            or brief.get("executionDisposition") != "hypothesis-qualification-required"
+            or brief.get("action") != "NO_ACTION" or brief.get("finalActionSelected") is not False
+            or brief.get("candidateActions") != []):
+        return []
+    rows = ["종합 판단에서는 근거의 성과 검증 기준을 아직 충족하지 않아 매매 후보로 선정하지 않았습니다."]
+    for group in groups:
+        rule = active.get(group["ruleId"]) or {}
+        if (not group["trigger"] or group["state"] not in CONFIRMATIONS
+                or rule.get("matched") is not True or rule.get("evidenceUsableForJudgement") is not True
+                or rule.get("referenceOnly") or not rule_notice_execution_proven(rule)):
+            continue
+        results = [q for hypothesis in current.get("hypotheses") or []
+                   if (q := exact_rule_qualification(rule, hypothesis))]
+        if not results or any(q != results[0] for q in results[1:]):
+            continue
+        q = results[0]
+        count = numeric(q.get("decisiveOutcomeCount"))
+        policy = q.get("policy") or {}
+        floor, required = numeric(policy.get("activeFloor")), numeric(policy.get("activeMinHitRate"))
+        rate = numeric(q.get("directionalHitRate"))
+        if q.get("status") not in {"shadow", "observed", "limited-active"} or count is None or count < 0 or not count.is_integer():
+            continue
+        details = []
+        if floor is not None and floor.is_integer() and count < floor:
+            details.append("성과 판정 사례 " + decimal(count, 0) + "건 / 최소 " + decimal(floor, 0) + "건 필요")
+        if count > 0 and rate is not None and required is not None and 0 <= rate < required <= 1:
+            details.append("과거 방향 적중률 " + decimal(rate * 100) + "% / 기준 " + decimal(required * 100) + "% 미달")
+        if details:
+            label = group["title"] + ": " if len(groups) > 1 else ""
+            rows.append(label + " · ".join(details) + ".")
+            if len(rows) == 3:
+                break
+    return rows
 
 
 def _excluded_support(rule_id, brief, quantity):
@@ -486,10 +525,11 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
     elif any(g["buyWaitBand"] for g in groups) and lead == NO_ENTRY_LEAD:
         lead = "현재가는 매수 대기 범위 안에 있어 신규 매수 판단을 보류합니다."
     next_rows = _story_next(groups, recovery_with_wait)
+    qualification_rows = _qualification_deferral_rows(current, brief, groups, active)
     ordered = sorted(groups, key=lambda g: g["ruleId"] != RECOVERY_RULE) if recovery_with_wait else groups
     sections = [("notification-purpose", "이번 알림이 온 이유", [reason])]
     # Keep space for the conclusion, one shared recheck and any continuing restriction.
-    room = 740 - len(lead) - len(reason) - len(relative_context) - sum(map(len, next_rows)) - sum(
+    room = 740 - len(lead) - len(reason) - len(relative_context) - sum(map(len, next_rows)) - sum(map(len, qualification_rows)) - sum(
         len(row) for key in ("current-snapshot", "remaining-policy") for row in original.get(key, ("", []))[1])
     ordered = sorted(ordered, key=lambda g: not g["observationReason"])
     shown, seen_rows = [], set()
@@ -514,6 +554,8 @@ def grouped_rule_notice(summary, packet, judgment, currency, *, lead):
         return summary
     if len(shown) < len(groups):
         sections.append(("rule-check-more", "상세에서 이어 보기", ["추가 규칙 " + str(len(groups) - len(shown)) + "개"]))
+    if qualification_rows:
+        sections.append(("decision-basis", "매매 후보가 없는 이유", qualification_rows))
     if relative_context:
         sections.append(("reference-comparison", "다른 비교 자산 참고", [relative_context]))
     if "remaining-policy" in original:

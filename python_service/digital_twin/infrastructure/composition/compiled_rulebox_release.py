@@ -70,7 +70,14 @@ def validate_compiled_release(settings, deployment_id, baseline_id, program, ini
         candidates = engine.candidate_builder.build(request, [snapshot], {}, {account.account_id:result})
         if candidates.get('notificationContractFailures'):
             raise ValueError('Candidate notification evidence contract failed')
+        opinion_states = {}
+        for synthesis in candidates.get('syntheses') or []:
+            opinion = (synthesis.rulebox_judgment or {}).get('marketOpinion') or {}
+            if opinion:
+                state = opinion.get('state') or 'unknown'
+                opinion_states[state] = opinion_states.get(state, 0) + 1
         reports.append({'symbolCount':len(symbols), 'ruleCount':len(program.rule_order),
+            'marketOpinionStates':opinion_states,
             'traceCount':result['inferenceBox']['traceCount'], 'synthesisCount':len(candidates.get('syntheses') or []),
             'projectionMs':result['runtimeStages']['totalProjectionMs'],
             'ruleEvaluationMs':result['runtimeStages']['compiledRuleEvaluationMs'],

@@ -20,5 +20,7 @@ def paper_study_completed_event(job, result):
             "observationCount": int(result.get("observationCount") or 0),
             "usableSignalCount": int(result.get("usableSignalCount") or 0),
             "summary": dict(result.get("summary") or {}),
+            **({"opinionTrial": {k: result.get(k) for k in ("status", "entry", "exit", "netAdvantagePct", "underlyingReturnPct")},
+                "opinionAction": study["action"], "deploymentId": study["deploymentId"]} if study.get("mode") == "rulebox-opinion" else {}),
         },
     )

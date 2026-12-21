@@ -39,6 +39,11 @@ def rule_event_proof(event, current):
     """Check native proof closure without inventing a missing rule or clock."""
     if event.get("outcome"):
         return {"allowed": True, "checks": [], "reasonCode": "", "reason": ""}
+    if event.get("marketOpinion"):
+        from .rule_opinion_event import snapshot_opinion
+        if snapshot_opinion(current) != event["marketOpinion"]:
+            failed = {"status": "missing-proof", "reasonCode": "rule_dispatch_proof_missing"}
+            return {"allowed": False, "checks": [failed], "reasonCode": failed["reasonCode"], "reason": failure_description(failed)}
     if event.get("purpose") == "entry-wait":
         witness = event.get("entryWaitState") or {}
         evaluation = current.get("entryWaitEvaluation") or {}
@@ -154,6 +159,12 @@ def rule_dispatch_validity(packet, settings=None, now=None):
     rules = {r["id"]: r for r in current.get("rules", [])}
     checks = [check for event in events for check in rule_event_proof(event, current)["checks"]]
     for event in events:
+        if event.get("marketOpinion"):
+            until = timestamp(event["marketOpinion"].get("validUntil"))
+            invalid = until is None or clock > until
+            checks.append({"ruleId": "rulebox-market-opinion", "source": "종합 투자 의견 원천",
+                "validUntil": event["marketOpinion"].get("validUntil"), "status": "expired" if invalid else "fresh",
+                "reasonCode": "rule_evidence_expired_at_dispatch" if invalid else ""})
         if event.get("purpose") != "entry-wait":
             continue
         state = event.get("entryWaitState") or {}

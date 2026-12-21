@@ -26,7 +26,9 @@ def decision_state(snapshot):
     brief = snapshot.get("decisionBrief") or {}
     if not brief:
         return {}
-    return {"candidateActions": sorted(set(brief.get("candidateActions") or [])),
+    opinion = (brief.get("judgment") or {}).get("marketOpinion") or {}
+    return {**({"marketOpinionFingerprint": opinion["conclusionFingerprint"]} if opinion.get("conclusionFingerprint") else {}),
+            "candidateActions": sorted(set(brief.get("candidateActions") or [])),
             "blockedActions": sorted(set(brief.get("blockedActions") or [])),
             "qualificationPending": brief.get("qualificationPending") is True,
             "finalActionSelected": False}

@@ -208,3 +208,41 @@ ABox가 이 장 구분과 별도로 계산한 원천 경과 시간을 TypeDB 조
 저장된 원천 입력 → 통계 모델 → ABox 전달을 검사하고, 원천에서 얻은
 장 구분·경과 시간으로 실제 네이티브 쿼리를 실행한다. 시각 누락과 장 마감
 이후 수집은 제외된다. 실제 발송은 기존 TypeDB 증명과 성공 영수증 비교를 따른다.
+
+## Independent RuleBox market opinions
+
+The `graph.composition.opinion_*` rules are non-predictive RuleBox compositions.
+They reference the approved price-path model contracts and a second family of
+model evidence (current flow or cross-asset). Both conditions must have exact
+fresh measurements, distinct root evidence, and scoped native/compiled proof.
+The price model's original rule must independently support the requested action
+in the existing action envelope. Account restrictions, invalid evidence and
+conflicting composed market signals withhold selection. An authored ADD
+composition can supersede a simultaneously supported HOLD composition. No
+SELL rule is authored if the source release has no corresponding price-path
+SELL candidate.
+
+The persisted `marketOpinion` record separates a research opinion from
+empirical execution qualification and canonical decision publications. The
+opinion does not grant order authority. An opinion change uses the scoped
+successful notification receipt and the earliest proof validity deadline;
+unchanged polling does not create another customer opinion notice. Central AI
+is outside this path.
+
+An accepted opinion for BUY/ADD or TRIM/SELL can register an automatically
+scheduled prospective **unit** paper trial in the historical replay job queue.
+The durable inference event and trial registration share a transaction; only
+the current delivery deployment may register it. One trial is admitted per
+account, symbol, world, release, regular market date and action. It waits for
+the first eligible stored quote strictly after the signal and the first quote
+after the 30-minute exit target (both within five minutes), in the same regular
+session and currency. The trial compares buying/selling a unit with leaving it
+unchanged, deducts the existing research assumption of 25 basis points per
+side, and stores missing fills explicitly. A settled result is delivered using
+the existing atomic paper-report outbox. The owner-only
+`GET /api/investment-brain/rulebox-opinion-paper` lists recent trials.
+
+These unit comparisons are separate from actual account orders and from a
+capital-constrained simulated portfolio. They do not establish profitability or
+promote empirical qualification. A new RuleBox version continues to own its
+own trial and evidence lineage.

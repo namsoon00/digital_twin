@@ -490,6 +490,29 @@ def _watchlist_evidence_removed(summary, packet, change):
 def compact_rulebox_summary(packet):
     events = packet.get("customerEvents") or []
     entry = next((e for e in events if e.get("purpose") == "entry-wait" and e.get("entryWaitState")), None)
+    opinion_event = next((e for e in events if e.get("marketOpinion")), None)
+    if opinion_event and entry is None and not any(e.get("policyState") or e.get("strategyPhases") or e.get("outcome") for e in events):
+        from .rule_opinion_event import snapshot_opinion
+        current, previous = packet.get("current") or {}, packet.get("previous") or {}
+        opinion = snapshot_opinion(current)
+        if opinion == opinion_event["marketOpinion"]:
+            judgment = current["decisionBrief"]["judgment"]
+            facts = snapshot_facts(current)
+            currency = facts.get("currency") or ("USD" if current.get("market") == "US" else "KRW")
+            values, _ = _measurements(current, previous, judgment, [opinion_event], currency, [])
+            composed = saved_composition(judgment).get("compositions") or []
+            relevant = [r for r in composed if r.get("ruleId") in opinion_event.get("sourceRuleIds", [])]
+            reasons = _unique(r.get("label") for r in relevant)
+            checks = _unique(r.get("nextCheck") for r in relevant)
+            lead = ("가격 흐름과 별도 시장 자료의 조건이 함께 확인됐습니다." if opinion.get("action")
+                    else "서로 다른 시장 조건이 충돌해 매매를 대기하는 의견입니다.")
+            return {"version": VERSION, "lead": lead, "judgment": judgment,
+                "checkTitle": ACTION_LABELS[opinion["action"]] + " 검토 조건" if opinion.get("action") else "서로 다른 판단 조건 확인",
+                "sections": [("notification-purpose", "이번 의견이 나온 근거", reasons),
+                    ("decision-impact", "판단에 쓰인 수치", values.splitlines()),
+                    ("decision-basis", "성과 검증", ["기초 가설 검증 기준 충족 · 조합 성과는 별도 추적 중" if opinion.get("primaryHypothesesQualified") else "기초 가설과 규칙 조합의 성과를 추적 중입니다."]),
+                    ("current-snapshot", "현재 시세", [price_money(numeric(facts.get("currentPrice")), currency)] if numeric(facts.get("currentPrice")) is not None else []),
+                    ("next-check-contract", "다음 확인", checks)]}
     if entry is None:
         summary = _compact_rulebox_summary(packet)
         change = investment_notice_change(packet)

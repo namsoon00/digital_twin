@@ -8,6 +8,7 @@ import logging
 from typing import Dict, Iterable, Mapping
 
 from digital_twin.modules.decisions.domain.events import investment_inference_episode_completed_event
+from digital_twin.modules.decisions.domain.investment_reasoning.rulebox_opinion import scoped_market_opinion
 from digital_twin.modules.decisions.domain.investment_reasoning import ARCHIVE, HANDOFF_AI, INVALID, PUBLISH_TYPEDB, InferenceDispatchDecision, inference_dispatch_decision
 from digital_twin.modules.notifications.contracts import context_observation_delivery_decision, typedb_ai_handoff_relation_set, typedb_ai_handoff_relation_set_fingerprint
 from digital_twin.modules.portfolio.contracts import AlertEvent
@@ -157,7 +158,8 @@ class InvestmentInsightDispatchService:
                 continue
 
             if decision.route == HANDOFF_AI:
-                if not self.legacy_ai_handoff_enabled:
+                opinion = scoped_market_opinion(subject_case.synthesis.rulebox_judgment)
+                if not self.legacy_ai_handoff_enabled or opinion.get("state") in {"selected", "conflict"}:
                     # Central AI observes independently. Publish the verified
                     # graph stage without creating or consulting a legacy AI job.
                     route_counts[HANDOFF_AI] -= 1

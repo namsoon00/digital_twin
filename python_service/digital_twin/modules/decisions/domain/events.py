@@ -292,3 +292,21 @@ def investment_validation_changed_event(
         },
         correlation_id=(flow_id or episode_id or (account_id + ":" + symbol))[:191],
     )
+
+
+def rulebox_opinion_recorded_event(subject_case):
+    from digital_twin.modules.decisions.domain.investment_reasoning.rulebox_opinion import scoped_market_opinion
+    opinion = scoped_market_opinion(subject_case.synthesis.rulebox_judgment)
+    if (not subject_case.candidate_set.valid or opinion.get("state") != "selected" or not opinion.get("paperEligible")
+            or opinion.get("action") not in subject_case.candidate_set.allowed_actions
+            or opinion.get("action") in subject_case.candidate_set.blocked_actions
+            or any(opinion.get(k) != v for k, v in {"accountId": subject_case.account_id,
+                "symbol": subject_case.symbol, "inferenceGenerationId": subject_case.inference_generation_id,
+                "sourceAboxSnapshotId": subject_case.source_abox_snapshot_id}.items())):
+        return None
+    name = "investment.rulebox_opinion_recorded"
+    return DomainEvent(name=name, aggregate_id=subject_case.subject_case_id,
+        event_id=_stable_reasoning_event_id(name, subject_case.subject_case_id, subject_case.candidate_set.fingerprint),
+        payload={"subjectCaseId": subject_case.subject_case_id, "candidateFingerprint": subject_case.candidate_set.fingerprint,
+            "deploymentId": subject_case.deployment_id, "releaseFingerprint": subject_case.release_fingerprint,
+            "opinion": opinion})

@@ -151,3 +151,5 @@ __all__ = list(_EXPORTS)
 
 def __getattr__(name):
     return resolve_export(__name__, _EXPORTS, name)
+
+_EXPORTS["scoped_market_opinion"] = ("digital_twin.modules.decisions.domain.investment_reasoning.rulebox_opinion", "scoped_market_opinion")

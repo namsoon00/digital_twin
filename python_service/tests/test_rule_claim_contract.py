@@ -54,8 +54,8 @@ class RuleClaimContractTests(unittest.TestCase):
 
         coverage = rule_claim_coverage(rules)
 
-        self.assertEqual(138, coverage["ruleCount"])
-        self.assertEqual(138, coverage["claimCount"])
+        self.assertEqual(146, coverage["ruleCount"])
+        self.assertEqual(146, coverage["claimCount"])
         self.assertEqual(0, coverage["orphanRuleCount"])
         self.assertEqual(0, coverage["duplicateClaimCount"])
         self.assertEqual(0, coverage["violationCount"])
@@ -165,10 +165,10 @@ class RuleClaimContractTests(unittest.TestCase):
         outcomes = [item for item in graph.entities if item.kind == "hypothesis-outcome-contract"]
         criteria = [item for item in graph.entities if item.kind == "hypothesis-outcome-criterion"]
         relation_types = [item.relation_type for item in graph.relations]
-        self.assertEqual(138, len(claims))
+        self.assertEqual(146, len(claims))
         self.assertEqual(76, len(outcomes))
         self.assertGreater(len(criteria), 144)
-        self.assertEqual(138, relation_types.count("GOVERNED_BY_CLAIM"))
+        self.assertEqual(146, relation_types.count("GOVERNED_BY_CLAIM"))
         self.assertEqual(76, relation_types.count("USES_HYPOTHESIS_OUTCOME_CONTRACT"))
         self.assertEqual(len(criteria), relation_types.count("HAS_OUTCOME_CRITERION"))
 

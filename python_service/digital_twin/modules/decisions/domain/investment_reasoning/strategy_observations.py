@@ -4,6 +4,23 @@ from digital_twin.modules.reasoning.contracts import condition_execution_proven
 from copy import deepcopy
 
 
+def linked_market_conditions(trace, traces, rid):
+    """Follow only the exact shared-market premise proven in this subject trace."""
+    conditions = list(trace.get("matchedConditions") or [])
+    for condition in list(conditions):
+        lineage = condition.get("premiseLineage") or {}
+        shared = traces.get("shared.premise." + str(rid)) or {}
+        if (condition.get("conditionId") == "shared-market-premise:" + str(rid)
+                and condition_execution_proven(condition) and condition.get("judgementEvidenceUsable") is True
+                and condition.get("freshnessStatus") not in {"stale", "expired", "missing", "unknown"}
+                and lineage.get("originalRuleId") == rid and lineage.get("status") == "available"
+                and lineage.get("premiseProofId")
+                and lineage["premiseProofId"] == (shared.get("inferenceTraceId") or shared.get("traceId") or shared.get("id"))
+                and shared.get("matched") is not False):
+            conditions.extend(shared.get("matchedConditions") or [])
+    return conditions
+
+
 def native_strategy_observations(identity, relation):
     graph = relation.get("graphStoreInference") or {}
     if any(not identity.get(key) or graph.get(key) != identity.get(key)
@@ -20,21 +37,8 @@ def native_strategy_observations(identity, relation):
         rid = rule.get("ruleId") or rule.get("rule_id")
         trace = traces.get(rid) or {}
         required = response.get("conditionIds") or []
-        conditions = list(trace.get("matchedConditions") or [])
-        if response.get("version") == "rule-strategy-contract-v3":
-            # The portfolio trace may refer to one exact public-market proof.
-            # Never substitute an unrelated rule with similar measurements.
-            for condition in list(conditions):
-                lineage = condition.get("premiseLineage") or {}
-                shared = traces.get("shared.premise." + str(rid)) or {}
-                if (condition.get("conditionId") == "shared-market-premise:" + str(rid)
-                        and condition_execution_proven(condition) and condition.get("judgementEvidenceUsable") is True
-                        and condition.get("freshnessStatus") not in {"stale", "expired", "missing", "unknown"}
-                        and lineage.get("originalRuleId") == rid and lineage.get("status") == "available"
-                        and lineage.get("premiseProofId")
-                        and lineage["premiseProofId"] == (shared.get("inferenceTraceId") or shared.get("traceId") or shared.get("id"))
-                        and shared.get("matched") is not False):
-                    conditions.extend(shared.get("matchedConditions") or [])
+        conditions = (linked_market_conditions(trace, traces, rid) if response.get("version") == "rule-strategy-contract-v3"
+                      else list(trace.get("matchedConditions") or []))
         proved = {c.get("conditionId") for c in conditions
                   if condition_execution_proven(c) and c.get("judgementEvidenceUsable") is True
                   and c.get("freshnessStatus") not in {"stale", "expired", "missing", "unknown"}}

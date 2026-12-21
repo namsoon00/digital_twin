@@ -7,6 +7,7 @@ from .investment_notice_change import DecisionView, qualification_wait_label
 from .message_types import INVESTMENT_INSIGHT, PAPER_STUDY_REPORT
 from .relation_notice_focus import SCOPE
 from .rule_event_presentation import ACTION_LABELS
+from .rule_opinion_event import snapshot_opinion, opinion_text
 
 
 _UP, _DOWN = "buy-favorable", "sell-trim-favorable"
@@ -95,6 +96,9 @@ def relation_signal_presentation(packet, account_id, symbol):
     candidates = "·".join(ACTION_LABELS[a] for a in view.visible()) or "없음"
     final = (qualification_wait_label(current, view) or "매수·매도 결정 없음"
              if view.final == "NO_ACTION" else ACTION_LABELS[view.final])
+    opinion = opinion_text(snapshot_opinion(current)) if any(e.get("marketOpinion") for e in packet["customerEvents"]) else ""
+    if opinion:
+        return direction, opinion + "\n매매 검토 후보: " + candidates + " · 실행 판단: " + final
     return direction, "매매 검토 후보: " + candidates + " · 최종 판단: " + final
 
 
@@ -124,6 +128,8 @@ def signal_header(body, *, direction="neutral", decision="", keep_title=False):
         body = remainder
     first, sep, rest = body.partition("\n")
     if sep and first in _HEADINGS:
+        if rest.startswith("룰박스 투자 의견 · "):
+            rest = rest.partition("\n")[2]
         if rest.startswith("매매 검토 후보: "):
             rest = rest.partition("\n")[2]
         body = rest.lstrip("\n")

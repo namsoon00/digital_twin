@@ -3,7 +3,8 @@
 import time
 from typing import Dict
 
-from digital_twin.modules.outcomes.domain.historical_replay import HistoricalReplayJob
+from digital_twin.modules.outcomes.domain.historical_replay import HistoricalReplayJob, PAPER_KINDS
+from digital_twin.modules.outcomes.domain.rulebox_opinion_paper import KIND as OPINION_KIND, run_opinion_paper, recent_trial_performance
 from digital_twin.modules.outcomes.domain.price_recovery_paper import KIND, study_identity
 
 
@@ -17,6 +18,8 @@ class HistoricalReplayJobService:
         self.complete_paper_study = complete_paper_study
 
     def enqueue(self, replay_kind: str, request: Dict[str, object]) -> Dict[str, object]:
+        if replay_kind == OPINION_KIND:
+            raise ValueError("RuleBox opinion trials require a persisted inference event")
         if replay_kind == KIND:
             study = self.paper_service.prepare(request)
             job = HistoricalReplayJob.create(replay_kind, study)
@@ -36,6 +39,7 @@ class HistoricalReplayJobService:
             "status": "ok",
             "jobs": [job.to_dict() for job in jobs],
             "summary": self.store.summary(),
+            **({"recentOpinionPerformance": recent_trial_performance(jobs)} if replay_kind == OPINION_KIND else {}),
         }
 
     def run_once(self, limit: int = 1) -> int:
@@ -50,7 +54,7 @@ class HistoricalReplayJobService:
                     "operationalAboxWriteEnabled": False,
                     "readOnly": True,
                 }
-                if job.replay_kind == KIND and self.complete_paper_study is not None:
+                if job.replay_kind in PAPER_KINDS and self.complete_paper_study is not None:
                     self.complete_paper_study(job, result)
                 else:
                     self.store.mark_completed(job, result)
@@ -63,6 +67,8 @@ class HistoricalReplayJobService:
         request = dict(job.request or {})
         if job.replay_kind == KIND:
             return self.paper_service.run(request, job.created_at)
+        if job.replay_kind == OPINION_KIND:
+            return run_opinion_paper(request, self.paper_service.quotes, self.paper_service.now())
         if job.replay_kind == "decision":
             if not self.decision_replay_service:
                 raise RuntimeError("decision replay executor is not configured")

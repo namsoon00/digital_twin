@@ -1,7 +1,7 @@
 """Persist native conclusions, competing alternatives and exact evidence.
 
-This read model never selects a market action. Policy responses are authored
-by RuleBox; a sole market candidate remains a review, not a recommendation.
+Policy responses and research opinions require authored native RuleBox
+compositions. Execution authority remains separate.
 """
 
 from digital_twin.modules.decisions.domain.investment_reasoning.evidence_composition import native_evidence_composition
@@ -106,6 +106,10 @@ def _assemble(identity, management, candidates, restrictions, relation, checks, 
                          for r in management.get('responses') or []],
         'comparisonRequired': len(available_groups) > 1,
         'selectedMarketAction': None, 'orderAuthorized': False}
+    from .rulebox_opinion import market_opinion
+    opinion = market_opinion(identity, relation, composition, result["responsePlan"], candidates) if source == "decision-synthesis" else {}
+    if opinion:
+        result["marketOpinion"] = opinion
     # Values and proof identities remain in the record, but repeated polling
     # of the same conclusion is not a new decision.
     semantics = {"status": status, "blockedActions": blocked,
@@ -116,6 +120,8 @@ def _assemble(identity, management, candidates, restrictions, relation, checks, 
         "responses": [{k: r.get(k) for k in ("code", "objective", "targetValue", "releaseCondition")}
                       for r in management.get("responses", [])],
         'resolvedPolicies': sorted(r['ruleId'] for r in management.get('resolutions', []))}
+    if opinion:
+        semantics["marketOpinion"] = opinion["conclusionFingerprint"]
     result["conclusionFingerprint"] = hashlib.sha256(json.dumps(semantics, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
     return result
 

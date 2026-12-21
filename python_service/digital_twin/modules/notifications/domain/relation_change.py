@@ -17,6 +17,7 @@ from digital_twin.modules.notifications.domain.rule_dispatch_validity import rul
 from digital_twin.modules.notifications.domain.rule_context_event import context_rule_events
 from digital_twin.modules.notifications.domain.rule_entry_wait_event import entry_wait_events, entry_wait_observation
 from digital_twin.modules.notifications.domain.rule_strategy_event import strategy_phase_events
+from digital_twin.modules.notifications.domain.rule_opinion_event import opinion_events
 from digital_twin.modules.notifications.domain.rule_notice_delivery_value import delivery_value
 
 
@@ -288,6 +289,7 @@ def relation_change_evidence(context, baseline=None, *, require_recovery_receipt
         events.extend(context_rule_events(current, previous))
         events.extend(entry_wait_events(current, previous))
         events.extend(strategy_phase_events(current, previous))
+        events.extend(opinion_events(current, previous))
     if receipt_scope and current["proofIdentityVerified"]:
         events.extend(outcome_events(current, previous))
     # An unavailable rule in one hypothesis must not discard an independent

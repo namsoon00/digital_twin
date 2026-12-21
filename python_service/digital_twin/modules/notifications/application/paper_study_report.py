@@ -20,6 +20,24 @@ def paper_study_report_job(event):
         raise ValueError("Paper study completion event required")
     data = event.payload
     study_id = data["studyId"]
+    if data["mode"] == "rulebox-opinion":
+        from ..domain.rule_event_presentation import ACTION_LABELS
+        trial = data["opinionTrial"]
+        action = ACTION_LABELS[data["opinionAction"]]
+        lines = [f"📊 룰박스 모의투자 · {data['symbol']}", f"투자 의견 {action} · {data['startDate']} · 30분 단위 가상거래"]
+        if trial["status"] == "closed":
+            first, last = trial["entry"], trial["exit"]
+            lines.extend([f"• 가상 진입 {first['price']:g} {first['currency']} · {first['sourceAsOf']}",
+                f"• 가상 청산 {last['price']:g} {last['currency']} · {last['sourceAsOf']}",
+                f"• 주가 변동 {trial['underlyingReturnPct']:+.2f}%",
+                f"• 비용 반영, 대응하지 않았을 때 대비 {trial['netAdvantagePct']:+.2f}%p (편도 {data['costBpsPerSide']/100:g}%)"])
+        else:
+            lines.append("정규장 진입·청산 시세가 부족해 가상 체결 성과를 계산할 수 없습니다.")
+        lines.append(f"연구용 단위 거래 · 원장 {study_id[:10]}")
+        return NotificationJob(job_id=study_id + "-paper-report", account_id=data["accountId"], account_label="",
+            message_type=PAPER_STUDY_REPORT, text="\n".join(lines), source_event_id=event.event_id,
+            source_event_name=event.name, dedupe_key=study_id + "-paper-report",
+            context={"messageType": PAPER_STUDY_REPORT, "symbol": data["symbol"], "paperStudyId": study_id})
     summary = data["summary"]
     paired = int(summary.get("pairedCount") or 0)
     trials = int(summary.get("trialCount") or 0)

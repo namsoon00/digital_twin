@@ -71,6 +71,9 @@ def insert_domain_event_with_connection(connection, event: DomainEvent) -> None:
             json_dumps(event_metadata),
         ),
     )
+    if event.name == "investment.rulebox_opinion_recorded":
+        from digital_twin.modules.outcomes.infrastructure.mysql_rulebox_opinion_paper import register_opinion_paper_with_connection
+        register_opinion_paper_with_connection(connection, event)
     dataset_id = str((event.payload or {}).get("datasetId") or "").strip()
     if event.name == EXTERNAL_FACT_CHANGED and dataset_id in OFFICIAL_EVIDENCE_DATASET_IDS:
         connection.execute(

@@ -7901,12 +7901,12 @@ def _production_graph_inference_rules() -> tuple[GraphInferenceRule, ...]:
 
     from digital_twin.modules.model_registry.domain.statistical_signals import production_model_signal_rulebox
 
-    from digital_twin.modules.model_registry.domain.rule_evidence_composition import composition_rules
+    from digital_twin.modules.model_registry.domain.rule_evidence_composition import composition_rules, opinion_rules
     rules = production_model_signal_rulebox(governed_graph_inference_rules())
     rules = [replace(rule, claim_contract=replace(rule.resolved_claim_contract, rule_use=ENTRY_WAIT_USE))
              if rule.rule_id == ENTRY_WAIT_RULE_ID else rule for rule in rules]
     from digital_twin.modules.model_registry.domain.operational_strategies import operational_strategy_rules
-    base = [*rules, *composition_rules(rules)]
+    base = [*rules, *composition_rules(rules), *opinion_rules(rules)]
     return tuple([*base, *operational_strategy_rules(base)])
 
 

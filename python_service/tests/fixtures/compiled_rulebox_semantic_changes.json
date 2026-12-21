@@ -18,6 +18,8 @@
     }
   },
   "storage": {
+    "modules/outcomes/infrastructure/mysql_historical_replay_jobs.py::MySQLHistoricalReplayJobStore": {"hash": "fedc79a3885be95a32f5b89b526cdd68b4e628a615189c35622b88c91f430b09", "reason": "Bound prospective opinion trial admission, due-time and retry fences using the existing paper queue and atomic report path. Regression: test_historical_replay_jobs.PriceRecoveryPaperQueueTests.test_rulebox_opinion_paper_is_prospectively_registered_once_and_settled.", "previousHash": "3d100db1edb09e8acf6624689518b4cf28140f8d5a4e07261fc5bb661ec4ef05"},
+    "modules/decisions/infrastructure/mysql_subject_decision_cases.py::MySQLSubjectDecisionCaseStore": {"hash": "978f6934018693c5fe7d89d21c147d3049c92478a1725366221d2fad1bde928d", "reason": "Record an exact scoped research opinion from the first persisted subject case within its existing transaction. Regression: test_rule_evidence_composition and test_historical_replay_jobs; docs/rule-strategy-contract.md.", "previousHash": "38799ee80a38db69ae9914840ea5dbdcd8853c5ece83acce87a2cc9f511238f2"},
     "modules/notifications/infrastructure/mysql_notification_jobs.py::MySQLNotificationJobStore": {
       "hash": "64d8c55d20f701ba32aaad34af1c5c79d333d03d547c093f3b39a07178261554",
       "previousHash": "c4856d56f687bfb1859c9ad4a3c1be3a05cfa00f040d80428ab75e9b1afdbfdf",
@@ -60,6 +62,9 @@
     }
   },
   "domain": {
+    "modules/outcomes/domain/historical_replay.py::REPLAY_KINDS": {"hash": "ff12714db0f9a60e253fad42d605aa1b2cb842aa748284d5167938226eefed3a", "reason": "Admit the prospective RuleBox unit paper trial into the replay queue. Regression: test_historical_replay_jobs.PriceRecoveryPaperQueueTests.test_rulebox_opinion_paper_is_prospectively_registered_once_and_settled."},
+    "modules/model_registry/domain/ontology_rule_ownership.py::ONTOLOGY_SEMANTIC_RULE_IDS": {"hash": "c87f750511f2e8f2b9f9c4c99d8b10b0b6f6a769f9380a7503f55d59e10b0c1a", "reason": "Explicit ownership of eight actionless native research opinion composition rules. Regression: test_rule_evidence_composition.RuleEvidenceCompositionTests.test_native_compositions_are_nonpredictive_and_all_required_predicates_compile.", "previousHash": "a8b06aa7c4f6b97366b047b396e47dac7d18c9b8bf555a2c59e197c44ced8ec0"},
+    "modules/model_registry/domain/ontology_rulebox_catalog.py::_production_graph_inference_rules": {"hash": "9090d1ef61784adc48e539cac4a8837234b2a421e52a828a1884a1b9cef41abb", "reason": "Add eight governed opinion compositions with no change to the existing predictive claims or actions. Regressions: test_rule_evidence_composition and test_rule_claim_contract; docs/rule-strategy-contract.md.", "previousHash": "7e50469662eaad2d5b41c22493b75f1f162011427caf2234819ae85452517f6f"},
     "modules/portfolio/domain/portfolio.py::account_snapshot_from_monitor_state": {
       "hash": "9ae11c896df4d25fee795280e3246b9c28eb6e632b41e665f685b62efab0edfd",
       "previousHash": "5a9e760fc0691fce8ff4da49e8fe8048f6e730823b532a4a5753467d139f0eb0",

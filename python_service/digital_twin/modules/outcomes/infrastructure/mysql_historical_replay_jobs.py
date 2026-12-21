@@ -4,6 +4,7 @@ from datetime import timedelta
 from typing import Dict, List
 
 from digital_twin.modules.outcomes.domain.historical_replay import HistoricalReplayJob
+from digital_twin.modules.outcomes.domain.rulebox_opinion_paper import KIND as OPINION_KIND
 from digital_twin.modules.outcomes.domain.price_recovery_paper import KIND, clock, utc
 from digital_twin.infrastructure.mysql_operational_connection import MySQLOperationalConnection
 from digital_twin.infrastructure.mysql_operational_helpers import _json_loads
@@ -21,21 +22,25 @@ class MySQLHistoricalReplayJobStore(MySQLOperationalConnection):
         return self.get(job.job_id)
 
     def _insert(self, job: HistoricalReplayJob, idempotent=False):
-        payload = job.to_dict()
         with self.transaction() as connection:
-            connection.execute(
-                """
-                INSERT INTO historical_replay_jobs (
-                    job_id, replay_kind, status, attempts, created_at, updated_at,
-                    request_json, result_json, last_error, payload_json
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                """ + (" ON DUPLICATE KEY UPDATE job_id = job_id" if idempotent else ""),
-                (
-                    job.job_id, job.replay_kind, job.status, job.attempts,
-                    job.created_at, job.updated_at, json_dumps(job.request),
-                    json_dumps(job.result), job.last_error, json_dumps(payload),
-                ),
-            )
+            self.insert_with_connection(connection, job, idempotent=idempotent)
+
+    @staticmethod
+    def insert_with_connection(connection, job, idempotent=False):
+        payload = job.to_dict()
+        connection.execute(
+            """
+            INSERT INTO historical_replay_jobs (
+                job_id, replay_kind, status, attempts, created_at, updated_at,
+                request_json, result_json, last_error, payload_json
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """ + (" ON DUPLICATE KEY UPDATE job_id = job_id" if idempotent else ""),
+            (
+                job.job_id, job.replay_kind, job.status, job.attempts,
+                job.created_at, job.updated_at, json_dumps(job.request),
+                json_dumps(job.result), job.last_error, json_dumps(payload),
+            ),
+        )
 
     def get(self, job_id: str):
         with self.connect() as connection:
@@ -66,12 +71,12 @@ class MySQLHistoricalReplayJobStore(MySQLOperationalConnection):
                 """
                 SELECT job_id, payload_json FROM historical_replay_jobs
                 WHERE (attempts < 3 AND status IN ('pending', 'failed') AND (
-                      replay_kind <> %s OR JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.runNotBefore')) <= %s
-                    )) OR (status = 'processing' AND replay_kind = %s AND updated_at <= %s)
+                      replay_kind NOT IN (%s, %s) OR JSON_UNQUOTE(JSON_EXTRACT(request_json, '$.runNotBefore')) <= %s
+                    )) OR (status = 'processing' AND replay_kind IN (%s, %s) AND updated_at <= %s)
                 ORDER BY created_at, job_id
                 LIMIT %s FOR UPDATE SKIP LOCKED
                 """,
-                (KIND, stamp, KIND, expired, max(1, int(limit or 1))),
+                (KIND, OPINION_KIND, stamp, KIND, OPINION_KIND, expired, max(1, int(limit or 1))),
             ).fetchall()
             jobs = []
             for row in rows:
@@ -104,8 +109,8 @@ class MySQLHistoricalReplayJobStore(MySQLOperationalConnection):
     def completed_paper_for_update(self, connection, job_id):
         row = connection.execute(
             "SELECT payload_json FROM historical_replay_jobs "
-            "WHERE job_id = %s AND replay_kind = %s AND status = 'completed' FOR UPDATE",
-            (job_id, KIND),
+            "WHERE job_id = %s AND replay_kind IN (%s, %s) AND status = 'completed' FOR UPDATE",
+            (job_id, KIND, OPINION_KIND),
         ).fetchone()
         return HistoricalReplayJob.from_dict(_json_loads(row["payload_json"], {})) if row else None
 

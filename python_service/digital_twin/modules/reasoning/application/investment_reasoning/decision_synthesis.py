@@ -257,6 +257,9 @@ class V2GraphDecisionCandidateBuilder:
                 synthesis.symbol,
             )
         )
+        opinion = (synthesis.rulebox_judgment or {}).get("marketOpinion") or {}
+        if not severity and opinion.get("state") in {"selected", "conflict"}:
+            severity = "WATCH"
         if not severity and first_holding_review:
             severity = "WATCH"
         if not severity and (lifecycle_transition.get("material") or lifecycle_transition.get("deliverable")):

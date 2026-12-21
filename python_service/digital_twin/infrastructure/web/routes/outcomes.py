@@ -51,7 +51,7 @@ class OutcomesRoutes:
                 self.operational_read_settings(), execution_enabled=False,
             )
             job = replay_service.get(urllib.parse.unquote(replay_job_match.group(1)))
-            if job.get("replayKind") == "price-recovery-paper" and not request.ensure_writable("모의 투자 원장은 소유자만 조회할 수 있습니다."):
+            if job.get("replayKind") in {"price-recovery-paper", "rulebox-opinion-paper"} and not request.ensure_writable("모의 투자 원장은 소유자만 조회할 수 있습니다."):
                 return
             return request.send_payload(200 if job else 404, {
                 "status": str(job.get("status") or "not-found") if job else "not-found",
@@ -78,6 +78,11 @@ class OutcomesRoutes:
             })
             return request.send_payload(202, {"status": "queued", "job": job})
 
+        if path == "/api/investment-brain/rulebox-opinion-paper" and request.command == "GET":
+            if not request.ensure_writable("모의 투자 원장은 소유자만 조회할 수 있습니다."):
+                return
+            replay_service = self.build_historical_replay_job_service(self.operational_read_settings(), execution_enabled=False)
+            return request.send_payload(200, replay_service.list(replay_kind="rulebox-opinion-paper", limit=20))
         if path == "/api/investment-brain/price-recovery-paper" and request.command in {"GET", "POST"}:
             if not request.ensure_writable("모의 투자 비교는 소유자만 사용할 수 있습니다."):
                 return

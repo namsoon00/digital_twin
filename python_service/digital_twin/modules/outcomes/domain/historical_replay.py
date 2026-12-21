@@ -6,9 +6,11 @@ import uuid
 
 from digital_twin.modules.portfolio.contracts import utc_now_iso
 from .price_recovery_paper import KIND
+from .rulebox_opinion_paper import KIND as OPINION_KIND
 
 
-REPLAY_KINDS = {"decision", "hypothesis", KIND}
+PAPER_KINDS = {KIND, OPINION_KIND}
+REPLAY_KINDS = {"decision", "hypothesis", *PAPER_KINDS}
 TERMINAL_REPLAY_STATUSES = {"completed", "failed"}
 
 

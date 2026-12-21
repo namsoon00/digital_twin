@@ -5,9 +5,13 @@ is performed here. Missing historical proof remains explicitly unavailable.
 """
 
 from copy import deepcopy
-from itertools import combinations
+from itertools import combinations, product
+from datetime import datetime, timedelta, timezone
+from math import isfinite
 
 from digital_twin.modules.model_registry.contracts import verified_measurement_packet
+from digital_twin.modules.reasoning.contracts import condition_execution_proven
+from .strategy_observations import linked_market_conditions
 
 
 VERSION = "native-evidence-composition-v1"
@@ -20,7 +24,7 @@ def _rows(value):
 def _usable(condition):
     return (condition.get("judgementEvidenceUsable") is not False
             and condition.get("freshnessStatus") not in {"stale", "expired", "missing", "unknown"}
-            and (condition.get("matchedByTypeDB") is True or condition.get("matched") is True))
+            and (condition_execution_proven(condition) or condition.get("matched") is True))
 
 
 def _windows(packet):
@@ -29,15 +33,36 @@ def _windows(packet):
                    if c.get("windowKey") or c.get("comparisonWindow")})
 
 
+def _market_deadline(condition):
+    def stamp(value):
+        try:
+            parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+            return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+        except ValueError:
+            return None
+    observed = stamp(condition.get("observedAt"))
+    maximum = condition.get("maxAgeMinutes")
+    limit = stamp(condition.get("validUntil"))
+    if (not observed or condition.get("freshnessStatus") != "fresh" or type(maximum) not in (int, float)
+            or not isfinite(maximum) or maximum <= 0 or maximum > 525600
+            or (condition.get("validUntil") and limit is None)):
+        return None
+    deadline = observed + timedelta(minutes=maximum)
+    return min(deadline, limit) if limit else deadline
+
+
 def native_evidence_composition(identity, relation):
     traces = _rows((relation.get("graphStoreInference") or {}).get("traces"))
     rules = {r.get("rule_id") or r.get("ruleId"): r for r in _rows(relation.get("matchedRules"))}
+    trace_index = {r.get("ruleId") or r.get("rule_id"): r for r in traces}
     receipts, missing, native = {}, set(), []
     for trace in traces:
         rid = trace.get("ruleId") or trace.get("rule_id")
         if not rid or trace.get("matched") is False:
             continue
-        conditions = _rows(trace.get("matchedConditions"))
+        response = (rules.get(rid) or {}).get("compositionResponse") or {}
+        conditions = linked_market_conditions(trace, trace_index, rid) if response.get("opinionAction") else _rows(trace.get("matchedConditions"))
+        model_proofs = {}
         for condition in conditions:
             props = condition.get("matchedTargetProperties") or {}
             contract = props.get("hypothesisContractId")
@@ -50,6 +75,9 @@ def native_evidence_composition(identity, relation):
             if not receipt:
                 missing.add(contract)
                 continue
+            if (condition_execution_proven(condition) and condition.get("judgementEvidenceUsable") is True
+                    and (deadline := _market_deadline(condition))):
+                model_proofs.setdefault(condition.get("conditionId"), []).append((contract, receipt, deadline))
             key = (contract, props.get("releaseId"), receipt["measurementFingerprint"])
             receipts[key] = {
                 "ruleId": contract, "signalType": props.get("signalType"),
@@ -57,7 +85,6 @@ def native_evidence_composition(identity, relation):
                 "sourceMeasurements": receipt,
                 "nativeRuleIds": sorted(set(receipts.get(key, {}).get("nativeRuleIds", [])) | {rid}),
             }
-        response = (rules.get(rid) or {}).get("compositionResponse") or {}
         if (response.get("version") != "rule-evidence-composition-v1"
                 or response.get("authority") != "typedb-rulebox"):
             continue
@@ -73,8 +100,24 @@ def native_evidence_composition(identity, relation):
         policy = response.get("policyRuleId")
         if policy and not (rules.get(policy) or {}).get("managementResponse"):
             continue
+        opinion_proofs = []
+        if response.get("opinionAction"):
+            if not required.issubset({c.get("conditionId") for c in conditions if _usable(c)
+                    and condition_execution_proven(c) and c.get("judgementEvidenceUsable") is True}):
+                continue
+            for (primary, a, a_deadline), (secondary, b, b_deadline) in product(model_proofs.get("opinion-primary", []),
+                                                         model_proofs.get("opinion-confirmation", [])):
+                roots_a, roots_b = set(a["rootEvidenceIds"]), set(b["rootEvidenceIds"])
+                if primary != secondary and roots_a - roots_b and roots_b - roots_a:
+                    opinion_proofs.append({"primaryRuleId": primary, "confirmationRuleId": secondary,
+                        "primaryMeasurementFingerprint": a["measurementFingerprint"],
+                        "confirmationMeasurementFingerprint": b["measurementFingerprint"],
+                        "validUntil": min(a_deadline, b_deadline).isoformat().replace("+00:00", "Z")})
+            if not opinion_proofs:
+                continue
         native.append({**deepcopy(response), "ruleId": rid, "sourceContractIds": ids,
-                       "nativeConditionIds": sorted(required)})
+                       "nativeConditionIds": sorted(required),
+                       **({"opinionProofs": opinion_proofs} if opinion_proofs else {})})
     evidence = sorted(receipts.values(), key=lambda r: (
         r["ruleId"], r["sourceMeasurements"]["modelReleaseId"], r["sourceMeasurements"]["measurementFingerprint"]))
     for index, row in enumerate(evidence):

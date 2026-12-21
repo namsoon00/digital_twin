@@ -295,7 +295,7 @@ class WebRouterPayloadTests(unittest.TestCase):
         routes = WebRoutes()
         body = {"accountId": "demo", "symbol": "TEST", "market": "KR"}
         job = {"jobId": "paper-1", "replayKind": "price-recovery-paper", "status": "pending"}
-        service = SimpleNamespace(enqueue=Mock(return_value=job), get=Mock(return_value=job))
+        service = SimpleNamespace(enqueue=Mock(return_value=job), get=Mock(return_value=job), list=Mock(return_value={"jobs": []}))
         routes = replace(routes, outcomes=replace(routes.outcomes,
             build_historical_replay_job_service=Mock(return_value=service), operational_read_settings=lambda: {}))
         router = build_api_router(routes)
@@ -311,6 +311,15 @@ class WebRouterPayloadTests(unittest.TestCase):
         router.dispatch(request, "/api/investment-brain/price-recovery-paper", {})
         router.dispatch(request, "/api/investment-brain/replay-jobs/paper-1", {})
         send.assert_not_called()
+        service.get.return_value = {**job, "replayKind":"rulebox-opinion-paper"}
+        router.dispatch(request, "/api/investment-brain/rulebox-opinion-paper", {})
+        router.dispatch(request, "/api/investment-brain/replay-jobs/paper-1", {})
+        send.assert_not_called()
+        service.list.assert_not_called()
+        request.ensure_writable.return_value = True
+        router.dispatch(request, "/api/investment-brain/rulebox-opinion-paper", {})
+        service.list.assert_called_once_with(replay_kind="rulebox-opinion-paper", limit=20)
+        send.assert_called_once_with(200, {"jobs": []})
 
 
 if __name__ == "__main__":

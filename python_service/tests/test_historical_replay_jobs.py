@@ -228,6 +228,44 @@ class PriceRecoveryPaperQueueTests(StabilizationDatabaseCase):
         self.assertIn("검증된 가격 회복 신호가 저장되지 않았습니다", saved.text)
         self.assertNotIn("비용 반영 평균", saved.text)
 
+    def test_rulebox_opinion_paper_is_prospectively_registered_once_and_settled(self):
+        from digital_twin.shared_kernel.events import DomainEvent
+        from digital_twin.modules.outcomes.domain.rulebox_opinion_paper import EVENT, KIND as OPINION_KIND, plan_from_event
+        from digital_twin.infrastructure.mysql_operational_events import insert_domain_event_with_connection
+        from digital_twin.infrastructure.transactions.paper_study_publication import PaperStudyPublication
+        opinion = {"paperProtocol":"rulebox-opinion-paper-v1", "state":"selected", "paperEligible":True,
+                   "orderAuthorized":False, "market":"KR", "action":"BUY", "symbol":"TEST", "worldId":"world:test",
+                   "accountId":self.request["accountId"], "sourceAboxSnapshotId":"abox:test", "inferenceGenerationId":"gen:test",
+                   "validUntil":"2026-10-23T01:10:00Z"}
+        payload = {"deploymentId":self.deployment, "releaseFingerprint":"release", "subjectCaseId":"case:test",
+                   "candidateFingerprint":"fingerprint", "opinion":opinion}
+        event = DomainEvent(EVENT, "case:test", payload=payload, occurred_at="2026-10-23T01:01:00Z")
+        plan = plan_from_event(event)
+        with self.jobs.transaction() as connection:
+            insert_domain_event_with_connection(connection, event)
+            insert_domain_event_with_connection(connection, event)
+            insert_domain_event_with_connection(connection, DomainEvent(EVENT, "other", payload={**payload,"deploymentId":"shadow"}, occurred_at=event.occurred_at))
+        jobs = self.jobs.list(OPINION_KIND)
+        self.assertEqual([plan["studyId"]], [j.job_id for j in jobs])
+        with patch("digital_twin.modules.outcomes.infrastructure.mysql_historical_replay_jobs.utc_now", return_value="2026-10-23T01:35:59Z"):
+            self.assertEqual([], self.jobs.claim_pending())
+        self.quote("01:00:45", 1)
+        self.quote("01:03:10", 100)
+        self.quote("01:32:10", 104)
+        self.replays.complete_paper_study = PaperStudyPublication(self.jobs, self.notifications).complete
+        self.assertEqual(1, self.replays.run_once())
+        result = self.jobs.get(plan["studyId"]).result
+        self.assertEqual("closed", result["status"])
+        self.assertAlmostEqual(3.49, result["netAdvantagePct"])
+        self.assertFalse(result["orderAuthorized"])
+        report = self.notifications.get(result["reportNotificationJobId"])
+        self.assertIn("룰박스 모의투자", report.text)
+        self.assertIn("+3.49%p", report.text)
+        performance = self.replays.list(OPINION_KIND)["recentOpinionPerformance"]
+        self.assertEqual(1, performance["groups"][0]["positiveCount"])
+        self.assertEqual(3.49, performance["groups"][0]["meanNetAdvantagePct"])
+        self.assertEqual(0, self.replays.run_once())
+
     def test_forward_paper_registration_waits_for_cutoff_and_fences_interrupted_claim(self):
         self.now = "2026-10-22T04:00:00Z"
         forward = {**self.request, "mode": "forward"}

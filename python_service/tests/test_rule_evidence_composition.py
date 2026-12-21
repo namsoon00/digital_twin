@@ -108,6 +108,90 @@ def migration_jobs():
 
 
 class RuleEvidenceCompositionTests(unittest.TestCase):
+    def test_market_opinion_composition_requires_distinct_exact_compiled_measurements(self):
+        rule = next(r for r in default_graph_inference_rules() if r.rule_id == "graph.composition.opinion_buy_cross_asset.v1")
+        conditions = []
+        for i, condition in enumerate(rule.conditions):
+            proof = {"conditionId":condition.condition_id, "matchedByRuleEngine":True,
+                "ruleEngineBackend":"compiled-rulebox-v1", "judgementEvidenceUsable":True, "freshnessStatus":"fresh",
+                "observedAt":AT, "maxAgeMinutes":10}
+            if condition.relation_type == "HAS_MODEL_SIGNAL":
+                filters = condition.target_property_filters
+                rid, release = filters["hypothesisContractId"][0], filters["releaseId"][0]
+                measured = [{"conditionId":"numeric", "evidenceId":"stock:NVDA#source-"+str(i),
+                    "field":"priceChangeRate", "observedValue":2, "expectedValue":1, "operator":">",
+                    "provenance":{"sourceAsOf":AT, "judgementEvidenceUsable":True}}]
+                proof["matchedTargetProperties"] = {"hypothesisContractId":rid, "releaseId":release,
+                    "sourceFeatureSnapshotId":"feature:1", "knowledgeCutoffAt":AT, "signalType":filters["signalType"][0],
+                    "sourceMeasurements":measurement_packet(rid,"NVDA",release,"feature:1",AT,measured)}
+            conditions.append(proof)
+        trace = {"ruleId":rule.rule_id,"matched":True,"matchedConditions":conditions}
+        rel = {"matchedRules":[{"ruleId":rule.rule_id,"compositionResponse":rule.derivations[0].composition_response}],
+               "graphStoreInference":{"traces":[trace]}}
+        row, = native_evidence_composition(IDENTITY,rel)["compositions"]
+        self.assertEqual(1,len(row["opinionProofs"]))
+        # Partitioned market predicates must be tied to the exact shared proof.
+        market_trace = {"ruleId":"shared.premise."+rule.rule_id,"traceId":"shared:1","matched":True,"matchedConditions":conditions[:2]}
+        trace["matchedConditions"] = [conditions[2], {"conditionId":"shared-market-premise:"+rule.rule_id,
+            "matchedByRuleEngine":True,"ruleEngineBackend":"compiled-rulebox-v1","judgementEvidenceUsable":True,
+            "freshnessStatus":"fresh","premiseLineage":{"originalRuleId":rule.rule_id,"status":"available","premiseProofId":"shared:1"}}]
+        rel["graphStoreInference"]["traces"].append(market_trace)
+        self.assertEqual(1,len(native_evidence_composition(IDENTITY,rel)["compositions"]))
+        trace["matchedConditions"][1]["premiseLineage"]["premiseProofId"]="other"
+        self.assertEqual([],native_evidence_composition(IDENTITY,rel)["compositions"])
+        trace["matchedConditions"]=conditions
+        conditions[1]["matchedTargetProperties"]["sourceMeasurements"]={}
+        self.assertEqual([],native_evidence_composition(IDENTITY,rel)["compositions"])
+
+    def test_rulebox_market_opinion_requires_both_proofs_and_respects_restrictions(self):
+        from digital_twin.modules.decisions.domain.investment_reasoning.rulebox_opinion import market_opinion, scoped_market_opinion
+        from digital_twin.modules.notifications.domain.rule_opinion_event import opinion_events
+        from digital_twin.modules.notifications.domain.investment_notice_signal import apply_investment_notice_signal
+        from digital_twin.modules.reasoning.domain.compiled_rulebox import compile_rulebox, CompiledRuleboxEvaluator
+
+        rule = next(r for r in default_graph_inference_rules() if r.rule_id == "graph.composition.opinion_buy_cross_asset.v1")
+        response = rule.derivations[0].composition_response
+        first, second = rule.conditions[:2]
+        primary = first.target_property_filters["hypothesisContractId"][0]
+        secondary = second.target_property_filters["hypothesisContractId"][0]
+        stock = OntologyEntity("stock:NVDA", "NVDA", "stock", {"symbol":"NVDA", "source":"watchlist"})
+        graph = PortfolioOntology("world:test", entities=[stock])
+        for i, c in enumerate((first, second)):
+            props = {k: (v[0] if isinstance(v, list) else v) for k, v in c.target_property_filters.items()}
+            node = OntologyEntity("model:" + str(i), "model", "statistical-model-hypothesis-evidence", props)
+            graph.entities.append(node)
+            graph.relations.append(OntologyRelation(stock.entity_id, node.entity_id, "HAS_MODEL_SIGNAL"))
+        engine = CompiledRuleboxEvaluator(compile_rulebox([rule]))
+        self.assertEqual(1, len(engine.evaluate(graph, materialize=False)["matches"]))
+        self.assertFalse(engine.evaluate(PortfolioOntology("world:test", entities=graph.entities[:-1], relations=graph.relations[:-1]), materialize=False)["matches"])
+        model = {**response, "ruleId": rule.rule_id, "opinionProofs": [{"primaryRuleId": primary, "confirmationRuleId": secondary, "validUntil":"2026-08-10T07:10:00Z"}]}
+        composition = {**IDENTITY, "compositions": [model]}
+        group = {"action":"BUY", "hypothesisIds":["hypothesis:a"], "supportingRuleIds":[primary], "executionEligible":False}
+        plan = {"pendingCandidates":[group]}
+        rel = {"subject":{"market":"US"}, "actionEnvelope":{"allowedActions":["BUY"]}}
+        opinion = market_opinion(IDENTITY, rel, composition, plan, [group])
+        self.assertEqual("BUY", opinion["action"])
+        self.assertTrue(opinion["paperEligible"])
+        self.assertFalse(opinion["executionQualified"])
+        self.assertFalse(opinion["orderAuthorized"])
+        self.assertEqual({}, market_opinion(IDENTITY, rel, {"compositions":[]}, plan))
+        for changed in ({**rel, "actionEnvelope":{"allowedActions":["BUY"], "blockedActions":["BUY"]}},
+                        {**rel, "actionEnvelope":{"allowedActions":["BUY"], "judgementBlocked":True}}):
+            self.assertIsNone(market_opinion(IDENTITY, changed, composition, plan)["action"])
+        self.assertEqual("conflict", market_opinion(IDENTITY, rel, {"compositions":[model, {"code":"OPPOSING_MARKET_EVIDENCE", "ruleId":"risk"}]}, plan)["state"])
+        proof_rules = [{"id": rid, "nativeProof":True, "matched":True, "conditions":[{"conditionId":"condition"}]} for rid in (rule.rule_id, primary, secondary)]
+        judgment = {**IDENTITY, "marketOpinion": opinion, "evidenceComposition": composition}
+        brief = {**IDENTITY, "authority":"typedb-materialized-decision-effects", "candidateActions":["BUY"], "action":"NO_ACTION", "finalActionSelected":False, "judgment":judgment}
+        current = {**IDENTITY, "proofIdentityVerified":True, "rules":proof_rules, "decisionBrief":brief}
+        event, = opinion_events(current, {})
+        self.assertEqual(set([rule.rule_id, primary]), set(event["sourceRuleIds"]))
+        self.assertEqual([], opinion_events(current, {**current, "receiptJobId":"receipt", "deliveredAt":AT}))
+        self.assertEqual({}, scoped_market_opinion({**judgment, "worldId":"other"}))
+        context = {"symbol":"NVDA", "relationChangeEvidence":{"current":current,"customerEvents":[event]}}
+        rendered = apply_investment_notice_signal("기존 메시지", "investmentInsight", context, "account-1")
+        self.assertIn("룰박스 투자 의견 · 신규 매수 검토", rendered)
+        self.assertEqual(rendered, apply_investment_notice_signal(rendered, "investmentInsight", context, "account-1"))
+
     def test_native_grounding_uses_source_clock_across_a_queue_expiry_boundary(self):
         from datetime import datetime, timezone
         from unittest.mock import patch
@@ -325,7 +409,8 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         rules = default_graph_inference_rules()
         self.assertEqual([], rulebox_semantic_violations(rules))
         combined = [r for r in rules if r.rule_id.startswith("graph.composition.")]
-        self.assertEqual(3, len(combined))
+        self.assertEqual(3, len([r for r in combined if not r.derivations[0].composition_response.get("opinionAction")]))
+        self.assertEqual(8, len([r for r in combined if r.derivations[0].composition_response.get("opinionAction")]))
         for r in combined:
             self.assertFalse(r.resolved_claim_contract.is_predictive)
             query = typedb_native_match_query(r.to_dict(), ["NVDA"], scoped_manifest_only=True, world_id="world:test")

@@ -3,7 +3,7 @@ import json
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from digital_twin.modules.notifications.domain.notifications import NotificationJob
 from digital_twin.modules.notifications.infrastructure.list_projection import (
@@ -79,21 +79,57 @@ class NotificationListProjectionTests(unittest.TestCase):
         self.assertEqual(sql.count("%s"), len(params))
 
     def test_backfill_is_resumable_and_does_not_overwrite_a_newer_writer(self):
-        rows = [{"job_id": "old", "updated_at": "stamp"}, {"job_id": "changed", "updated_at": "stamp"}]
+        rows = [{"job_id": "a-ready", "updated_at": "stamp", "needs_projection": 0},
+                {"job_id": "b-old", "updated_at": "stamp", "needs_projection": 1},
+                {"job_id": "c-changed", "updated_at": "stamp", "needs_projection": 1}]
         packet = json.dumps({"context": {"notificationContent": {"kind": "news"}}, "text": "original"})
         connection = Mock()
         connection.execute.side_effect = [
+            SimpleNamespace(fetchone=lambda: None),
             SimpleNamespace(fetchall=lambda: rows),
             SimpleNamespace(fetchone=lambda: {"payload_json": packet}),
             SimpleNamespace(rowcount=1),
             SimpleNamespace(fetchone=lambda: None),
+            SimpleNamespace(rowcount=1),
         ]
         self.assertEqual(1, backfill_list_presentations(connection))
-        sql, params = connection.execute.call_args_list[2].args
+        scan, scan_params = connection.execute.call_args_list[1].args
+        self.assertIn("ORDER BY job_id LIMIT", scan)
+        self.assertNotIn("WHERE list_presentation_json IS NULL", scan)
+        self.assertEqual((100,), scan_params)
+        sql, params = connection.execute.call_args_list[3].args
         self.assertIn("AND updated_at = %s AND list_presentation_json IS NULL", sql)
         self.assertNotIn("payload_json =", sql)
         self.assertNotIn("updated_at =", sql.split("WHERE")[0])
-        self.assertEqual(("old", "stamp"), params[1:])
+        self.assertEqual(("b-old", "stamp"), params[1:])
+        self.assertEqual({"after": "c-changed"}, json.loads(connection.execute.call_args.args[1][1]))
+
+    def test_backfill_resumes_bounded_window_and_wraps(self):
+        connection = Mock()
+        connection.execute.side_effect = [
+            SimpleNamespace(fetchone=lambda: {"payload_json": '{"after":"last"}'}),
+            SimpleNamespace(fetchall=lambda: []),
+            SimpleNamespace(rowcount=1),
+        ]
+        self.assertEqual(0, backfill_list_presentations(connection, limit=25))
+        scan, params = connection.execute.call_args_list[1].args
+        self.assertIn("WHERE job_id > %s ORDER BY job_id LIMIT", scan)
+        self.assertEqual(("last", 25), params)
+        self.assertEqual({"after": None}, json.loads(connection.execute.call_args.args[1][1]))
+
+    def test_backfill_does_not_advance_past_budget(self):
+        connection = Mock()
+        rows = [{"job_id": "a", "updated_at": "stamp", "needs_projection": 0},
+                {"job_id": "b", "updated_at": "stamp", "needs_projection": 1}]
+        connection.execute.side_effect = [
+            SimpleNamespace(fetchone=lambda: None),
+            SimpleNamespace(fetchall=lambda: rows),
+            SimpleNamespace(rowcount=1),
+        ]
+        with patch("digital_twin.modules.notifications.infrastructure.list_projection.time.monotonic",
+                   side_effect=[0, 1, 6]):
+            self.assertEqual(0, backfill_list_presentations(connection, budget_seconds=5))
+        self.assertEqual({"after": "a"}, json.loads(connection.execute.call_args.args[1][1]))
 
 
 if __name__ == "__main__":

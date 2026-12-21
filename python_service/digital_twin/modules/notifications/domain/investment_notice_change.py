@@ -11,6 +11,11 @@ from .relation_observation_proof import source_time
 from .rule_event_presentation import ACTION_LABELS, scoped_response_plan
 
 
+NO_ACTION_SUFFIX = " 이번에 매수나 매도를 결정하지 않았습니다."
+NO_CANDIDATES_AFTER_REMOVAL = "직전과 달리 현재 검토 중인 매매 후보가 없습니다."
+GENERIC_EVIDENCE_LEAD = "이번 알림은 판단에 쓰인 근거의 변화입니다."
+
+
 @dataclass(frozen=True)
 class DecisionView:
     candidates: tuple
@@ -138,7 +143,7 @@ def investment_notice_change(packet):
         elif removed:
             title = names(removed) + " 후보 제외"
             lead = ("현재 남은 검토 후보는 " + names(visible) + "입니다." if visible
-                    else "직전과 달리 현재 검토 중인 매매 후보가 없습니다.")
+                    else NO_CANDIDATES_AFTER_REMOVAL)
         elif visible and last and all(a in last.visible() for a in visible):
             title, lead = names(visible) + " 후보 유지", "직전과 마찬가지로 " + names(visible) + " 가능성을 검토 중입니다."
         elif visible:
@@ -146,13 +151,13 @@ def investment_notice_change(packet):
         else:
             watchlist = now.quantity == 0 and (snapshot_facts(current).get("source") or current.get("source")) == "watchlist"
             title = "관심종목 근거 변화" if watchlist else "판단 근거 변화"
-            lead = "현재 보유하지 않은 관심종목입니다." if watchlist else "이번 알림은 판단에 쓰인 근거의 변화입니다."
+            lead = "현재 보유하지 않은 관심종목입니다." if watchlist else GENERIC_EVIDENCE_LEAD
         if excluded := _review_scope_exclusions(current, events, removed):
             reason = ("이번 시장 조건은 충족했지만 종합 판단의 검토 범위에는 "
                       + names(excluded) + "가 포함되지 않아 이전 후보에서 제외됐습니다.")
             lead = reason if not visible and set(excluded) == set(removed) else lead + " " + reason
         lead = (wait + " 상태입니다. 근거의 성과 검증 기준이 충족되면 다시 평가합니다. " + lead
-                if wait else lead + " 이번에 매수나 매도를 결정하지 않았습니다.")
+                if wait else lead + NO_ACTION_SUFFIX)
     return {"title": title, "lead": lead, "currentCandidates": list(now.candidates),
             "previousCandidates": list(last.candidates) if last else None, "finalAction": now.final,
             "previousAction": last.final if last else None,

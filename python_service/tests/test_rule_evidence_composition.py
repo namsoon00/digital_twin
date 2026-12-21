@@ -1596,6 +1596,13 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertEqual("제외된 위험", next(s[1] for s in projected["sections"] if s[0] == "rule-check-1"))
         self.assertEqual("neutral", relation_signal_presentation(packet, "account-1", "NVDA")[0])
         self.assertEqual(frozen, packet)
+        from digital_twin.modules.notifications.domain.investment_notice_change import GENERIC_EVIDENCE_LEAD, NO_ACTION_SUFFIX
+        unchanged = {**summary, "lead": GENERIC_EVIDENCE_LEAD + NO_ACTION_SUFFIX,
+                     "decisionChange": {"currentCandidates": [], "previousCandidates": [],
+                                        "finalAction": "NO_ACTION", "previousAction": "NO_ACTION"}}
+        compact = investment_perspective(unchanged, packet)
+        self.assertEqual(["성과 판정 0건"], next(s[2] for s in compact["sections"] if s[0] == "decision-basis"))
+        self.assertIn("2.83%p에서 2.34%p로 줄었습니다", compact["lead"])
         previous["worldId"] = "other"
         self.assertNotIn("2.83%p", investment_perspective(summary, packet)["lead"])
         group["sourceMeasurements"] = measurement(AT, -.68, -3.02, aligned=False)

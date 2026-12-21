@@ -1,7 +1,8 @@
 """Explain the investment meaning of frozen evidence before listing rule checks."""
 
 from .composed_rule_presentation import NUMBER_OPERATORS, _context, _usable_clock, number_comparison, selected_measurements
-from .investment_notice_change import DecisionView, unheld_holding_observation
+from .investment_notice_change import (DecisionView, GENERIC_EVIDENCE_LEAD, NO_ACTION_SUFFIX,
+                                       NO_CANDIDATES_AFTER_REMOVAL, unheld_holding_observation)
 from .investment_notice_signal import verified_market_rule_ids, verified_rule_directions
 from .observation_market_snapshot import decimal, numeric, snapshot_facts
 from .relation_notice_focus import SCOPE, notice_rule_ids
@@ -171,8 +172,11 @@ def investment_perspective(summary, packet):
     # convey this exact conclusion; do not repeat it as a third sentence.
     redundant_removal = (change.get("previousCandidates") and change.get("currentCandidates") == []
                          and change.get("previousAction") == change.get("finalAction") == "NO_ACTION"
-                         and summary["lead"] == "직전과 달리 현재 검토 중인 매매 후보가 없습니다. 이번에 매수나 매도를 결정하지 않았습니다.")
-    rows = list(dict.fromkeys([*([] if redundant_removal else [summary["lead"]]), *decision[2]]))
+                         and summary["lead"] == NO_CANDIDATES_AFTER_REMOVAL + NO_ACTION_SUFFIX)
+    redundant_observation = (change.get("currentCandidates") == [] and not change.get("previousCandidates")
+                             and change.get("previousAction") in (None, "NO_ACTION") and change.get("finalAction") == "NO_ACTION"
+                             and summary["lead"] == GENERIC_EVIDENCE_LEAD + NO_ACTION_SUFFIX)
+    rows = list(dict.fromkeys([*([] if redundant_removal or redundant_observation else [summary["lead"]]), *decision[2]]))
     reordered = []
     visible = {"rule-check-" + str(i): rid for i, rid in enumerate(summary.get("visibleRuleIds") or [], 1)}
     for section in sections:

@@ -1504,6 +1504,46 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("개별 성과 검증 기록은 확인되지 않았습니다", rows[0])
         self.assertNotIn("성과 판정 사례 5건", str(rows))
 
+    def test_removed_counter_explains_continuing_unqualified_candidate_basis(self):
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", action="NO_ACTION",
+                     candidateActions=[], finalActionSelected=False,
+                     dispositionCode="HYPOTHESIS_QUALIFICATION_PENDING",
+                     executionDisposition="hypothesis-qualification-required",
+                     checks=[{"ruleId": RELATIVE, "decisionEffect": "defer"}])
+        event.update(changeKind="counter-removed", sourceRuleIds=[RELATIVE],
+                     evidenceChanges=[{"kind": "counter-removed", "evidence": [
+                         {"change": "removed", "evidence": {"ruleId": RATE}}]}],
+                     ruleComparisons=[{"ruleId": RATE, "comparison": "verified"}])
+        for rule in current["rules"]:
+            rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": rule["id"],
+                        "claimContractId": "claim:" + rule["id"], "ruleFingerprint": "v1"})
+        rule = next(r for r in current["rules"] if r["id"] == RELATIVE)
+        current["hypotheses"] = [{"id": "hypothesis:relative", "claimContract": deepcopy(rule["claimContract"]),
+                                  "qualification": {"status": "shadow", "decisiveOutcomeCount": 0,
+                                                    "directionalHitRate": 0, "policy": {"activeFloor": 12}}}]
+        candidate = {"action": "HOLD", "executionEligible": False, "supportingRuleIds": [RELATIVE],
+                     "hypothesisIds": ["hypothesis:relative"]}
+        brief["judgment"]["candidateGroups"] = [candidate]
+        frozen = deepcopy(packet)
+        summary = compact_rulebox_summary(packet)
+        rows = next(rows for key, _, rows in summary["sections"] if key == "decision-basis")
+        self.assertIn("보유 유지 검토 근거의 성과 판정 사례 0건 / 최소 12건 필요", str(rows))
+        self.assertNotIn("과거 방향 적중률 0%", str(rows))
+        self.assertEqual("현재도 적용 중", next(g["state"] for g in summary["ruleChecks"] if g["ruleId"] == RELATIVE))
+        self.assertEqual(packet, frozen)
+        for modification in ({"hypothesisIds": ["unrelated"]}, {"executionEligible": True}, {"supportingRuleIds": [RATE]}):
+            with self.subTest(modification=modification):
+                brief["judgment"]["candidateGroups"] = [{**candidate, **modification}]
+                self.assertNotIn("성과 판정 사례 0건", str(compact_rulebox_summary(packet)["sections"]))
+        brief["judgment"]["candidateGroups"] = [candidate]
+        current["hypotheses"][0]["claimContract"]["ruleFingerprint"] = "different"
+        self.assertNotIn("성과 판정 사례 0건", str(compact_rulebox_summary(packet)["sections"]))
+
     def test_relative_counter_reason_shows_scoped_comparison_without_changing_rule_roles(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 

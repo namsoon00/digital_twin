@@ -94,14 +94,23 @@ def _qualification_deferral_rows(current, brief, groups, active):
                    if row.get("exclusionReasons") == ["outside-allowed-actions"]
                    and any(h.get("executionEligible") is False and h.get("qualification") in {"shadow", "observed", "limited-active"}
                            for h in row.get("hypotheses") or [])}
+    candidate_groups = (brief.get("judgment") or {}).get("candidateGroups") or []
     for group in groups:
         rule = active.get(group["ruleId"]) or {}
-        if (not group["trigger"] or group["state"] not in CONFIRMATIONS | {"반대 근거 추가"}
+        linked = [candidate for candidate in candidate_groups
+                  if candidate.get("executionEligible") is False
+                  and group["ruleId"] in (candidate.get("supportingRuleIds") or [])
+                  and candidate.get("action") in ACTION_LABELS]
+        continuing = pending and not group["trigger"] and group["state"] == "현재도 적용 중" and bool(linked)
+        if (not (continuing or (group["trigger"] and group["state"] in CONFIRMATIONS | {"반대 근거 추가"}))
                 or rule.get("matched") is not True or rule.get("evidenceUsableForJudgement") is not True
                 or rule.get("referenceOnly") or not rule_notice_execution_proven(rule)):
             continue
-        results = [q for hypothesis in current.get("hypotheses") or []
+        linked_ids = {hid for candidate in linked for hid in candidate.get("hypothesisIds") or []}
+        matched = [(hypothesis.get("id"), q) for hypothesis in current.get("hypotheses") or []
+                   if not continuing or hypothesis.get("id") in linked_ids
                    if (q := exact_rule_qualification(rule, hypothesis))]
+        results = [q for _, q in matched]
         if not results or any(q != results[0] for q in results[1:]):
             if research_only and group["ruleId"] in unqualified:
                 label = group["title"] + ": " if len(groups) > 1 else ""
@@ -127,6 +136,11 @@ def _qualification_deferral_rows(current, brief, groups, active):
                 details.append("과거 방향 적중률 " + decimal(rate * 100) + "% / 기준 " + decimal(required * 100) + "% 미달")
         if details:
             label = group["title"] + ": " if len(groups) > 1 else ""
+            if continuing:
+                matched_ids = {hid for hid, _ in matched}
+                actions = "·".join(dict.fromkeys(ACTION_LABELS[candidate["action"]] for candidate in linked
+                                                 if matched_ids.intersection(candidate.get("hypothesisIds") or [])))
+                label += actions + " 검토 근거의 "
             rows.append(label + " · ".join(details) + ".")
             if len(rows) == 3:
                 break

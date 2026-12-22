@@ -327,7 +327,7 @@ def compact_market_values(selections, currency, facts=None, *, roles=None):
         stock, comparison = numeric(context.get("stockChangeRate")), numeric(context.get("proxyChangeRate"))
         both_down = stock is not None and comparison is not None and stock < 0 and comparison < 0
         key = (str(proxy), row.get("evidenceId"), value, prior, both_down, stock, comparison,
-               (row.get("provenance") or {}).get("sourceAsOf"))
+               (row.get("provenance") or {}).get("sourceAsOf"), context.get("comparisonBasis"))
         thresholds = relative.setdefault(key, [])
         operator, target = row["operator"], numeric(row["expectedValue"])
         boundary = number_boundary(field, target, operator, currency)
@@ -335,12 +335,13 @@ def compact_market_values(selections, currency, facts=None, *, roles=None):
         if boundary not in thresholds:
             thresholds.append(boundary)
     facts = []
-    for (proxy, _, value, prior, both_down, stock, comparison, at), thresholds in relative.items():
+    for (proxy, _, value, prior, both_down, stock, comparison, at, basis), thresholds in relative.items():
         line = relative_performance_sentence(proxy, value, both_down=both_down)
         if prior is not None and prior != value:
             line += " 이전 차이 " + _number("relativeReturnPct", prior, currency) + "."
         if stock is not None and comparison is not None:
-            line += " 각 공급자 기준 등락률: 종목 " + decimal(stock, signed=True) + "% · " + proxy + " " + decimal(comparison, signed=True) + "%."
+            label = " 같은 거래일 전일 종가 기준: 종목 " if basis == "same-market-previous-close" else " 각 공급자 기준 등락률: 종목 "
+            line += label + decimal(stock, signed=True) + "% · " + proxy + " " + decimal(comparison, signed=True) + "%."
         if isinstance(at, str) and len(at) == 10:
             line += " " + at + " 자료입니다."
         facts.append(line + " 기준 " + " / ".join(thresholds))

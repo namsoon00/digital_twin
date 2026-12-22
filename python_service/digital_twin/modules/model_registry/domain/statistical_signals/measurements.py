@@ -15,7 +15,7 @@ CONTEXT_FIELDS = (
     "windowKey", "comparisonWindow", "startAt", "endAt", "sampleCount",
     "hasSufficientHistory", "currency", "proxySymbol", "stockChangeRate",
     "proxyChangeRate", "relativeReturnPct", "proxySourceAsOf", "timestampsAligned", "cryptoSymbol",
-    "stockEvidenceUsable", "proxyEvidenceUsable", "rateSeriesId", "observationDate",
+    "stockEvidenceUsable", "proxyEvidenceUsable", "stockReturnBasis", "proxyReturnBasis", "rateSeriesId", "observationDate",
     "reportingPeriod", "comparisonPeriod", "comparisonBasis", "unit",
     "priceChangePct", "recentPriceChangePct", "drawdownFromPeakPct",
     "reboundFromTroughPct", "priceVelocityChangePct",

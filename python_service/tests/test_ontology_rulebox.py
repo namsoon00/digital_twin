@@ -175,7 +175,8 @@ class OntologyRuleBoxTests(unittest.TestCase):
         executable = default_graph_inference_rules()
 
         self.assertEqual([], rulebox_semantic_violations(rules))
-        self.assertEqual(124, sum(item.enabled for item in executable))
+        # The catalog also enables the eight authored composite opinion rules.
+        self.assertEqual(132, sum(item.enabled for item in executable))
         self.assertEqual(64, sum(
             item.resolved_knowledge_basis.rule_kind == "predictive-hypothesis"
             and item.resolved_knowledge_basis.migration_disposition == "model-signal-production"
@@ -1741,6 +1742,70 @@ class OntologyRuleBoxTests(unittest.TestCase):
         self.assertTrue(relative.properties["proxyEvidenceUsable"])
         self.assertFalse(relative.properties["judgementEvidenceUsable"])
         self.assertEqual("partial", relative.properties["dataState"])
+
+    def test_relative_performance_requires_comparable_return_windows(self):
+        from digital_twin.infrastructure.toss_snapshots import crypto_market_proxy_quote_context, normalize_price_payload
+        from digital_twin.modules.model_registry.domain.statistical_signals.graph_scoring import evaluate_market_hypothesis_contract
+
+        at = "2026-12-21T20:45:44Z"
+        position = Position(symbol="MSTR", name="Strategy", market="US", currency="USD",
+                            quantity=10, current_price=57.865, change_rate=-2.1724,
+                            price_change_basis="provider-reported-change-rate", price_change_usable=True,
+                            quote_source="Toss /api/v1/prices", source_as_of=at,
+                            freshness_status="fresh", market_session="open", data_quality="actual")
+        portfolio = portfolio_summary([position], account_cash=1000, fx_rates={"USD": 1400})
+        base = {"symbol": "LQD", "market": "US", "currency": "USD", "currentPrice": 100,
+                "changeRate": -4.6076, "sourceAsOf": at, "quoteSource": position.quote_source,
+                "priceChangeBasis": position.price_change_basis, "judgementEvidenceUsable": True}
+        crypto = crypto_market_proxy_quote_context(["BTC"], {"cryptoMarkets": {
+            "bitcoin": {"symbol": "BTC", "price": 80000, "change24h": -4.6076,
+                        "lastUpdated": "2026-12-21T20:35:46Z"}}})["BTC"]
+        self.assertEqual("rolling-24h", crypto["priceChangeBasis"])
+        crypto["judgementEvidenceUsable"] = True
+
+        rule = next(r for r in governed_graph_inference_rules()
+                    if r.rule_id == "graph.market_proxy.relative_resilience.support.v1")
+
+        def comparison(symbol, quote):
+            graph = build_portfolio_ontology([position], portfolio, portfolio_id="relative-window",
+                runtime_context={"metadata": {"marketProxyQuotes": {symbol: quote}}})
+            row = next(row.properties for row in graph.entities
+                        if row.kind == "relative-performance-observation" and row.properties["proxySymbol"] == symbol)
+            subject = next(node for node in graph.entities if node.entity_id == "stock:MSTR")
+            result = evaluate_market_hypothesis_contract(graph, subject, rule)
+            expected = ("matched" if row.get("relativeReturnPct", 0) >= 2 and row.get("proxyChangeRate", 0) < 0
+                        else "unmatched") if row["judgementEvidenceUsable"] else "incomplete"
+            self.assertEqual(expected, result["status"])
+            return row
+
+        row = comparison("BTC", crypto)
+        self.assertFalse(row["timestampsAligned"])
+        self.assertFalse(row["judgementEvidenceUsable"])
+        self.assertEqual("partial", row["dataState"])
+        self.assertNotIn("relativeReturnPct", row)
+        self.assertEqual("rolling-24h", row["proxyReturnBasis"])
+        self.assertFalse(comparison("BTC", {**crypto, "sourceAsOf": at})["judgementEvidenceUsable"])
+        row = comparison("LQD", base)
+        self.assertTrue(row["judgementEvidenceUsable"])
+        self.assertEqual("same-market-previous-close", row["comparisonBasis"])
+        self.assertAlmostEqual(2.4352, row["relativeReturnPct"])
+        self.assertLess(comparison("LQD", {**base, "changeRate": -4.17236})["relativeReturnPct"], 2)
+        self.assertEqual(2, comparison("LQD", {**base, "changeRate": -4.1724})["relativeReturnPct"])
+        for changes in ({"priceChangeBasis": ""}, {"market": "KR"},
+                        {"currency": "KRW"}, {"sourceAsOf": "2026-12-20T20:45:44Z"},
+                        {"sourceAsOf": ""}, {"sourceAsOf": "2026-12-21T20:44:00Z"},
+                        {"sourceAsOf": "2026-12-21"}, {"changeRate": None}, {"changeRate": float("nan")}):
+            with self.subTest(changes=changes):
+                row = comparison("LQD", {**base, **changes})
+                self.assertEqual("partial", row["dataState"])
+                self.assertNotIn("relativeReturnPct", row)
+        missing = crypto_market_proxy_quote_context(["BTC"], {"fetchedAt": at,
+            "cryptoMarkets": {"bitcoin": {"symbol": "BTC", "price": 80000}}})["BTC"]
+        self.assertIsNone(missing["changeRate"])
+        self.assertEqual("", missing["sourceAsOf"])
+        malformed = normalize_price_payload({"symbol": "LQD", "lastPrice": 100, "changeRate": "unavailable"})
+        self.assertIsNone(malformed["changeRate"])
+        self.assertEqual("", malformed["priceChangeBasis"])
 
     def test_watchlist_rulebox_templates_carry_entry_only_action_policy(self):
         rules = default_graph_inference_rules()

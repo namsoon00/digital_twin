@@ -8,7 +8,7 @@ from .rule_execution_proof import compiled_rule_execution_completed
 RELATIVE_INPUT_FIELDS = (
     "proxySymbol", "comparisonWindow", "sourceAsOf", "proxySourceAsOf", "dataState",
     "judgementEvidenceUsable", "timestampsAligned", "stockEvidenceUsable", "proxyEvidenceUsable",
-    "relativeReturnPct", "proxyChangeRate", "stockChangeRate",
+    "relativeReturnPct", "proxyChangeRate", "stockChangeRate", "comparisonBasis", "stockReturnBasis", "proxyReturnBasis",
 )
 
 

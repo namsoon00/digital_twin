@@ -1,9 +1,12 @@
+from datetime import datetime
+from decimal import Decimal
+import math
 from typing import Dict, List
 
 from digital_twin.modules.model_registry.contracts import investment_archetype_label, investment_archetype_labels, position_intent_label, position_intent_sentence
 
 from digital_twin.modules.market_data.contracts import known_stock, number
-from digital_twin.modules.market_data.contracts import parse_timestamp
+from digital_twin.modules.market_data.contracts import market_session_date, normalize_market_key
 from digital_twin.modules.instruments.contracts import InstrumentProfile, instrument_profile_for_position, is_market_proxy_profile, market_proxy_themes_for_profile, market_signal_profiles
 from digital_twin.modules.reasoning.domain.ontology_contracts import PortfolioOntology, entity_id
 from digital_twin.modules.reasoning.domain.ontology_schema import add_entity, add_relation
@@ -138,7 +141,7 @@ def add_market_proxy_observation_concepts(
         "symbol": profile.symbol,
         "label": profile.label,
         "currentPrice": number(quote.get("currentPrice")),
-        "changeRate": number(quote.get("changeRate")),
+        "changeRate": float(quote["changeRate"]) if finite_return(quote.get("changeRate")) else None,
         "volume": number(quote.get("volume")),
         "volumeRatio": number(quote.get("volumeRatio")),
         "tradingValue": number(quote.get("tradingValue")),
@@ -294,6 +297,44 @@ def stock_relative_performance_evidence_usable(position: Position) -> bool:
     return not any(token in state for token in blocked_tokens)
 
 
+def comparable_session_returns(position, quote, stock_as_of, proxy_as_of):
+    """Only compare previous-close returns from the same exchange session.
+
+    A continuous-market 24h rate has a different starting price. Without
+    a witnessed common reference price it cannot be used as relative strength.
+    """
+    stock_market = normalize_market_key(position.market)
+    proxy_market = normalize_market_key(quote.get("market"))
+    if (stock_market not in {"KR", "US"} or stock_market != proxy_market
+            or not position.currency or str(position.currency).upper() != str(quote.get("currency") or "").upper()
+            or not stock_as_of or not proxy_as_of):
+        return False
+    if (not position.price_change_usable
+            or position.price_change_basis != "provider-reported-change-rate"
+            or quote.get("priceChangeBasis") != "provider-reported-change-rate"
+            or position.quote_source != "Toss /api/v1/prices"
+            or quote.get("quoteSource") != position.quote_source):
+        return False
+    stock_session = market_session_date(stock_as_of, position.market, position.currency)
+    proxy_session = market_session_date(proxy_as_of, quote.get("market"), quote.get("currency"))
+    return bool(stock_session and stock_session == proxy_session)
+
+
+def source_clock(value):
+    try:
+        clock = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return clock if clock.tzinfo else None
+    except (AttributeError, ValueError):
+        return None
+
+
+def finite_return(value):
+    try:
+        return math.isfinite(float(value)) and not isinstance(value, bool)
+    except (TypeError, ValueError):
+        return False
+
+
 def add_stock_market_proxy_context_concepts(
     graph: PortfolioOntology,
     stock_id: str,
@@ -336,30 +377,35 @@ def add_stock_market_proxy_context_concepts(
             **market_proxy_observation_metadata(quote),
             "aiInfluenceLabel": profile.label + " 시장 프록시 관측",
         })
-        stock_as_of = str(position.source_as_of or position.updated_at or "")
-        proxy_as_of = str(quote.get("sourceAsOf") or quote.get("updatedAt") or "")
-        stock_time = parse_timestamp(stock_as_of)
-        proxy_time = parse_timestamp(proxy_as_of)
+        stock_as_of = str(position.source_as_of or "")
+        proxy_as_of = str(quote.get("sourceAsOf") or "")
+        stock_time = source_clock(stock_as_of)
+        proxy_time = source_clock(proxy_as_of)
         clock_skew_minutes = (
             abs((stock_time - proxy_time).total_seconds()) / 60.0
             if stock_time and proxy_time
             else None
         )
-        clocks_aligned = clock_skew_minutes is not None and clock_skew_minutes <= 15
-        stock_change_available = position.change_rate is not None
-        proxy_change_available = quote.get("changeRate") not in (None, "")
-        stock_usable = stock_relative_performance_evidence_usable(position)
-        proxy_usable = bool(quote.get("judgementEvidenceUsable"))
+        # Relative performance is a live intraday comparison, not a 15-minute delayed proxy.
+        clocks_aligned = clock_skew_minutes is not None and clock_skew_minutes <= 1
+        stock_change_available = finite_return(position.change_rate)
+        proxy_change_available = finite_return(quote.get("changeRate"))
+        same_basis = comparable_session_returns(position, quote, stock_as_of, proxy_as_of)
+        stock_usable = (stock_relative_performance_evidence_usable(position)
+                        and position.freshness_status in {"fresh", "live", "current", "available"})
+        proxy_usable = quote.get("judgementEvidenceUsable") is True
         comparison_usable = bool(
             stock_change_available
             and proxy_change_available
             and clocks_aligned
+            and same_basis
             and stock_usable
             and proxy_usable
         )
-        stock_change = number(position.change_rate)
-        proxy_change = number(quote.get("changeRate"))
-        relative_return = stock_change - proxy_change
+        stock_change = float(position.change_rate) if stock_change_available else None
+        proxy_change = float(quote["changeRate"]) if proxy_change_available else None
+        relative_return = (float(Decimal(str(stock_change)) - Decimal(str(proxy_change)))
+                           if comparison_usable else None)
         relative_id = add_entity(
             graph,
             "relative-performance-observation",
@@ -371,10 +417,13 @@ def add_stock_market_proxy_context_concepts(
                 "symbol": str(position.symbol or "").upper(),
                 "proxySymbol": proxy_profile.symbol,
                 "overlapFactors": overlap,
-                "comparisonWindow": "session-change",
-                "stockChangeRate": round(stock_change, 4),
-                "proxyChangeRate": round(proxy_change, 4),
-                "relativeReturnPct": round(relative_return, 4),
+                "comparisonWindow": "session-change" if same_basis else "unverified-return-window",
+                "comparisonBasis": "same-market-previous-close" if same_basis else "unverified",
+                "stockReturnBasis": position.price_change_basis,
+                "proxyReturnBasis": quote.get("priceChangeBasis") or "unknown",
+                "stockChangeRate": stock_change,
+                "proxyChangeRate": proxy_change,
+                **({"relativeReturnPct": relative_return} if relative_return is not None else {}),
                 "sourceAsOf": stock_as_of,
                 "proxySourceAsOf": proxy_as_of,
                 "clockSkewMinutes": round(clock_skew_minutes, 2) if clock_skew_minutes is not None else None,

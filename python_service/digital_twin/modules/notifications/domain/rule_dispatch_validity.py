@@ -5,11 +5,12 @@ from digital_twin.modules.reasoning.contracts import rule_notice_execution_prove
 from datetime import datetime, timezone
 import math
 
-from digital_twin.modules.market_data.contracts import max_age_minutes_for_message_type
+from digital_twin.modules.market_data.contracts import known_stock, max_age_minutes_for_message_type
 from digital_twin.modules.model_registry.contracts import verified_measurement_packet
+from .relation_notice_focus import notice_rule_ids
 
 
-VERSION = "rule-notice-dispatch-validity-v3"
+VERSION = "rule-notice-dispatch-validity-v4"
 
 
 def relative_removal_rows(event):
@@ -118,6 +119,8 @@ def timestamp(value):
 def failure_description(check):
     """Explain the recorded failure without treating every rejection as age."""
     code = check.get("reasonCode")
+    if code == "rule_dispatch_return_window_mismatch":
+        return "종목과 비교 자산의 수익률 기준 기간이 달라 상대성과를 재확인해야 합니다."
     if code == "rule_dispatch_transition_conflict":
         return "현재도 성립한 규칙 근거와 해제 기록이 서로 달라 변화 내용을 확인해야 합니다."
     if code == "rule_dispatch_model_removal_unverified":
@@ -142,6 +145,24 @@ def failure_description(check):
             " 사유: " + str(check["freshnessGateReason"]) if check.get("freshnessGateReason") else
             " 원천 품질 판정 사유를 확인해야 합니다.")
     return subject + "의 신선도 상태가 사용 가능한 것으로 확인되지 않았습니다."
+
+
+def _unverified_crypto_comparison(context):
+    proxy = str(context.get("proxySymbol") or "").upper()
+    return bool(proxy and (
+        context.get("proxyReturnBasis") == "rolling-24h"
+        or str(known_stock(proxy).get("assetType") or "").upper() == "CRYPTO"
+        or proxy in {"BTC", "ETH"}
+    ))
+
+
+def _incompatible_relative_conditions(condition):
+    """Retire queued legacy relative witnesses using incompatible return windows."""
+    return any(
+        row.get("targetKind") == "relative-performance-observation"
+        and _unverified_crypto_comparison(row.get("context") or {})
+        for row in (condition.get("sourceMeasurements") or {}).get("measurements") or []
+    ) or _unverified_crypto_comparison(condition.get("matchedTargetProperties") or {})
 
 
 def rule_dispatch_validity(packet, settings=None, now=None):
@@ -189,6 +210,11 @@ def rule_dispatch_validity(packet, settings=None, now=None):
                 "status": "expired" if deadline else "unusable",
                 "failureKind": "validity-ended" if deadline else "invalid-validity-contract",
                 "reasonCode": "rule_evidence_expired_at_dispatch" if deadline else "rule_evidence_unavailable_at_dispatch"})
+    for event in events:
+        for rid, witness in relative_removal_rows(event):
+            if _unverified_crypto_comparison(witness):
+                checks.append({"ruleId": rid, "status": "unusable",
+                               "reasonCode": "rule_dispatch_return_window_mismatch"})
     relative_sources = {(rid, source, row.get(field)) for event in events for rid, row in relative_removal_rows(event)
                         for source, field in (("종목 시세", "sourceAsOf"), (row.get("proxySymbol") or "비교 자산", "proxySourceAsOf"))}
     if relative_sources:
@@ -205,6 +231,17 @@ def rule_dispatch_validity(packet, settings=None, now=None):
                                           "source-age-exceeded" if expired else "",
                            "reasonCode": "rule_evidence_unavailable_at_dispatch" if invalid else
                                          "rule_evidence_expired_at_dispatch" if expired else ""})
+    # A counter-evidence rule can differ from the owner of the hypothesis.
+    # The changed rule's measurement must also survive dispatch verification.
+    comparison_ids = set(rule_ids) | {rid for event in events for rid in notice_rule_ids(event)}
+    for rid in sorted(comparison_ids):
+        rule = rules.get(rid) or {}
+        if rule.get("matched") is not True:
+            continue
+        for condition in rule.get("conditions") or []:
+            if _incompatible_relative_conditions(condition):
+                checks.append({"ruleId": rid, "conditionId": condition.get("conditionId"), "status": "unusable",
+                               "reasonCode": "rule_dispatch_return_window_mismatch"})
     for rid in rule_ids:
         rule = rules.get(rid) or {}
         conditions = rule.get("conditions") or []

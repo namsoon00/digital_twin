@@ -15,6 +15,7 @@ _LABELS = {
     _UP: "매수에 우호적",
     _DOWN: "하락 위험 신호",
     "mixed": "매수 우호 근거와 하락 위험 혼재",
+    "risk-counter": "기존 하락 위험을 완화하는 근거",
     "neutral": "방향 없음",
 }
 # Stored messages may still have the former heading when they are rendered again.
@@ -95,6 +96,25 @@ def verified_rule_directions(current, ids):
     return directions
 
 
+def _risk_counter_confirmed(current, events, ids):
+    """A counter to a risk hypothesis need not be a buy candidate."""
+    rules = {rule["id"]: rule for rule in current.get("rules") or [] if rule.get("id")}
+    for event in events:
+        if event.get("changeKind") != "counter-added":
+            continue
+        causes = {row["ruleId"] for row in event.get("ruleComparisons") or []
+                  if row.get("ruleId") and row.get("comparison") == "verified"} & ids & set(_changed_evidence_ids([event]))
+        owners = set(event.get("sourceRuleIds") or []) - causes
+        if not causes or not owners:
+            continue
+        if verified_market_rule_ids(current, causes | owners) != causes | owners:
+            continue
+        if (all(rules[rid]["claimContract"].get("expectedDirection") == "support" for rid in causes)
+                and all(rules[rid]["claimContract"].get("expectedDirection") == "risk" for rid in owners)):
+            return True
+    return False
+
+
 def relation_signal_presentation(packet, account_id, symbol):
     current = _scoped_snapshot(packet, account_id, symbol)
     view = DecisionView.read(current) if current else None
@@ -104,6 +124,8 @@ def relation_signal_presentation(packet, account_id, symbol):
     directions = {direction for values in verified_rule_directions(current, ids).values() for direction in values}
     brief = current["decisionBrief"]
     direction = "mixed" if len(directions) > 1 else next(iter(directions), "neutral")
+    if direction == "neutral" and _risk_counter_confirmed(current, packet["customerEvents"], ids):
+        direction = "risk-counter"
     candidates = "·".join(ACTION_LABELS[a] for a in view.visible()) or "없음"
     final = (qualification_wait_label(current, view) or "매수·매도 결정 없음"
              if view.final == "NO_ACTION" else ACTION_LABELS[view.final])

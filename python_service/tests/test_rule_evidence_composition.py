@@ -1786,6 +1786,60 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertNotIn("LQD보다", result["ruleDecisionStory"]["reason"])
         self.assertNotIn("IEF보다", result["ruleDecisionStory"]["reason"])
 
+    def test_risk_counter_and_readable_rule_comparisons_keep_their_own_roles(self):
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+        from digital_twin.modules.notifications.domain.investment_notice_signal import relation_signal_presentation
+        from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", action="NO_ACTION",
+                     candidateActions=[], finalActionSelected=False, checks=[], candidates=[])
+        for rule in current["rules"]:
+            rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": rule["id"],
+                "expectedDirection": "support" if rule["id"] == RELATIVE else "risk"})
+        event.update(eligible=True, changeKind="counter-added", sourceRuleIds=[RATE, RELATIVE],
+                     evidenceChanges=[{"kind": "counter-added", "evidence": [
+                         {"change": "added", "evidence": {"ruleId": RELATIVE}}]}],
+                     ruleComparisons=[{"ruleId": RELATIVE, "comparison": "verified"}])
+        direction, _ = relation_signal_presentation(packet, IDENTITY["accountId"], "NVDA")
+        self.assertEqual("risk-counter", direction)
+        summary = compact_rulebox_summary(packet)
+        sections = [{"key": key, "title": title, "rows": rows} for key, title, rows in summary["sections"]]
+        body = "\n\n".join("\n".join([section["title"], *["• " + row for row in section["rows"]]])
+                           for section in sections)
+        context = {"relationChangeEvidence": packet, "symbol": "NVDA", "ruleboxNotificationSummary": summary,
+                   "customerInvestmentDocument": {"sections": sections}}
+        final = ensure_final_rule_evidence(body, context, IDENTITY["accountId"])
+        self.assertEqual(body, final)
+        self.assertEqual(0, context["finalRuleEvidenceQuality"]["supplemented"])
+        own = next(s for s in sections if s["key"] == "rule-check-" + str(summary["visibleRuleIds"].index(RELATIVE) + 1))
+        incomplete = body.replace("• " + own["rows"][0], "• 자료 누락", 1)
+        self.assertIn("규칙별 판단 근거", ensure_final_rule_evidence(incomplete, context, IDENTITY["accountId"]))
+        event["ruleComparisons"][0]["comparison"] = "unverified"
+        self.assertEqual("neutral", relation_signal_presentation(packet, IDENTITY["accountId"], "NVDA")[0])
+
+    def test_legacy_crypto_counter_is_rejected_even_when_owner_is_another_rule(self):
+        from digital_twin.modules.notifications.domain.rule_dispatch_validity import rule_dispatch_validity, timestamp
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        cause = next(rule for rule in current["rules"] if rule["id"] == RELATIVE)
+        cause.update(matched=True, conditions=[{"conditionId": "relative",
+            "sourceMeasurements": {"measurements": [
+                {"targetKind": "relative-performance-observation", "context": {"proxySymbol": "BTC",
+                    "comparisonWindow": "session-change"}}]}}])
+        event.update(eligible=True, changeKind="counter-added", sourceRuleIds=[RATE],
+                     evidenceChanges=[{"kind": "counter-added", "evidence": [
+                         {"change": "added", "evidence": {"ruleId": RELATIVE}}]}])
+        result = rule_dispatch_validity(packet, now=timestamp(AT))
+        self.assertFalse(result["allowed"])
+        self.assertIn("rule_dispatch_return_window_mismatch", {row.get("reasonCode") for row in result["checks"]})
+        cause["conditions"][0]["sourceMeasurements"]["measurements"][0]["context"]["proxySymbol"] = "IEF"
+        result = rule_dispatch_validity(packet, now=timestamp(AT))
+        self.assertNotIn("rule_dispatch_return_window_mismatch", {row.get("reasonCode") for row in result["checks"]})
+
     def test_counter_evidence_leads_with_account_limits_and_groups_shared_measurements(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
         packet = observation_packet()

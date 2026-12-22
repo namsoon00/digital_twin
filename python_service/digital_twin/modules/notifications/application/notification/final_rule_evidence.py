@@ -3,7 +3,7 @@
 import html
 import re
 
-from ...domain.composed_rule_presentation import FLOW_PARTIES, number_comparison, selected_measurements, removal_measurements, removal_measurement_text
+from ...domain.composed_rule_presentation import FLOW_PARTIES, number_comparison, selected_measurements, removal_measurements, removal_measurement_text, reactivation_comparisons
 from ...domain.investment_notice_change import DecisionView, qualification_wait_label
 from ...domain.observation_market_snapshot import snapshot_facts, numeric
 from ...domain.relation_change_presentation import FIELDS, OPERATORS, condition_clause, measurement
@@ -13,6 +13,7 @@ from ...domain.rule_context_event import verified_context_comparisons
 from ...domain.rule_event_presentation import ACTION_LABELS
 from ...domain.rule_notice_evidence import policy_notice_evidence
 from ...domain.rulebox_decision_presentation import threshold
+from ...domain.rule_observation_digest import compact_market_values
 
 
 def _text(value):
@@ -48,7 +49,17 @@ def _blocks(packet):
                 "종합 규칙 판단에서는 매수나 매도를 결정하지 않았습니다." if view.final == "NO_ACTION" else
                 "종합 규칙 판단: " + ACTION_LABELS[view.final] + ". 개별 규칙 하나의 결론은 아닙니다.")
     by_rule = {}
+    compact_by_rule = {}
     if judgment and any(not any(e.get(k) for k in ("entryWaitState", "policyState", "outcome")) for e in events):
+        # Reproduce the same rule-scoped comparisons used by the readable body.
+        # Keep the raw comparison fallback independent of the rendered document.
+        before = ((packet.get("previous") or {}).get("decisionBrief") or {}).get("judgment") or {}
+        selections = selected_measurements(judgment, before, events, currency, limit=None,
+                                           cause_only=True, rule_labels={})
+        for rid in {row["ruleId"] for row in selections}:
+            own = [row for row in selections if row["ruleId"] == rid]
+            own = reactivation_comparisons(own, events, cur["symbol"])
+            compact_by_rule[rid] = compact_market_values(own, currency, facts)[0]
         # This supplement checks the current witness only; the main body owns history.
         for row in selected_measurements(judgment, {}, events, currency, limit=None, cause_only=True, rule_labels={},
                                          show_missing_previous=False):
@@ -67,7 +78,7 @@ def _blocks(packet):
                     (prior and any(prior.get(k) != cur[k] for k in ("accountId", "symbol", "worldId")))):
                 raise ValueError("entry-wait-evidence-scope")
             display = entry_wait_presentation(event, cur, packet.get("previous"))
-            yield [*display["rows"], display["lead"], display["impact"]], False
+            yield None, [*display["rows"], display["lead"], display["impact"]], False, []
             continue
         single = {**packet, "customerEvents": [event]}
         changes = {r["ruleId"]: r for r in changed_rule_rows(single)}
@@ -102,8 +113,36 @@ def _blocks(packet):
                 result = "시장 관찰 기준 충족"
                 decision_text = "이 규칙은 시장 관찰용이며 매매 판단을 정하지 않습니다."
             method = change.get("meaning") or ("아래 확인값을 각각의 기준과 비교합니다." if values else "판정 방식 미기록")
-            yield [label + ": " + method, *dict.fromkeys(values or ["이 규칙의 실제 비교값과 기준을 확인할 수 없습니다."]),
-                   "규칙 결과: " + plain_change_state(result or "판정 기록 미확인"), decision_text], not values or label == "규칙명 미기록"
+            compact = compact_by_rule.get(rid, []) if values and values == by_rule.get(rid) else []
+            yield rid, [label + ": " + method, *dict.fromkeys(values or ["이 규칙의 실제 비교값과 기준을 확인할 수 없습니다."]),
+                   "규칙 결과: " + plain_change_state(result or "판정 기록 미확인"), decision_text], not values or label == "규칙명 미기록", compact
+
+
+def _visible_rule_comparison(rendered, context, rid, expected):
+    """Verify this rule's own readable section and every frozen comparison.
+
+    A number appearing under another rule or in a headline is insufficient.
+    """
+    if not rid or not expected:
+        return False
+    summary = context.get("ruleboxNotificationSummary") or {}
+    visible = summary.get("visibleRuleIds") or []
+    if visible.count(rid) != 1:
+        return False
+    group = next((row for row in summary.get("ruleChecks") or [] if row.get("ruleId") == rid), {})
+    section_key = "rule-check-" + str(visible.index(rid) + 1)
+    section = next((row for row in (context.get("customerInvestmentDocument") or {}).get("sections") or []
+                    if row.get("key") == section_key), {})
+    rows = section.get("rows") or []
+    title = section.get("title") or ""
+    if (not title or not group.get("title") or not title.startswith(group["title"])
+            or not all(value in group.get("values", []) and value in rows for value in expected)):
+        return False
+    # Match complete section blocks, ignoring HTML and bullet indentation only.
+    def normalized_block(value):
+        return tuple(_text(line).removeprefix("• ") for line in value.splitlines() if _text(line))
+    expected_block = normalized_block("\n".join([title, *rows]))
+    return any(normalized_block(block) == expected_block for block in rendered.split("\n\n"))
 
 
 def ensure_final_rule_evidence(rendered, context, account_id):
@@ -129,9 +168,11 @@ def ensure_final_rule_evidence(rendered, context, account_id):
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
         context["finalRuleEvidenceQuality"] = {"status": "unverified", "reason": "malformed-rule-evidence"}
         return "판정 기록이 불완전해 규칙 기준과 실제 비교값을 대조할 수 없습니다. 이 알림으로 매매 판단을 확인할 수 없습니다."
-    for lines, incomplete in blocks:
+    for rid, lines, incomplete, compact in blocks:
         count += 1
         partial |= incomplete
+        if not incomplete and _visible_rule_comparison(rendered, context, rid, compact):
+            continue
         # With multiple rules a value visible elsewhere is not a witness for this rule.
         if len(blocks) == 1:
             missing = [line for line in lines if _text(line) not in original]
@@ -143,7 +184,7 @@ def ensure_final_rule_evidence(rendered, context, account_id):
         block = "\n".join(escape(line) for line in lines)
         if block not in additions:
             additions.append(block)
-    context["finalRuleEvidenceQuality"] = {"version": "final-rule-evidence-v1", "ruleChecks": count,
+    context["finalRuleEvidenceQuality"] = {"version": "final-rule-evidence-v2", "ruleChecks": count,
                                          "supplemented": len(additions), "status": "partial" if partial else "verified"}
     if not additions:
         return rendered

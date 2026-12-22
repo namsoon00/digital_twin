@@ -1,4 +1,5 @@
 import json
+import math
 import hashlib
 import os
 import time
@@ -74,6 +75,7 @@ def market_proxy_quote_context(
                     "sector",
                     "currentPrice",
                     "changeRate",
+                    "priceChangeBasis",
                     "volume",
                     "volumeRatio",
                     "tradingValue",
@@ -112,7 +114,9 @@ def market_proxy_quote_context(
             }
     rows.update(crypto_market_proxy_quote_context(symbols, external_signals or {}))
     for payload in rows.values():
-        source_as_of = payload.get("sourceAsOf") or payload.get("updatedAt") or ""
+        source_as_of = payload.get("sourceAsOf") or ""
+        if not source_as_of and payload.get("market") != "CRYPTO" and not payload.get("sourceTimestampState"):
+            source_as_of = payload.get("updatedAt") or ""  # legacy equity cache
         source_fetched_at = payload.get("sourceFetchedAt") or payload.get("updatedAt") or ""
         freshness = freshness_record(
             payload.get("quoteSource") or "market-proxy-quote",
@@ -172,14 +176,15 @@ def crypto_market_proxy_quote_context(symbols: List[str], external_signals: Dict
             "assetType": "CRYPTO",
             "sector": meta.get("sector") or "디지털자산",
             "currentPrice": price,
-            "changeRate": number(payload.get("change24h")),
+            "changeRate": payload.get("change24h"),
+            "priceChangeBasis": "rolling-24h",
             "volume": number(payload.get("volume24h")),
             "tradingValue": number(payload.get("volume24h")),
             "quoteSource": "CoinGecko coins/markets",
             "quoteStatus": "ok",
             "dataQuality": "actual",
             "updatedAt": payload.get("lastUpdated") or external_signals.get("fetchedAt") or "",
-            "sourceAsOf": payload.get("lastUpdated") or external_signals.get("fetchedAt") or "",
+            "sourceAsOf": payload.get("lastUpdated") or "",
             "sourceFetchedAt": external_signals.get("fetchedAt") or payload.get("lastUpdated") or "",
             "collectionPurpose": "market-signal",
             "collectionTarget": "market-proxy",
@@ -470,7 +475,15 @@ def first_present(item: Dict[str, object], keys: List[str]):
 
 def optional_rate(item: Dict[str, object]):
     value = first_present(item, ["changeRate", "priceChangeRate", "changePercent", "changePct", "rate"])
-    return number(value) if value not in (None, "") else None
+    if isinstance(value, dict):
+        value = first_present(value, ["amount", "value", "krw", "usd"])
+    if isinstance(value, bool):
+        return None
+    try:
+        result = float(str(value).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
 
 
 def price_symbol(item: Dict[str, object]) -> str:
@@ -541,6 +554,7 @@ def normalize_price_payload(item: Dict[str, object], now=None) -> Dict[str, obje
         if timestamp
         else "토스 가격 원천 기준시각이 제공되지 않았습니다."
     )
+    change_rate = optional_rate(item)
     return {
         "symbol": symbol or info["symbol"],
         "name": str(item.get("name") or item.get("stockName") or info["name"]),
@@ -548,7 +562,8 @@ def normalize_price_payload(item: Dict[str, object], now=None) -> Dict[str, obje
         "currency": currency,
         "currentPrice": price,
         "lastPrice": price,
-        "changeRate": optional_rate(item),
+        "changeRate": change_rate,
+        "priceChangeBasis": "provider-reported-change-rate" if change_rate is not None else "",
         "volume": volume,
         "tradingValue": trading_value,
         "quoteSource": "Toss /api/v1/prices",

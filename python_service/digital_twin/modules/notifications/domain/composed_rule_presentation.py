@@ -380,7 +380,8 @@ def selected_measurements(current, previous, events, currency, limit=4, *, cause
     for group, packet in _groups(old):
         for row in packet.get("measurements") or []:
             before[(group["ruleId"], packet["modelReleaseId"], row["conditionId"],
-                    row["evidenceId"], row["field"], _context(row), (row.get("context") or {}).get("currency"))] = (row, packet["knowledgeCutoffAt"])
+                    row["evidenceId"], row["field"], _context(row), (row.get("context") or {}).get("currency"),
+                    (row.get("context") or {}).get("comparisonBasis"))] = (row, packet["knowledgeCutoffAt"])
     choices = []
     for group, packet in _groups(now):
         is_cause = group["ruleId"] in causes or bool(set(group.get("nativeRuleIds") or []) & causes)
@@ -391,7 +392,8 @@ def selected_measurements(current, previous, events, currency, limit=4, *, cause
             if field not in MEASURES or value is None:
                 continue
             saved = before.get((group["ruleId"], packet["modelReleaseId"], row["conditionId"],
-                                row["evidenceId"], row["field"], _context(row), (row.get("context") or {}).get("currency")))
+                                row["evidenceId"], row["field"], _context(row), (row.get("context") or {}).get("currency"),
+                                (row.get("context") or {}).get("comparisonBasis")))
             prior = saved[0] if saved and source_time(saved[1]) <= source_time(packet["knowledgeCutoffAt"]) else None
             changed = prior is not None and numeric(prior.get("observedValue")) != value
             label = MEASURES[field][0]

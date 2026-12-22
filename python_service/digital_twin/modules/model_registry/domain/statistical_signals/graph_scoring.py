@@ -200,6 +200,12 @@ def _relation_matches(
             if quality and _filters_match(target.properties or {}, quality) is not True:
                 unknown = True
                 continue
+        if (target.kind == "relative-performance-observation"
+                and filters.get("dataState") == "sufficient"
+                and ((target.properties or {}).get("dataState") != "sufficient"
+                     or (target.properties or {}).get("judgementEvidenceUsable") is False)):
+            unknown = True
+            continue
         target_verdict = _filters_match(
             target.properties or {},
             condition.target_property_filters or {},

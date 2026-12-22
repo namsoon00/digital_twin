@@ -45,6 +45,7 @@ def _relative_reading(selection):
     old_clock, new_clock = _usable_clock(prior), _usable_clock(row)
     if (old is not None and old * value > 0 and old_clock and new_clock and old_clock < new_clock
             and old_context.get("proxySymbol") == proxy and old_context.get("comparisonWindow") == "session-change"
+            and old_context.get("comparisonBasis") == context.get("comparisonBasis")
             and old_context.get("timestampsAligned") is True and old_stock is not None and old_proxy is not None
             and abs(old_stock - old_proxy - old) <= 0.001 and decimal(old) != decimal(value)):
         text += (" 상대 " + ("우위" if value > 0 else "열위") + " 폭은 이전 알림 "

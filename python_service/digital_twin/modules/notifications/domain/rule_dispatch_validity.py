@@ -5,12 +5,12 @@ from digital_twin.modules.reasoning.contracts import rule_notice_execution_prove
 from datetime import datetime, timezone
 import math
 
-from digital_twin.modules.market_data.contracts import known_stock, max_age_minutes_for_message_type
+from digital_twin.modules.market_data.contracts import known_stock, max_age_minutes_for_message_type, verified_relative_returns, PAIRED_RETURN_BASIS
 from digital_twin.modules.model_registry.contracts import verified_measurement_packet
 from .relation_notice_focus import notice_rule_ids
 
 
-VERSION = "rule-notice-dispatch-validity-v4"
+VERSION = "rule-notice-dispatch-validity-v5"
 
 
 def relative_removal_rows(event):
@@ -149,6 +149,10 @@ def failure_description(check):
 
 def _unverified_crypto_comparison(context):
     proxy = str(context.get("proxySymbol") or "").upper()
+    if context.get("comparisonBasis") == PAIRED_RETURN_BASIS:
+        values = verified_relative_returns(context)
+        return not values or any(context.get(key) != value for key, value in
+                                 zip(("stockChangeRate", "proxyChangeRate", "relativeReturnPct"), values))
     return bool(proxy and (
         context.get("proxyReturnBasis") == "rolling-24h"
         or str(known_stock(proxy).get("assetType") or "").upper() == "CRYPTO"
@@ -242,6 +246,24 @@ def rule_dispatch_validity(packet, settings=None, now=None):
             if _incompatible_relative_conditions(condition):
                 checks.append({"ruleId": rid, "conditionId": condition.get("conditionId"), "status": "unusable",
                                "reasonCode": "rule_dispatch_return_window_mismatch"})
+                continue
+            # Check both end quotes, including a changed counter whose owner is a different rule.
+            contexts = [row.get("context") or {} for row in
+                        (condition.get("sourceMeasurements") or {}).get("measurements") or []]
+            pair_clocks = {(context.get(key), source) for context in contexts if context.get("comparisonBasis") == PAIRED_RETURN_BASIS
+                           for key, source in (("stockEndAt", "종목 시세"), ("proxyEndAt", context.get("proxySymbol") or "비교 자산"))}
+            maximum = max_age_minutes_for_message_type("investmentInsight", settings or {})
+            for stamp, source in sorted(pair_clocks, key=lambda item: str(item)):
+                observed = timestamp(stamp)
+                age = (clock - observed).total_seconds() / 60 if observed else None
+                invalid = age is None or age < -1
+                expired = not invalid and age > maximum
+                if invalid or expired:
+                    checks.append({"ruleId": rid, "conditionId": condition.get("conditionId"), "source": source,
+                                   "observedAt": stamp, "maxAgeMinutes": maximum, "ageMinutes": age,
+                                   "status": "unusable" if invalid else "expired",
+                                   "failureKind": "missing-source-clock" if age is None else "future-source-clock" if invalid else "source-age-exceeded",
+                                   "reasonCode": "rule_evidence_unavailable_at_dispatch" if invalid else "rule_evidence_expired_at_dispatch"})
     for rid in rule_ids:
         rule = rules.get(rid) or {}
         conditions = rule.get("conditions") or []

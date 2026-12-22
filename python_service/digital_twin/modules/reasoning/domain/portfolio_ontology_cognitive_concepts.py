@@ -4,6 +4,7 @@ from digital_twin.modules.reasoning.domain.ontology_contracts import PortfolioOn
 from digital_twin.modules.reasoning.domain.ontology_schema import add_entity, add_relation
 from digital_twin.modules.outcomes.contracts import outcome_assessments_from_episodes
 from digital_twin.modules.outcomes.contracts import outcome_contract_completeness
+from digital_twin.modules.model_registry.contracts import relative_qualification_eligible
 from digital_twin.modules.outcomes.contracts import claim_validation_fingerprint, claim_revision_identity
 from digital_twin.modules.outcomes.contracts import select_independent_observations
 from digital_twin.modules.outcomes.contracts import action_adjusted_return, action_return_state, binomial_confidence_interval, number
@@ -997,6 +998,8 @@ def add_hypothesis_calibration_concepts(
             if isinstance(selected.get("claimContract"), dict)
             else {}
         )
+        if not relative_qualification_eligible(claim_contract, episode_contract, symbol):
+            continue
         claim_contract_id = str(
             selected.get("claimContractId")
             or claim_contract.get("claimContractId")

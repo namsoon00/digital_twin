@@ -6,6 +6,7 @@ from typing import Dict, Iterable, List, Mapping, Tuple
 
 from digital_twin.modules.decisions.domain.investment_reasoning.contracts import HypothesisRecord
 from digital_twin.modules.outcomes.contracts import freeze_outcome_baseline
+from digital_twin.modules.model_registry.contracts import freeze_relative_premise
 
 
 def _mapping(value: object) -> Dict[str, object]:
@@ -39,6 +40,10 @@ def _hypothesis_payloads(value: object) -> List[Dict[str, object]]:
             continue
         payload = dict(item)
         payload["observationBaseline"] = freeze_outcome_baseline(_mapping(relation.get("facts")))
+        premise = freeze_relative_premise(relation, payload.get("claimContract") or {},
+                                         subject.get("symbol") or hypothesis_set.get("subjectSymbol") or "")
+        if premise:
+            payload["observationBaseline"]["relativeReturnPremise"] = premise
         payload.setdefault("accountId", relation.get("accountId") or "")
         payload.setdefault("subjectSymbol", subject.get("symbol") or hypothesis_set.get("subjectSymbol") or "")
         payload.setdefault(

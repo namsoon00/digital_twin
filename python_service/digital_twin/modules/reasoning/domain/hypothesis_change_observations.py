@@ -1,6 +1,7 @@
 """Bounded input receipts for successful, aligned TypeDB generations."""
 
 from copy import deepcopy
+from digital_twin.modules.market_data.contracts import RELATIVE_RETURN_PROOF_FIELDS
 
 from .rule_execution_proof import compiled_rule_execution_completed
 
@@ -9,6 +10,7 @@ RELATIVE_INPUT_FIELDS = (
     "proxySymbol", "comparisonWindow", "sourceAsOf", "proxySourceAsOf", "dataState",
     "judgementEvidenceUsable", "timestampsAligned", "stockEvidenceUsable", "proxyEvidenceUsable",
     "relativeReturnPct", "proxyChangeRate", "stockChangeRate", "comparisonBasis", "stockReturnBasis", "proxyReturnBasis",
+    *RELATIVE_RETURN_PROOF_FIELDS,
 )
 
 
@@ -27,7 +29,8 @@ def attach_model_observations(result, graph, symbols):
         if symbol not in allowed:
             continue
         if entity.kind == "relative-performance-observation":
-            relative_inputs[symbol].append({k: props[k] for k in RELATIVE_INPUT_FIELDS if k in props})
+            relative_inputs[symbol].append({k: props[k] for k in RELATIVE_INPUT_FIELDS if k in props
+                                            and (k != "symbol" or props.get("stockStartAt"))})
         if entity.kind == "model-hypothesis-assessment":
             for field, status in (("notSupportedContractIds", "not-supported"), ("untestedContractIds", "untested")):
                 for rule in props.get(field) or []:

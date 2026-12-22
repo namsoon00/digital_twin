@@ -165,7 +165,8 @@ def measurement_predicate(selected, currency):
     context = row.get("context") or {}
     label = _measurement_name(row, field)
     if field == "relativeReturnPct" and context.get("comparisonWindow") == "session-change" and context.get("proxySymbol"):
-        label = "전일 종가 대비 " + str(context["proxySymbol"]) + "와의 등락률 차이"
+        period = "동일 관측 구간 " if context.get("comparisonBasis") == "paired-prior-close-v1" else "전일 종가 대비 "
+        label = period + str(context["proxySymbol"]) + "와의 등락률 차이"
     # Recheck the authored predicate, never invent its inverse as a buy/release rule.
     return label + " " + number_boundary(field, numeric(row["expectedValue"]), row["operator"], currency)
 
@@ -306,7 +307,7 @@ def compact_market_values(selections, currency, facts=None, *, roles=None):
             values.extend([label, *formatted] if label else formatted)
             proxies.update(observed)
         return values, proxies
-    rows, relative = [], {}
+    rows, relative, paired_details = [], {}, {}
     bands = measured_bands(selections)
     by_index = {idx: band for band in bands for idx in band["indices"]}
     for index, selected in enumerate(selections):
@@ -328,6 +329,13 @@ def compact_market_values(selections, currency, facts=None, *, roles=None):
         both_down = stock is not None and comparison is not None and stock < 0 and comparison < 0
         key = (str(proxy), row.get("evidenceId"), value, prior, both_down, stock, comparison,
                (row.get("provenance") or {}).get("sourceAsOf"), context.get("comparisonBasis"))
+        if context.get("comparisonBasis") == "paired-prior-close-v1":
+            prices = [numeric(context.get(name)) for name in
+                      ("stockStartPrice", "stockEndPrice", "proxyStartPrice", "proxyEndPrice")]
+            if all(value is not None for value in prices):
+                paired_details[key] = (clock(context.get("stockStartAt")) + " → " + clock(context.get("stockEndAt"))
+                    + " · 종목 " + price_money(prices[0], "USD") + "→" + price_money(prices[1], "USD")
+                    + " · " + str(proxy) + " " + price_money(prices[2], "USD") + "→" + price_money(prices[3], "USD"))
         thresholds = relative.setdefault(key, [])
         operator, target = row["operator"], numeric(row["expectedValue"])
         boundary = number_boundary(field, target, operator, currency)
@@ -335,16 +343,20 @@ def compact_market_values(selections, currency, facts=None, *, roles=None):
         if boundary not in thresholds:
             thresholds.append(boundary)
     facts = []
-    for (proxy, _, value, prior, both_down, stock, comparison, at, basis), thresholds in relative.items():
+    for key, thresholds in relative.items():
+        proxy, _, value, prior, both_down, stock, comparison, at, basis = key
         line = relative_performance_sentence(proxy, value, both_down=both_down)
         if prior is not None and prior != value:
             line += " 이전 차이 " + _number("relativeReturnPct", prior, currency) + "."
         if stock is not None and comparison is not None:
-            label = " 같은 거래일 전일 종가 기준: 종목 " if basis == "same-market-previous-close" else " 각 공급자 기준 등락률: 종목 "
+            label = {"same-market-previous-close": " 같은 거래일 전일 종가 기준: 종목 ",
+                     "paired-prior-close-v1": " 동일 관측 구간 수익률: 종목 "}.get(basis, " 각 공급자 기준 등락률: 종목 ")
             line += label + decimal(stock, signed=True) + "% · " + proxy + " " + decimal(comparison, signed=True) + "%."
         if isinstance(at, str) and len(at) == 10:
             line += " " + at + " 자료입니다."
         facts.append(line + " 기준 " + " / ".join(thresholds))
+        if key in paired_details:
+            facts.append(paired_details[key])
     return facts + rows, {(key[0], key[2] > 0) for key in relative}
 
 

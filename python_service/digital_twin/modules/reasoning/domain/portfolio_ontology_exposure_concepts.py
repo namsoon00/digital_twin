@@ -6,7 +6,7 @@ from typing import Dict, List
 from digital_twin.modules.model_registry.contracts import investment_archetype_label, investment_archetype_labels, position_intent_label, position_intent_sentence
 
 from digital_twin.modules.market_data.contracts import known_stock, number
-from digital_twin.modules.market_data.contracts import market_session_date, normalize_market_key
+from digital_twin.modules.market_data.contracts import market_session_date, normalize_market_key, verified_relative_returns, PAIRED_RETURN_BASIS
 from digital_twin.modules.instruments.contracts import InstrumentProfile, instrument_profile_for_position, is_market_proxy_profile, market_proxy_themes_for_profile, market_signal_profiles
 from digital_twin.modules.reasoning.domain.ontology_contracts import PortfolioOntology, entity_id
 from digital_twin.modules.reasoning.domain.ontology_schema import add_entity, add_relation
@@ -349,6 +349,8 @@ def add_stock_market_proxy_context_concepts(
     stock_factors = {str(factor or "").strip() for factor in (profile.sensitivities or {}).keys() if str(factor or "").strip()}
     if not stock_factors:
         return
+    metadata = (runtime_context or {}).get("metadata") or {}
+    paired = (metadata.get("marketProxyComparisons") or {}).get(position.symbol, {})
     proxy_profiles = market_signal_profiles(profile_settings_from_runtime(runtime_context))
     for proxy_profile in proxy_profiles.values():
         proxy_factors = {str(factor or "").strip() for factor in (proxy_profile.sensitivities or {}).keys() if str(factor or "").strip()}
@@ -406,6 +408,21 @@ def add_stock_market_proxy_context_concepts(
         proxy_change = float(quote["changeRate"]) if proxy_change_available else None
         relative_return = (float(Decimal(str(stock_change)) - Decimal(str(proxy_change)))
                            if comparison_usable else None)
+        basis = "same-market-previous-close" if same_basis else "unverified"
+        proof = paired.get(proxy_profile.symbol) or {}
+        # A paired crypto comparison has its own four actual price witnesses.
+        paired_values = verified_relative_returns(proof, symbol=position.symbol, proxy_symbol=proxy_profile.symbol,
+                                                cutoff=(runtime_context or {}).get("asOf") or None)
+        if (paired_values and stock_usable and proxy_usable
+                and source_clock(proof.get("proxyEndAt")) == source_clock(proxy_as_of)
+                and proof.get("proxyEndPrice") == number(quote.get("currentPrice"))):
+            stock_change, proxy_change, relative_return = paired_values
+            stock_as_of, proxy_as_of = proof["stockEndAt"], proof["proxyEndAt"]
+            clock_skew_minutes = abs((source_clock(stock_as_of) - source_clock(proxy_as_of)).total_seconds()) / 60
+            clocks_aligned = comparison_usable = True
+            basis = PAIRED_RETURN_BASIS
+        else:
+            proof = {}
         relative_id = add_entity(
             graph,
             "relative-performance-observation",
@@ -417,10 +434,11 @@ def add_stock_market_proxy_context_concepts(
                 "symbol": str(position.symbol or "").upper(),
                 "proxySymbol": proxy_profile.symbol,
                 "overlapFactors": overlap,
-                "comparisonWindow": "session-change" if same_basis else "unverified-return-window",
-                "comparisonBasis": "same-market-previous-close" if same_basis else "unverified",
-                "stockReturnBasis": position.price_change_basis,
-                "proxyReturnBasis": quote.get("priceChangeBasis") or "unknown",
+                "comparisonWindow": "session-change" if same_basis or proof else "unverified-return-window",
+                "comparisonBasis": basis,
+                "stockReturnBasis": basis if proof else position.price_change_basis,
+                "proxyReturnBasis": basis if proof else (quote.get("priceChangeBasis") or "unknown"),
+                **proof,
                 "stockChangeRate": stock_change,
                 "proxyChangeRate": proxy_change,
                 **({"relativeReturnPct": relative_return} if relative_return is not None else {}),

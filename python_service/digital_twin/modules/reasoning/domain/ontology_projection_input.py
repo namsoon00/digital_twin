@@ -1207,6 +1207,8 @@ def compact_monitor_runtime_metadata_for_ontology(value: object) -> Dict[str, ob
         "lastConnectionFailure",
         "marketObservationBaselines",
         "marketProxyQuotes",
+        "marketProxyComparisons",
+        "marketProxyComparisonStatus",
         "marketSignalProxyQuotes",
     ]:
         if key in source and source.get(key) not in (None, ""):

@@ -24,6 +24,7 @@ from digital_twin.modules.market_data.domain.investor_flow_psychology import INV
 from digital_twin.modules.market_data.domain.market_data import derived_price_change_facts, known_stock, normalize_position, number, pct_distance, technical_indicators_from_candles
 from digital_twin.modules.market_data.domain.market_hours import evaluate_market_hours
 from digital_twin.modules.market_data.domain.market_time_series import market_session_date
+from digital_twin.modules.market_data.domain.relative_market_returns import prior_close_reference
 from digital_twin.modules.notifications.domain.message_types import INVESTMENT_INSIGHT
 from digital_twin.modules.portfolio.domain.position_identity import position_with_symbol_identity
 from digital_twin.modules.portfolio.domain.portfolio import AccountSnapshot, Position, utc_now_iso
@@ -185,7 +186,7 @@ def crypto_market_proxy_quote_context(symbols: List[str], external_signals: Dict
             "dataQuality": "actual",
             "updatedAt": payload.get("lastUpdated") or external_signals.get("fetchedAt") or "",
             "sourceAsOf": payload.get("lastUpdated") or "",
-            "sourceFetchedAt": external_signals.get("fetchedAt") or payload.get("lastUpdated") or "",
+            "sourceFetchedAt": payload.get("sourceFetchedAt") or payload.get("fetchedAt") or "",
             "collectionPurpose": "market-signal",
             "collectionTarget": "market-proxy",
         }
@@ -1432,6 +1433,17 @@ class TossProvider:
             or position.previous_close
             or number(derived_change.get("previousClose"))
         )
+        volume_coverage.pop("comparisonReference", None)
+        reference = prior_close_reference(indicator_source, quote, quote.get("market") or position.market,
+                                              quote.get("currency") or position.currency)
+        if reference:
+            volume_coverage["comparisonReference"] = reference
+            previous_close = reference["price"]
+            if not explicit_change:
+                selected_change_rate = pct_distance(current_price, previous_close)
+                derived_change.update(priceChangeSource="adjusted-daily-candles",
+                                      priceChangeBasis="current-price-vs-previous-session-close:verified-reference",
+                                      priceChangeUsable=True)
         return_1d = (
             selected_change_rate
             if selected_change_rate is not None
@@ -1693,6 +1705,20 @@ def build_snapshot(account: AccountConfig, external_settings: Optional[Dict[str,
     ).hexdigest()
     metadata["accountContext"] = account_context
     metadata["marketProxyQuotes"] = market_proxy_quote_context(settings, provider.quote_cache, external_signals=external_signals)
+    if mode == "live" and any(q.get("market") == "CRYPTO" and q.get("judgementEvidenceUsable") is True
+                              for q in metadata["marketProxyQuotes"].values()):
+        from .operational_store import raw_mysql_market_time_series_store
+        from digital_twin.modules.market_data.infrastructure.mysql_relative_market_returns import MySQLRelativeMarketReturns
+        try:
+            read_settings = {**settings, "_skipOperationalSchemaBootstrap": "1", "_skipOperationalHistoryRetention": "1"}
+            metadata["marketProxyComparisons"] = MySQLRelativeMarketReturns(
+                read_settings, raw_mysql_market_time_series_store(read_settings)).prepare(
+                    account.account_id, positions + watchlist, metadata["marketProxyQuotes"], generated_at)
+            pair_count = sum(len(rows) for rows in metadata["marketProxyComparisons"].values())
+            metadata["marketProxyComparisonStatus"] = {"status": "ok" if pair_count else "no-comparable-pair", "pairCount": pair_count}
+        except Exception as error:
+            # An optional comparison source must never cancel the account collection.
+            metadata["marketProxyComparisonStatus"] = {"status": "unavailable", "reason": type(error).__name__}
     metadata["valuation"] = {
         key: value
         for key, value in portfolio.valuation.items()

@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import datetime
 import math
+from digital_twin.modules.market_data.contracts import PAIRED_RETURN_BASIS, RELATIVE_RETURN_PROOF_FIELDS, verified_relative_returns
 from operator import ge, gt, le, lt
 from digital_twin.modules.model_registry.domain.statistical_signals.contracts import signal_strength_floor
 from digital_twin.modules.model_registry.domain.statistical_signals.measurements import verified_measurement_packet
@@ -118,10 +119,14 @@ def _relative_removal_witnesses(old, new):
         prior = (clock(mapping(witness.get("provenance")).get("sourceAsOf")), clock(context.get("proxySourceAsOf")))
         candidates = [r for r in new.get("relativeObservations") or []
                       if r.get("proxySymbol") == context.get("proxySymbol")
-                      and r.get("comparisonWindow") == context.get("comparisonWindow")]
+                      and r.get("comparisonWindow") == context.get("comparisonWindow")
+                      and r.get("comparisonBasis") == context.get("comparisonBasis")]
         if not context.get("proxySymbol") or not context.get("comparisonWindow") or len(candidates) != 1 or None in prior:
             return []
         candidate = candidates[0]
+        if context.get("comparisonBasis") == PAIRED_RETURN_BASIS and (
+                not verified_relative_returns(context) or not verified_relative_returns(candidate)):
+            return []
         clocks = (clock(candidate.get("sourceAsOf")), clock(candidate.get("proxySourceAsOf")))
         if (candidate.get("dataState") != "sufficient"
                 or not all(candidate.get(k) is True for k in ("judgementEvidenceUsable", "timestampsAligned",
@@ -141,7 +146,9 @@ def _relative_removal_witnesses(old, new):
         if compare(previous, target) and not compare(current, target):
             proof.append((scope, {"field": field, "proxySymbol": context["proxySymbol"], "previous": previous,
                 "current": current, "threshold": target, "operator": witness["operator"],
-                "sourceAsOf": candidate["sourceAsOf"], "proxySourceAsOf": candidate["proxySourceAsOf"]}))
+                "sourceAsOf": candidate["sourceAsOf"], "proxySourceAsOf": candidate["proxySourceAsOf"],
+                **({k: candidate[k] for k in (*RELATIVE_RETURN_PROOF_FIELDS, "stockChangeRate", "proxyChangeRate", "relativeReturnPct") if k in candidate}
+                   if candidate.get("comparisonBasis") == PAIRED_RETURN_BASIS else {})}))
     return [row for _, row in proof] if {scope for scope, _ in proof} == checked else []
 
 

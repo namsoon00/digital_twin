@@ -8,6 +8,7 @@ from copy import deepcopy
 from datetime import date, datetime
 from digital_twin.modules.model_registry.domain.statistical_signals.contracts import payload_hash
 import math
+from digital_twin.modules.market_data.contracts import PAIRED_RETURN_BASIS, RELATIVE_RETURN_PROOF_FIELDS
 
 
 MEASUREMENT_VERSION = "rule-source-measurements-v1"
@@ -103,6 +104,8 @@ def condition_measurements(subject, condition, evidence_ids, index, filter_parts
 def _row(condition, evidence_id, kind, field, operator, expected, actual, properties):
     expected = expected.get("value") if isinstance(expected, dict) else expected
     context = {k: deepcopy(properties[k]) for k in CONTEXT_FIELDS if k in properties and _scalar(properties[k])}
+    if properties.get("comparisonBasis") == PAIRED_RETURN_BASIS:
+        context.update({k: deepcopy(properties[k]) for k in RELATIVE_RETURN_PROOF_FIELDS if k in properties and _scalar(properties[k])})
     provenance = {k: deepcopy(properties[k]) for k in PROVENANCE_FIELDS if k in properties and _scalar(properties[k])}
     if kind == "stock" and field in {
         "foreignNetVolume", "institutionNetVolume", "individualNetVolume",

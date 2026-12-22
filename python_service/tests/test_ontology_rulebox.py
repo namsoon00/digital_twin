@@ -1807,6 +1807,128 @@ class OntologyRuleBoxTests(unittest.TestCase):
         self.assertIsNone(malformed["changeRate"])
         self.assertEqual("", malformed["priceChangeBasis"])
 
+    def test_verified_prior_close_replaces_stale_cached_price_and_return(self):
+        from digital_twin.infrastructure.toss_snapshots import TossProvider
+        at = "2026-12-21T20:45:30Z"
+        position = Position(symbol="MSTR", name="Strategy", market="US", currency="USD",
+                            current_price=98, previous_close=200, change_rate=1.5)
+        quote = {"currentPrice": 98, "sourceAsOf": at, "sourceFetchedAt": at, "updatedAt": at,
+                 "market": "US", "currency": "USD", "quoteSource": "Toss /api/v1/prices",
+                 "freshnessStatus": "fresh", "marketSession": "open", "dataQuality": "actual"}
+        indicators = {"priceHistoryAdjustment": "provider-adjusted", "latestCandleAt": "2026-12-21T05:00:00Z",
+            "previousCandleAt": "2026-12-18T05:00:00Z", "previousCandleClose": 100, "latestCandleClose": 98,
+            "priceHistoryCloses": [100, 98], "sourceFetchedAt": at}
+        merged = object.__new__(TossProvider).merge_market_data(
+            position, quote, indicators, {"previousClose": 200}, True, True)
+        self.assertEqual(100, merged.previous_close)
+        self.assertAlmostEqual(-2, merged.change_rate)
+        self.assertEqual("2026-12-18", merged.market_signal_coverage["comparisonReference"]["sessionDate"])
+
+    def test_paired_crypto_return_uses_four_prices_and_exact_calibration_proof(self):
+        from digital_twin.modules.market_data.domain.relative_market_returns import prior_close_reference, paired_return, verified_returns
+        from digital_twin.modules.model_registry.domain.statistical_signals.graph_scoring import evaluate_market_hypothesis_contract
+        from digital_twin.modules.model_registry.domain.statistical_signals.measurements import measurement_packet
+        from digital_twin.modules.model_registry.domain.relative_return_qualification import relative_qualification_eligible, freeze_relative_premise
+        from digital_twin.modules.notifications.domain.rule_dispatch_validity import _unverified_crypto_comparison
+
+        cutoff = "2026-12-21T20:46:00Z"
+        quote = {"sourceAsOf": "2026-12-21T20:45:30Z", "currentPrice": 98, "changeRate": -2}
+        reference = prior_close_reference({"priceHistoryAdjustment": "provider-adjusted",
+            "latestCandleAt": "2026-12-21", "previousCandleAt": "2026-12-18", "previousCandleClose": 100},
+            quote, "US", "USD")
+        self.assertEqual("2026-12-18", reference["sessionDate"])
+        position = Position(symbol="MSTR", market="US", currency="USD", name="Strategy", quantity=10,
+                            current_price=98, change_rate=-2, source_as_of=quote["sourceAsOf"],
+                            source_fetched_at=cutoff, data_quality="actual", freshness_status="fresh",
+                            quote_source="Toss /api/v1/prices", price_change_usable=True,
+                            price_change_basis="provider-reported-change-rate", market_session="open")
+        def source(symbol, value, at, capture, **extra):
+            return {"symbol": symbol, "currency": "USD", "currentPrice": value, "sourceAsOf": at,
+                    "sourceFetchedAt": capture, "dataQuality": "actual", **extra}
+        history = [
+            source("MSTR", 100, "2026-12-18T20:59:55Z", "2026-12-18T21:00:02Z",
+                   observationGranularity="3m", marketSession="regular"),
+            source("MSTR", 101, "2026-12-18T21:05:47Z", "2026-12-18T21:06:00Z",
+                   observationGranularity="3m", marketSession="after"),
+        ]
+        crypto = [source("BTC", 80000, "2026-12-18T21:05:57Z", "2026-12-18T21:06:20Z")]
+        proxy = source("BTC", 76000, "2026-12-21T20:45:45Z", cutoff, market="CRYPTO",
+                       priceChangeBasis="rolling-24h", changeRate=-30, judgementEvidenceUsable=True)
+        proof = paired_return(position, proxy, reference, history, crypto, [], cutoff)
+        self.assertEqual(101, proof["stockStartPrice"])
+        self.assertEqual(100, proof["stockCloseWitnessPrice"])
+        self.assertEqual(80000, proof["proxyStartPrice"])
+        stock_rate, btc_rate, relative = verified_returns(proof)
+        self.assertAlmostEqual(-2.9702970297, stock_rate)
+        self.assertEqual(-5, btc_rate)
+        self.assertGreater(relative, 2)
+        self.assertEqual({}, paired_return(position, proxy, reference, history[1:], crypto, [], cutoff))
+        self.assertEqual({}, paired_return(position, proxy, reference, history,
+             [{**crypto[0], "sourceAsOf": "2026-12-18T21:03:00Z"}], [], cutoff))
+        self.assertIsNone(verified_returns({**proof, "stockCloseWitnessPrice": 200}))
+        portfolio = portfolio_summary([position], account_cash=1000, fx_rates={"USD": 1400})
+        graph = build_portfolio_ontology([position], portfolio, portfolio_id="paired",
+            runtime_context={"asOf": cutoff, "metadata": {"marketProxyQuotes": {"BTC": proxy},
+                "marketProxyComparisons": {"MSTR": {"BTC": proof}}}})
+        node = next(e for e in graph.entities if e.kind == "relative-performance-observation")
+        self.assertTrue(node.properties["judgementEvidenceUsable"])
+        self.assertAlmostEqual(relative, node.properties["relativeReturnPct"])
+        self.assertEqual(-5, node.properties["proxyChangeRate"])
+        rule = next(r for r in governed_graph_inference_rules()
+                    if r.rule_id == "graph.market_proxy.relative_resilience.support.v1")
+        subject = next(e for e in graph.entities if e.entity_id == "stock:MSTR")
+        result = evaluate_market_hypothesis_contract(graph, subject, rule)
+        self.assertEqual("matched", result["status"])
+        packet = measurement_packet(rule.rule_id, "MSTR", "model", "feature", cutoff, result["sourceMeasurements"])
+        claim = rule.resolved_claim_contract.to_dict()
+        contract = {"observationBaseline": {"relativeReturnPremise": packet}}
+        self.assertTrue(relative_qualification_eligible(claim, contract, "MSTR"))
+        self.assertFalse(relative_qualification_eligible(claim, {}, "MSTR"))
+        self.assertFalse(relative_qualification_eligible(claim, contract, "NVDA"))
+        trace = {"ruleId": rule.rule_id, "matched": True, "matchedConditions": [
+            {"matchedByRuleEngine": True, "judgementEvidenceUsable": True, "matchedTargetProperties": {"sourceMeasurements": packet}}]}
+        self.assertEqual(packet, freeze_relative_premise({"graphStoreInference": {"traces": [trace]}}, claim, "MSTR"))
+        context = next(r["context"] for r in packet["measurements"] if r["field"] == "relativeReturnPct")
+        self.assertFalse(_unverified_crypto_comparison(context))
+        self.assertTrue(_unverified_crypto_comparison({**context, "proxyStartPrice": 79000}))
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        from digital_twin.modules.market_data.infrastructure.mysql_relative_market_returns import MySQLRelativeMarketReturns
+        reader = object.__new__(MySQLRelativeMarketReturns)
+        reader.runtime_settings = {}
+        reader.crypto_history = Mock(return_value=crypto)
+        reader.quote_history = SimpleNamespace(load_paper_quote_window=Mock(return_value=history))
+        position.market_signal_coverage = {"comparisonReference": reference}
+        self.assertEqual(proof, reader.prepare("acct", [position], {"BTC": proxy}, cutoff)["MSTR"]["BTC"])
+        reader.crypto_history.assert_called_once()
+        reader.quote_history.load_paper_quote_window.assert_called_once()
+
+        from digital_twin.modules.outcomes.domain.decision_performance import performance_observations
+        from digital_twin.modules.outcomes.domain.hypothesis_outcome_contract import outcome_contract_fingerprint
+        from digital_twin.modules.outcomes.contracts import claim_validation_fingerprint
+        from digital_twin.modules.reasoning.domain.portfolio_ontology_cognitive_concepts import add_hypothesis_calibration_concepts
+        outcome_contract = {**rule.resolved_claim_contract.outcome_contract.to_dict(), **contract,
+            "criteriaOrigin": "rulebox", "contractVersion": "test", "selectedHypothesisId": "hypothesis",
+            "claimContractId": claim["claimContractId"], "claimContractFingerprint": claim_validation_fingerprint(claim),
+            "sourceRuleIds": [rule.rule_id], "inferenceGenerationId": "generation", "effectiveAt": cutoff,
+            **{k: claim[k] for k in ("predictionTarget", "expectedDirection", "outcomeMetric", "falsificationContract")}}
+        outcome_contract["contractFingerprint"] = outcome_contract_fingerprint(outcome_contract)
+        episode = {"episodeId": "episode", "accountId": "acct", "symbol": "MSTR", "action": "HOLD",
+            "selectedHypothesisId": "hypothesis", "hypothesisSet": {"hypotheses": [{"hypothesisId": "hypothesis",
+                "claimContract": claim}]}, "factsAtDecision": {"hypothesisOutcomeContract": outcome_contract},
+            "outcomes": [{"selectedHypothesisStatus": "directionally-corroborated", "observedAt": "2026-12-22T20:46:00Z",
+                          "priceChangeFromDecisionPct": 1, "payload": {"calibrationEligibility": "eligible",
+                          "horizonMinutes": min(outcome_contract["outcomeHorizonMinutes"])}}]}
+        self.assertTrue(performance_observations([episode])[0]["calibrationEligible"])
+        graph = PortfolioOntology("test")
+        add_hypothesis_calibration_concepts(graph, "acct", [episode])
+        self.assertTrue(any(e.kind == "hypothesis-calibration" for e in graph.entities))
+        del outcome_contract["observationBaseline"]["relativeReturnPremise"]
+        self.assertEqual("excluded-unverified-relative-return-window", performance_observations([episode])[0]["calibrationEligibility"])
+        graph = PortfolioOntology("test")
+        add_hypothesis_calibration_concepts(graph, "acct", [episode])
+        self.assertFalse(any(e.kind == "hypothesis-calibration" for e in graph.entities))
+
     def test_watchlist_rulebox_templates_carry_entry_only_action_policy(self):
         rules = default_graph_inference_rules()
         watchlist_rule = next(item for item in rules if item.rule_id == "graph.watchlist.trend_transition.support.v1")

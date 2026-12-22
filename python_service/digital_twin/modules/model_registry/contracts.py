@@ -5,6 +5,8 @@ from digital_twin.modules._exports import resolve_export
 
 
 _EXPORTS = {
+    "freeze_relative_premise": ("digital_twin.modules.model_registry.domain.relative_return_qualification", "freeze_relative_premise"),
+    "relative_qualification_eligible": ("digital_twin.modules.model_registry.domain.relative_return_qualification", "relative_qualification_eligible"),
     'required_statistical_model_releases': ('digital_twin.modules.model_registry.domain.statistical_signals.rule_contracts', 'required_statistical_model_releases'),
     'current_flow_strategy_rules': ('digital_twin.modules.model_registry.domain.current_flow_strategy', 'current_flow_strategy_rules'),
     'CURRENT_FLOW_SIGNAL_RELEASE_ID': ('digital_twin.modules.model_registry.domain.statistical_signals.registry', 'CURRENT_FLOW_SIGNAL_RELEASE_ID'),

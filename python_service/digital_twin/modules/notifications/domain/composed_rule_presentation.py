@@ -50,7 +50,8 @@ def _context(row):
     if row.get("targetKind") == "crypto-exposure" and context.get("cryptoSymbol"):
         return str(context["cryptoSymbol"])
     if context.get("comparisonWindow") == "session-change":
-        return "전일 종가 대비 · " + str(context.get("proxySymbol") or "비교 자산")
+        label = "동일 관측 구간 · " if context.get("comparisonBasis") == "paired-prior-close-v1" else "전일 종가 대비 · "
+        return label + str(context.get("proxySymbol") or "비교 자산")
     if context.get("rateSeriesId"):
         series = str(context["rateSeriesId"])
         return {"DGS10": "미국 10년 국채 금리", "DGS2": "미국 2년 국채 금리"}.get(series, series)

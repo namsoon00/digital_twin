@@ -1,3 +1,4 @@
+from digital_twin.modules.model_registry.contracts import relative_qualification_eligible
 import math
 
 from typing import Dict, Iterable, List
@@ -84,6 +85,8 @@ def performance_observations(episodes: Iterable[object]) -> List[Dict[str, objec
                 if contract_complete
                 else "excluded-incomplete-prediction-contract"
             )
+            if not relative_qualification_eligible(hypothesis.get("claimContract"), raw_contract, str(episode.get("symbol") or "").upper()):
+                calibration_eligibility = "excluded-unverified-relative-return-window"
             observations.append({
                 "episodeId": str(episode.get("episodeId") or ""),
                 "startedAt": str(raw_contract.get("effectiveAt") or episode.get("decidedAt") or episode.get("observedFromAt") or ""),

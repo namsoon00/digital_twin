@@ -14,7 +14,7 @@ from digital_twin.modules.notifications.domain.rule_event_presentation import (
 from digital_twin.modules.notifications.domain.rule_policy_lifecycle import release_conclusion
 from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_policy_notice
 from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation, related_decision_measurements
-from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
+from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice, pending_candidate_context
 from .investment_notice_change import DecisionView, investment_notice_change
 from .rule_context_event import verified_context_comparisons
 from .rule_notice_check_title import rule_notice_check_title
@@ -524,14 +524,22 @@ def compact_rulebox_summary(packet):
         story = summary.get("ruleDecisionStory") or {}
         sections = []
         review = summary.get("reviewContext", [summary["lead"]]) if change["finalAction"] == "NO_ACTION" else []
+        # Removal-only notices can lack a grouped view even when a different
+        # rule still supports the saved candidate. Do not confuse the two.
+        candidate_rows, validation_rows = [], []
+        if not summary.get("ruleChecks") and change["currentCandidates"] and all(
+                e.get("changeKind") in {"support-removed", "counter-removed", "invalidated"} for e in events):
+            current = packet["current"]
+            currency = snapshot_facts(current).get("currency") or ("USD" if current.get("market") == "US" else "KRW")
+            candidate_rows, validation_rows = pending_candidate_context(current, summary.get("judgment") or {}, currency)
         review_key = ("decision-basis" if any(k == "decision-basis" for k, _, _ in summary["sections"])
                       else "next-check-contract")
         for key, title, rows in summary["sections"]:
             if key == "notification-purpose" and story.get("evidenceReason"):
                 rows = [story["evidenceReason"]]
-            if key == review_key and review:
+            if key == review_key and (review or candidate_rows):
                 title = "현재 검토 조건" if key == "decision-basis" else "검토 조건과 다음 확인"
-                rows = list(dict.fromkeys([*review, *rows]))
+                rows = list(dict.fromkeys([*candidate_rows, *validation_rows, *review, *rows]))
             sections.append((key, title, rows))
         if story:
             summary = {**summary, "ruleDecisionStory": {**story, "reason": story["evidenceReason"]}}

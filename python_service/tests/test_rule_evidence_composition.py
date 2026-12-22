@@ -1505,6 +1505,46 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         judgment["responsePlan"]["worldId"] = "other"
         self.assertNotIn("성과 판정 사례 0건", str(compact_rulebox_summary(packet)["sections"]))
 
+    def test_removed_premise_notice_explains_remaining_pending_candidate(self):
+        from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        brief = current["decisionBrief"]
+        current.update(observedAt=AT, source="watchlist")
+        next(f for f in current["facts"] if f["id"] == "quantity")["value"] = 0
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", action="NO_ACTION",
+                     candidateActions=["BUY"], finalActionSelected=False,
+                     dispositionCode="HYPOTHESIS_QUALIFICATION_PENDING", executionDisposition="hypothesis-qualification-required")
+        rule = next(r for r in current["rules"] if r["id"] == RELATIVE)
+        rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": RELATIVE,
+                    "claimContractId": "claim:relative", "ruleFingerprint": "v1"})
+        current["hypotheses"] = [{"id": "hypothesis:relative", "claimContract": deepcopy(rule["claimContract"]),
+            "qualification": {"status": "shadow", "decisiveOutcomeCount": 2, "directionalHitRate": 0,
+                              "policy": {"activeFloor": 12, "activeMinHitRate": .6}}}]
+        group = {"action": "BUY", "executionEligible": False, "supportingRuleIds": [RELATIVE],
+                 "hypothesisIds": ["hypothesis:relative"]}
+        judgment = brief["judgment"]
+        judgment["candidateGroups"] = [group]
+        judgment["responsePlan"] = {**IDENTITY, "version": "native-response-plan-v2", "authority": "typedb-materialized-synthesis",
+                                    "pendingCandidates": [{**group, "pendingReason": "execution-qualification-pending"}]}
+        # The removed premise is no longer in either rule inventory.
+        removed = "rule:removed"
+        event.update(eligible=True, changeKind="support-removed", sourceRuleIds=[RELATIVE],
+                     ruleComparisons=[{"ruleId": removed, "comparison": "verified"}],
+                     evidenceChanges=[{"kind": "support-removed", "evidence": [
+                         {"change": "removed", "evidence": {"ruleId": removed, "label": "이전 수급 조건"}}]}])
+        frozen = deepcopy(packet)
+        summary = compact_rulebox_summary(packet)
+        self.assertFalse(summary.get("ruleChecks"))
+        rows = next(rows for key, _, rows in summary["sections"] if key == "decision-basis")
+        self.assertIn("신규 매수 검토 이유", str(rows))
+        self.assertIn("성과 판정 사례 2건 / 최소 12건 필요", str(rows))
+        self.assertIn("과거 방향 적중률 0% / 기준 60% 미달", str(rows))
+        self.assertEqual(frozen, packet)
+        rule["evidenceUsableForJudgement"] = False
+        self.assertNotIn("신규 매수 검토 이유", str(compact_rulebox_summary(packet)["sections"]))
+
     def test_confirmed_counter_observation_explains_quarantined_evidence(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary
 

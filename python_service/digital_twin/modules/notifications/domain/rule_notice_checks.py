@@ -159,6 +159,41 @@ def _qualification_deferral_rows(current, brief, groups, active):
     return rows
 
 
+def pending_candidate_context(current, judgment, currency):
+    """Explain a still-matched candidate independently of a removed alert premise."""
+    view = DecisionView.read(current)
+    brief = current.get("decisionBrief") or {}
+    if (not view or view.final != "NO_ACTION" or judgment != brief.get("judgment")
+            or brief.get("dispositionCode") != HYPOTHESIS_QUALIFICATION_PENDING
+            or brief.get("executionDisposition") != "hypothesis-qualification-required"):
+        return [], []
+    active = {r["id"]: r for r in current.get("rules") or [] if r.get("id")}
+    groups, rows = [], []
+    for action, ids in qualification_pending_rules(current).items():
+        if action not in view.visible():
+            continue
+        for rid in sorted(ids):
+            rule = active.get(rid) or {}
+            if (rule.get("matched") is not True or rule.get("evidenceUsableForJudgement") is not True
+                    or rule.get("referenceOnly") or not rule_notice_execution_proven(rule)
+                    or (rule.get("claimContract") or {}).get("claimType") != "market-hypothesis"):
+                continue
+            selections = selected_measurements(judgment, {}, [{"sourceRuleIds": [rid]}], currency,
+                                              limit=8, cause_only=True, rule_labels={}, show_missing_previous=False)
+            if not selections or any(s["ruleId"] != rid or not _usable_clock(m := s["measurement"])
+                    or m.get("operator") not in NUMBER_OPERATORS or numeric(m.get("expectedValue")) is None
+                    or not NUMBER_OPERATORS[m["operator"]](numeric(m["observedValue"]), numeric(m["expectedValue"]))
+                    for s in selections):
+                continue
+            values, _ = compact_market_values(selections, currency, snapshot_facts(current))
+            title = rule_display_name(rule)
+            rows.append(ACTION_LABELS[action] + " 검토 이유: " + title + " 조건이 충족됐습니다. " + " / ".join(values) + ".")
+            groups.append({"ruleId": rid, "title": title, "state": "현재도 적용 중", "trigger": False})
+            if len(groups) >= 2:
+                return rows, _qualification_deferral_rows(current, brief, groups, active)
+    return rows, _qualification_deferral_rows(current, brief, groups, active)
+
+
 def _excluded_support(rule_id, brief, quantity):
     if any(row.get("ruleId") == rule_id and row.get("decisionEffect") == "support"
            for row in brief.get("candidates") or []):

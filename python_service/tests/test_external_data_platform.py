@@ -6,7 +6,8 @@ import urllib.parse
 import zipfile
 from dataclasses import replace
 from datetime import datetime, timezone
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 from digital_twin.modules.market_data.application.external_data.collection_service import ExternalDataCollectionService
@@ -58,6 +59,7 @@ from digital_twin.infrastructure.external_api.adapters.public_data_portal_compan
     PublicDataPortalCompanyFinancialAdapter,
 )
 from digital_twin.infrastructure.external_api.adapters.sec import SecSubmissionsAdapter
+from digital_twin.infrastructure.external_api.adapters.official_release import OfficialReleaseAdapter
 from digital_twin.infrastructure.external_api.adapters.yfinance import (
     YFinanceProfileAdapter,
     unusable_modules_error_message,
@@ -366,6 +368,25 @@ class RecordingCache:
         self.replace_count += 1
 
 class ExternalDataPlatformTest(unittest.TestCase):
+    def test_bls_known_access_block_defers_without_repeat_attention(self):
+        fetcher = MagicMock(side_effect=HTTPError("https://www.bls.gov/", 403, "denied", {}, None))
+        adapter = OfficialReleaseAdapter("bls", fetch_text=fetcher, now=lambda: NOW)
+        store = MemoryCollectionStore()
+        store.current = {"payload": {"officialRelease": {"prior": True}}, "quality": {"dataUsable": True}}
+        previous = dict(store.current)
+        service = ExternalDataCollectionService({}, ExternalDatasetRegistry([adapter]), store, now_provider=lambda: NOW)
+        results = [service._process_job(CollectionJob(adapter.descriptor.dataset_id, partition,
+                    adapter.descriptor.provider_id, 45, ExternalSubject("release:" + partition)))
+                   for partition in ("cpi", "employment")]
+        self.assertEqual([True, False], [result["requiresAttention"] for result in results])
+        self.assertEqual(["deferred", "deferred"], [result["status"] for result in results])
+        self.assertEqual(["access-denied", "access-denied"], [result["reason"] for result in results])
+        self.assertEqual(["2026-08-16T06:00:00Z"] * 2, [result["nextDueAt"] for result in results])
+        self.assertEqual(1, fetcher.call_count)
+        self.assertEqual(previous, store.current)
+        self.assertEqual([], store.completed)
+        self.assertEqual(2, len(store.recorded))
+
     @staticmethod
     def public_data_job(symbol="005930"):
         return CollectionJob(

@@ -142,11 +142,13 @@ class CollectionTurnBudgetTests(unittest.TestCase):
             with self.assertRaises(ExternalCallDeferred) as failure:
                 adapter.fetch(SimpleNamespace(partition_key=partition), {})
             self.assertEqual(failure.exception.reason, "access-denied")
+            self.assertEqual(failure.exception.requires_attention, partition == "cpi")
         self.assertEqual(fetcher.call_count, 1)
         clock[0] += timedelta(hours=6, seconds=1)
-        with self.assertRaises(ExternalCallDeferred):
+        with self.assertRaises(ExternalCallDeferred) as failure:
             adapter.fetch(SimpleNamespace(partition_key="employment"), {})
         self.assertEqual(fetcher.call_count, 2)
+        self.assertTrue(failure.exception.requires_attention)
 
     def test_krx_slow_lookback_defers_without_publishing_an_empty_observation(self):
         adapter = KrxMarketIndexAdapter(json_fetcher=MagicMock(return_value={}))

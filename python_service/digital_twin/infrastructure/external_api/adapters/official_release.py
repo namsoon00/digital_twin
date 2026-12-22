@@ -39,7 +39,8 @@ class OfficialReleaseAdapter:
         if self._access_denied_until and self.now() < self._access_denied_until:
             raise ExternalCallDeferred(
                 "BLS 발표문 접근 제한이 계속 적용 중입니다. 공식 통계 API는 별도로 수집합니다.",
-                self._access_denied_until.isoformat().replace("+00:00", "Z"), "access-denied")
+                self._access_denied_until.isoformat().replace("+00:00", "Z"), "access-denied",
+                requires_attention=False)
         headers = {"Accept": "text/html", "User-Agent": "OrbitAlpha/1.0 (official release reader)"}
         try:
             timeout = max(1, min(30, float(settings.get("externalApiTimeoutSeconds") or 12)))

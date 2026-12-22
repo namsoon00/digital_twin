@@ -524,7 +524,7 @@ class ExternalDataCollectionService:
             self.store.record_run(job, "deferred", started_at, iso(self.now_provider()), 0, error_message=str(error)[:500])
             return {"datasetId": job.dataset_id, "partitionKey": job.partition_key,
                     "status": "deferred", "reason": error.reason, "nextDueAt": due_at,
-                    "requiresAttention": error.reason in {"access-denied", "configuration-required"}, "error": str(error)[:500]}
+                    "requiresAttention": error.requires_attention, "error": str(error)[:500]}
         except Exception as error:  # noqa: BLE001 - provider failures are durable operational state.
             if str(getattr(error, "orbit_collection_stage", "")).startswith("store."):
                 # Persistence failure is not a vendor failure. Keep durable lease/

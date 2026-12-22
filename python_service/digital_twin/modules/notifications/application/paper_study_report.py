@@ -15,6 +15,17 @@ GAPS = {
 ARMS = {"first-setup": "첫 신호에 진입", "wait-for-entry": "추가 확인 후 진입", "cash": "현금 유지"}
 
 
+def _trial_gap(trial):
+    if trial.get("status") == "unfilled" and not trial.get("entry"):
+        return "정해진 진입 시간 안에 가상 체결에 사용할 시세가 없어 성과를 계산하지 못했습니다."
+    if trial.get("status") == "unmeasurable" and trial.get("entry") and not trial.get("exit"):
+        return "가상 진입은 확인됐지만 정해진 청산 시간 안에 시세가 없어 성과를 계산하지 못했습니다."
+    first, last = trial.get("entry") or {}, trial.get("exit") or {}
+    if first.get("provider") and last.get("provider") and first["provider"] != last["provider"]:
+        return "가상 진입과 청산 시세의 공급자가 달라 성과 비교에서 제외했습니다."
+    return "정규장 진입·청산 시세가 부족해 가상 체결 성과를 계산할 수 없습니다."
+
+
 def paper_study_report_job(event):
     if event.name != PAPER_STUDY_COMPLETED:
         raise ValueError("Paper study completion event required")
@@ -26,16 +37,19 @@ def paper_study_report_job(event):
         action = ACTION_LABELS[data["opinionAction"]]
         baseline = data.get("paperVariant") == "candidate-baseline"
         title = "룰박스 후보 비교 모의투자" if baseline else "룰박스 모의투자"
-        description = "규칙 검토 후보" if baseline else "투자 의견"
+        description = "가상 검토 후보" if baseline else "가상 투자 의견"
         lines = [f"📊 {title} · {data['symbol']}", f"{description} {action} · {data['startDate']} · 30분 단위 가상거래"]
+        lines.append("연구용 비교 결과이며 현재의 실제 매매 판단과는 별개입니다.")
         if trial["status"] == "closed":
             first, last = trial["entry"], trial["exit"]
+            advantage = trial["netAdvantagePct"]
+            result_label = "유리" if advantage > 0 else "불리" if advantage < 0 else "동일"
             lines.extend([f"• 가상 진입 {first['price']:g} {first['currency']} · {first['sourceAsOf']}",
                 f"• 가상 청산 {last['price']:g} {last['currency']} · {last['sourceAsOf']}",
                 f"• 주가 변동 {trial['underlyingReturnPct']:+.2f}%",
-                f"• 비용 반영, 대응하지 않았을 때 대비 {trial['netAdvantagePct']:+.2f}%p (편도 {data['costBpsPerSide']/100:g}%)"])
+                f"• 아무 대응도 하지 않았을 때 대비 {advantage:+.2f}%p · {result_label} (가상 거래 비용 편도 {data['costBpsPerSide']/100:g}% 반영)"])
         else:
-            lines.append("정규장 진입·청산 시세가 부족해 가상 체결 성과를 계산할 수 없습니다.")
+            lines.append(_trial_gap(trial))
         lines.append(f"연구용 단위 거래 · 원장 {study_id[:10]}")
         return NotificationJob(job_id=study_id + "-paper-report", account_id=data["accountId"], account_label="",
             message_type=PAPER_STUDY_REPORT, text="\n".join(lines), source_event_id=event.event_id,
@@ -48,6 +62,7 @@ def paper_study_report_job(event):
     lines = [
         f"{NOTIFICATION_KINDS['paper-study-report'].icon} 모의투자 리포트 · {data['symbol']}",
         f"{data['startDate']}~{data['endDate']} · {mode} · 편도 비용 {data['costBpsPerSide'] / 100:g}%",
+        "연구용 비교 결과이며 현재의 실제 매매 판단과는 별개입니다.",
         "",
         f"검증된 신호 {data['usableSignalCount']}건 · 비교 시작 {trials}건 · 비교 가능 {paired}건",
     ]

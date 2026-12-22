@@ -4,7 +4,7 @@ from digital_twin.modules.reasoning.contracts import rule_notice_execution_prove
 from digital_twin.modules.model_registry.contracts import is_entry_review_deferral_claim
 
 from .investment_notice_change import DecisionView, qualification_wait_label
-from .message_types import INVESTMENT_INSIGHT, PAPER_STUDY_REPORT
+from .message_types import INVESTMENT_INSIGHT
 from .relation_notice_focus import SCOPE
 from .rule_event_presentation import ACTION_LABELS
 from .rule_opinion_event import snapshot_opinion, opinion_text
@@ -183,6 +183,4 @@ def apply_investment_notice_signal(body, message_type, context, account_id):
             decision = "매매 검토 후보: 이번 알림에서 제시하지 않음 · 최종 판단: 매수·매도 결정 없음"
         return signal_header(body, direction=direction, decision=decision,
                              keep_title=bool((context.get("ruleboxNotificationSummary") or {}).get("checkTitle")))
-    if message_type == PAPER_STUDY_REPORT:
-        return signal_header(body)
     return body

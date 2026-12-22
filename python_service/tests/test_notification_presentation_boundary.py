@@ -22,6 +22,39 @@ from digital_twin.infrastructure.mysql_notification_jobs import (
 
 
 class NotificationPresentationBoundaryTests(unittest.TestCase):
+    def test_paper_report_distinguishes_research_results_from_live_decisions(self):
+        from digital_twin.shared_kernel.events import DomainEvent
+        from digital_twin.modules.notifications.application.paper_study_report import paper_study_report_job
+
+        entry = {"price": 30550, "currency": "KRW", "sourceAsOf": "2026-12-22T05:24:16Z", "provider": "toss"}
+        exit = {**entry, "price": 30500, "sourceAsOf": "2026-12-22T05:53:59Z"}
+        cases = [
+            ({"status": "unfilled", "entry": None, "exit": exit}, "정해진 진입 시간 안에"),
+            ({"status": "unmeasurable", "entry": entry, "exit": None}, "정해진 청산 시간 안에"),
+            ({"status": "unmeasurable", "entry": entry, "exit": {**exit, "provider": "kis"}}, "공급자가 달라"),
+            ({"status": "closed", "entry": entry, "exit": exit, "netAdvantagePct": -.663257,
+              "underlyingReturnPct": -.163666}, "-0.66%p · 불리"),
+        ]
+        for trial, expected in cases:
+            with self.subTest(trial=trial["status"], expected=expected):
+                event = DomainEvent("investment.paper_study_completed", "study:test", payload={
+                    "studyId": "study:test", "accountId": "test", "symbol": "TEST", "mode": "rulebox-opinion",
+                    "opinionAction": "BUY", "paperVariant": "candidate-baseline", "startDate": "2026-12-22",
+                    "costBpsPerSide": 25, "opinionTrial": trial})
+                job = paper_study_report_job(event)
+                original = copy.deepcopy(event.payload)
+                service = NotificationRenderingService(template_renderer=lambda j: render_notification(
+                    NotificationTemplate(j.message_type, "{body}"), {**j.context, "body": j.text}))
+                text = service.render(job)
+                self.assertIn(expected, text)
+                self.assertIn("가상 검토 후보 신규 매수", text)
+                self.assertIn("현재의 실제 매매 판단과는 별개", text)
+                self.assertNotIn("근거 방향:", text)
+                self.assertNotIn("기본 알림 모델", text)
+                if trial["status"] != "closed":
+                    self.assertNotIn("%p", text)
+                self.assertEqual(original, event.payload)
+
     def test_every_legacy_kind_has_a_distinct_customer_identity(self):
         for legacy, expected in LEGACY_KINDS.items():
             with self.subTest(legacy=legacy):

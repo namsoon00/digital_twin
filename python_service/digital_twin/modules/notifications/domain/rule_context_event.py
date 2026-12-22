@@ -6,11 +6,48 @@ from copy import deepcopy
 from collections.abc import Mapping
 
 from digital_twin.modules.model_registry.contracts import rule_notification_intent
+from .observation_market_snapshot import decimal, numeric
+from .relation_notice_focus import SCOPE
 from .rule_notification_event import VERSION, decision_state, fingerprint, rows
 
 
 def _mapping(value):
     return dict(value) if isinstance(value, Mapping) else {}
+
+
+def verified_context_comparisons(current, event, rule):
+    """Read only exact, scoped market-event witnesses from the frozen rule."""
+    rid = rule.get('id')
+    claim = rule.get('claimContract') or {}
+    if (current.get('proofIdentityVerified') is not True
+            or any(not current.get(k) or event.get(k) != current[k] for k in SCOPE)
+            or event.get('eligible') is not True or event.get('purpose') != 'context-evidence'
+            or event.get('contextState') != 'observed' or event.get('changeKind') != 'observed'
+            or event.get('sourceRuleIds') != [rid] or claim.get('ruleId') != rid
+            or claim.get('claimType') != 'causal-context' or not rule.get('referenceOnly')
+            or rule.get('matched') is not True or not rule_notice_execution_proven(rule)
+            or rule.get('evidenceUsableForJudgement') is False):
+        return []
+    result = []
+    for value in event.get('measurements') or []:
+        if not any(c.get('contextMeasurement') == value and c in (event.get('conditions') or [])
+                   and c.get('matched') is True and condition_execution_proven(c)
+                   and c.get('judgementEvidenceUsable') is not False
+                   and c.get('freshnessStatus') not in {'missing', 'unknown', 'stale', 'expired'}
+                   for c in rule.get('conditions') or []):
+            continue
+        horizon = {'24h': '24시간', '7d': '7일'}.get(value.get('horizon'))
+        change, floor = numeric(value.get('changePct')), numeric(value.get('thresholdPct'))
+        direction = value.get('direction')
+        if not horizon or value.get('symbol') != current['symbol'] or change is None or floor is None or floor <= 0:
+            continue
+        if not ((direction == 'up' and change >= floor) or (direction == 'down' and change <= -floor)):
+            continue
+        boundary = decimal(floor if direction == 'up' else -floor, signed=True) + ('% 이상' if direction == 'up' else '% 이하')
+        actual = decimal(change, signed=True) + '%'
+        result.append({'horizon': horizon, 'actual': actual, 'boundary': boundary,
+                       'text': horizon + ' 변동 ' + actual + ' / 관찰 기준 ' + boundary + ' · 충족'})
+    return result
 
 
 def native_context_rule_ids(relation):

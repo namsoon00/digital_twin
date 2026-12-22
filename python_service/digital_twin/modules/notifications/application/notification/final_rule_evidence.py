@@ -9,6 +9,7 @@ from ...domain.observation_market_snapshot import snapshot_facts, numeric
 from ...domain.relation_change_presentation import FIELDS, OPERATORS, condition_clause, measurement
 from ...domain.relation_notice_focus import SCOPE, changed_rule_rows, notice_rule_ids, plain_change_state, rule_display_name
 from ...domain.rule_entry_wait_presentation import entry_wait_presentation
+from ...domain.rule_context_event import verified_context_comparisons
 from ...domain.rule_event_presentation import ACTION_LABELS
 from ...domain.rule_notice_evidence import policy_notice_evidence
 from ...domain.rulebox_decision_presentation import threshold
@@ -83,6 +84,8 @@ def _blocks(packet):
             elif event.get("outcome"):
                 values = list(_comparisons((event["outcome"].get("payload") or {}).get("criterionAssessments") or [],
                                            currency, facts, outcome=True))
+            elif event.get("contextState"):
+                values = [row["text"] for row in verified_context_comparisons(cur, event, rule)]
             else:
                 values = [removal_measurement_text(r, currency) for r in removed if r["ruleId"] == rid]
                 if not values and event.get("changeKind") not in {"invalidated", "support-removed", "counter-removed", "expired"}:
@@ -94,9 +97,13 @@ def _blocks(packet):
                       "outcome-inconclusive": "결과 판정 보류"}.get(event.get("changeKind"), change.get("state"))
             if event.get("policyState") and policy.get("issues"):
                 result = "관리 조건 변경 여부를 확인할 수 없음"
+            decision_text = decision
+            if event.get("contextState") and values:
+                result = "시장 관찰 기준 충족"
+                decision_text = "이 규칙은 시장 관찰용이며 매매 판단을 정하지 않습니다."
             method = change.get("meaning") or ("아래 확인값을 각각의 기준과 비교합니다." if values else "판정 방식 미기록")
             yield [label + ": " + method, *dict.fromkeys(values or ["이 규칙의 실제 비교값과 기준을 확인할 수 없습니다."]),
-                   "규칙 결과: " + plain_change_state(result or "판정 기록 미확인"), decision], not values or label == "규칙명 미기록"
+                   "규칙 결과: " + plain_change_state(result or "판정 기록 미확인"), decision_text], not values or label == "규칙명 미기록"
 
 
 def ensure_final_rule_evidence(rendered, context, account_id):

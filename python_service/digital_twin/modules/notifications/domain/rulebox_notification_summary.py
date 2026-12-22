@@ -16,6 +16,7 @@ from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_
 from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation, related_decision_measurements
 from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice
 from .investment_notice_change import DecisionView, investment_notice_change
+from .rule_context_event import verified_context_comparisons
 from .rule_notice_check_title import rule_notice_check_title
 from digital_twin.modules.notifications.domain.rule_entry_wait_presentation import entry_wait_presentation
 from digital_twin.modules.notifications.domain.relation_notice_focus import (
@@ -114,17 +115,23 @@ def _purpose(events):
     return "이전 판단에 쓴 여러 조건이 달라졌습니다."
 
 
-def _context_windows(events):
-    return _unique({"24h": "24시간", "7d": "7일"}.get(row.get("horizon"))
-        for event in events for row in event.get("measurements") or []
-        if numeric(row.get("changePct")) is not None and numeric(row.get("thresholdPct")) is not None)
+def _context_comparisons(current, events):
+    rules = {r.get("id"): r for r in current.get("rules") or []}
+    return [row for event in events for rid in event.get("sourceRuleIds") or []
+            for row in verified_context_comparisons(current, event, rules.get(rid) or {})]
+
+
+def _context_windows(current, events):
+    return _unique(row["horizon"] for row in _context_comparisons(current, events))
 
 
 def _market_purpose(events, failed, selections, current):
     if all(event.get("contextState") for event in events):
-        windows = _context_windows(events)
+        windows = _context_windows(current, events)
         if windows:
             return "·".join(windows) + " 가격 변동률이 관찰 기준에 도달했습니다."
+        if any(e.get("measurements") for e in events):
+            return "이번 시장 관측값과 기준을 함께 확인할 수 없습니다."
         names = _unique(e.get("ruleLabel") for e in events if e.get("ruleLabel") not in (e.get("sourceRuleIds") or []))
         return names[0].rstrip(".") + "." if names else "시장 흐름에 새 변화가 확인됐습니다."
     kinds = {e.get("changeKind") for e in events}
@@ -200,16 +207,7 @@ def _measurements(current, previous, judgment, events, currency, transitions):
     roles = measurement_roles(packet)
     used = cause_ids
     changed, unchanged, reference = [], [], []
-    for event in events:
-        if not event.get('contextState'):
-            continue
-        for value in event.get('measurements') or []:
-            horizon = {'24h': '24시간', '7d': '7일'}.get(value.get('horizon'))
-            change, threshold = numeric(value.get('changePct')), numeric(value.get('thresholdPct'))
-            if horizon and change is not None and threshold is not None:
-                signed_threshold = -abs(threshold) if value.get('direction') == 'down' else abs(threshold)
-                unchanged.append(horizon + ' 변동 ' + decimal(change, signed=True) + '% / 관찰 기준 '
-                                 + decimal(signed_threshold, signed=True) + '%')
+    unchanged.extend(row["text"] for row in _context_comparisons(current, events))
     for transition in transitions:
         for comparison in (transition.get("changeBasis") or {}).get("ruleComparisons") or []:
             if comparison.get("ruleId") not in cause_ids:
@@ -692,7 +690,7 @@ def _compact_rulebox_summary(packet):
         composition_next(judgment, events, currency) or _next(judgment, events, currency))
     next_rows = []
     if context_only:
-        windows = _context_windows(events)
+        windows = _context_windows(current, events)
         next_text = ("새 자료에서 " + "·".join(windows) + " 가격 변동률이 기준에 계속 해당하는지 확인합니다."
                      if windows else "새 자료에서 같은 시장 조건이 유지되는지 확인합니다.")
     elif released_conditions:

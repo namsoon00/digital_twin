@@ -6,6 +6,7 @@ from .composed_rule_presentation import number_boundary, number_name
 from .observation_market_snapshot import numeric, snapshot_facts
 from .relation_change_presentation import FIELDS, OPERATORS
 from .relation_notice_focus import SCOPE, notice_rule_ids
+from .rule_context_event import verified_context_comparisons
 
 
 _DETAIL_CHECK = "달라진 조건과 기준을 확인하세요"
@@ -106,6 +107,13 @@ def rule_notice_check_title(summary, packet):
         return _DATA_CHECK
     if summary.get("observedChangeTitle"):
         return summary["observedChangeTitle"]
+    if all(e.get("contextState") for e in events):
+        rules = {r.get("id"): r for r in current.get("rules") or []}
+        comparisons = [row for e in events for rid in e.get("sourceRuleIds") or []
+                       for row in verified_context_comparisons(current, e, rules.get(rid) or {})]
+        if len(comparisons) == 1:
+            row = comparisons[0]
+            return row["horizon"] + " 변동 " + row["actual"] + " · 관찰 기준 충족"
     triggering = [group for group in summary.get("ruleChecks") or [] if group["trigger"]]
     if len(triggering) == 1 and triggering[0].get("observedTitle"):
         return triggering[0]["observedTitle"]

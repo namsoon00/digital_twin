@@ -177,6 +177,34 @@ class CryptoContextDeliveryTests(unittest.TestCase):
         self.assertNotIn('가설 설명이 기록되지 않았습니다', detail)
         self.assertIn('다음 수집', detail)
 
+    def test_final_rule_evidence_uses_the_same_scoped_context_comparison(self):
+        from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
+
+        _, context = crypto_fixture()
+        packet = relation_change_evidence(context)
+        context['relationChangeEvidence'] = packet
+        text = typedb_observation_telegram_message(context)
+        account = packet['current']['accountId']
+        final = ensure_final_rule_evidence(text, context, account)
+        self.assertIn('7일 변동 -4.74% · 관찰 기준 충족', final)
+        self.assertIn('7일 변동 -4.74% / 관찰 기준 -4% 이하 · 충족', final)
+        self.assertIn('규칙 결과: 시장 관찰 기준 충족', final)
+        self.assertNotIn('이 규칙의 실제 비교값과 기준을 확인할 수 없습니다', final)
+        self.assertEqual('verified', context['finalRuleEvidenceQuality']['status'])
+        for change in ('value', 'symbol', 'stale', 'rule'):
+            with self.subTest(change=change):
+                altered = deepcopy(packet)
+                event = altered['customerEvents'][0]
+                rule = next(r for r in altered['current']['rules'] if r['id'] == event['sourceRuleIds'][0])
+                if change == 'value': event['measurements'][0]['changePct'] = -5.0
+                elif change == 'symbol': event['measurements'][0]['symbol'] = 'BTC'
+                elif change == 'stale': rule['conditions'][0]['freshnessStatus'] = 'stale'
+                else: rule['claimContract']['ruleId'] = 'unrelated'
+                data = {'symbol': 'ETH', 'relationChangeEvidence': altered}
+                final = ensure_final_rule_evidence('본문', data, account)
+                self.assertIn('이 규칙의 실제 비교값과 기준을 확인할 수 없습니다', final)
+                self.assertEqual('partial', data['finalRuleEvidenceQuality']['status'])
+
 
 if __name__ == '__main__':
     unittest.main()

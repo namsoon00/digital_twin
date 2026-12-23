@@ -1,7 +1,7 @@
 """Explain frozen graph conclusions and measurements without adding market rules."""
 
 from digital_twin.modules.notifications.domain.observation_market_snapshot import (
-    clock, decimal, market_snapshot_sections, numeric, observed, snapshot_facts, source_note, stage,
+    clock, decimal, market_snapshot_sections, numeric, observed, quote_change_label, snapshot_facts, source_note, stage,
 )
 from digital_twin.modules.notifications.domain.alert_formatting import price_money
 from digital_twin.modules.notifications.domain.relation_observation_language import hypothesis_words, next_check_words
@@ -428,7 +428,7 @@ def market_sentence(current, currency):
     parts = []
     if price is not None and price > 0:
         parts.append("확인된 주가는 " + price_money(price, currency)
-                     + ("(전일 대비 " + decimal(change, signed=True) + "%)" if change is not None else "") + "입니다.")
+                     + ("(" + quote_change_label(current) + " " + decimal(change, signed=True) + "%)" if change is not None else "") + "입니다.")
     if (numeric(facts.get("quantity")) or 0) > 0 or facts.get("isHolding") is True:
         pnl = numeric(facts.get("profitLossRate"))
         parts.append("내 보유 평가 수익률은 " + decimal(pnl, signed=True) + "%입니다." if pnl is not None else "내 보유 평가 수익률은 이번 자료에서 확인되지 않았습니다.")

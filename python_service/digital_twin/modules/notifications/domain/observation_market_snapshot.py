@@ -41,6 +41,14 @@ def snapshot_facts(snapshot):
     return {row["id"]: row.get("value") for row in snapshot.get("facts", []) if isinstance(row, dict) and row.get("id")}
 
 
+def quote_change_label(snapshot):
+    facts = snapshot_facts(snapshot)
+    if str(facts.get("market") or snapshot.get("market") or "").upper() != "CRYPTO":
+        return "전일 대비"
+    source = str(facts.get("quoteSource") or snapshot.get("source") or "").casefold()
+    return "최근 24시간" if "coingecko" in source else "등락률(비교 기준 미확인)"
+
+
 def stage(snapshot, name):
     value = (snapshot.get("marketSignalCoverage") or {}).get(name)
     return value if isinstance(value, dict) else {}
@@ -203,7 +211,7 @@ def market_snapshot_sections(current, previous=None):
         row = "가격 " + price_money(price, currency)
         change = observed(current, "priceChangeRate", "price")
         if change is not None:
-            row += " · 전일 대비 " + decimal(change, signed=True) + "%"
+            row += " · " + quote_change_label(current) + " " + decimal(change, signed=True) + "%"
         quote.append(row)
         old = numeric(before.get("currentPrice"))
         if old is not None and old > 0 and before.get("currency", currency) == currency:

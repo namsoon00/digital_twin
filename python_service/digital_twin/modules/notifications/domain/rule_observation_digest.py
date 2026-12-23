@@ -10,7 +10,7 @@ from .composed_rule_presentation import (
     AVERAGE_DAYS, MEASURES, NUMBER_OPERATORS, _context, _number, _usable_clock, number_boundary, number_comparison,
     measurement_clock_note, number_name, price_offset, reactivation_comparisons, saved_composition, selected_measurements,
 )
-from .observation_market_snapshot import clock, decimal, numeric, snapshot_facts
+from .observation_market_snapshot import clock, decimal, numeric, quote_change_label, snapshot_facts
 from .relation_change_presentation import OPERATORS
 from .relation_notice_focus import SCOPE, VERSION as FOCUS_VERSION, changed_rule_rows, changed_rule_text, measurement_roles, notice_rule_ids, reactivation_limit
 from .relation_observation_language import hypothesis_words
@@ -433,7 +433,8 @@ def correction_digest(packet, judgment, currency, summary_version):
     purpose = ("비교 대상에 따라 주가 흐름이 다르게 나타났습니다." if mixed_proxies
                else "기존 판단을 다시 살펴볼 근거가 추가됐습니다.")
     price, daily = numeric(facts.get("currentPrice")), numeric(facts.get("priceChangeRate"))
-    market = (price_money(price, currency) + (" (전일 " + decimal(daily, signed=True) + "%)" if daily is not None else "")
+    label = quote_change_label(current)
+    market = (price_money(price, currency) + (" (" + ("전일" if label == "전일 대비" else label) + " " + decimal(daily, signed=True) + "%)" if daily is not None else "")
               if price is not None else "현재가 미확인")
     next_rows = (["다음 시세에서 " + "·".join(proxies) + "와의 등락률 차이가 이어지는지 확인합니다."] if mixed_proxies
                  else ["새 자료에서 " + measurement_predicate(selected, currency) + " 조건이 이어지는지 확인합니다."

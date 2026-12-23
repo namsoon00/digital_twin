@@ -188,6 +188,8 @@ class CryptoContextDeliveryTests(unittest.TestCase):
         final = ensure_final_rule_evidence(text, context, account)
         self.assertIn('7일 변동 -4.74% · 관찰 기준 충족', final)
         self.assertIn('7일 변동 -4.74% / 관찰 기준 -4% 이하 · 충족', final)
+        self.assertIn('최근 24시간 -1.3%', final)
+        self.assertNotIn('전일 -1.3%', final)
         self.assertIn('규칙 결과: 시장 관찰 기준 충족', final)
         self.assertNotIn('이 규칙의 실제 비교값과 기준을 확인할 수 없습니다', final)
         self.assertEqual('verified', context['finalRuleEvidenceQuality']['status'])

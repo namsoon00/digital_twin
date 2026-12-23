@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from .observation_market_snapshot import clock, decimal, market_snapshot_sections, numeric
+from .observation_market_snapshot import clock, decimal, market_snapshot_sections, numeric, quote_change_label
 from .price_movement_presentation import amount_text, price_context_lines, price_movement_headline
 
 
@@ -103,10 +103,11 @@ def price_current_content(context, account_id, symbol, *, detail=False):
             if not movement:
                 summary, *rows = rows
             if "priceChangeRate" not in facts:
+                missing_change = quote_change_label(snapshot) + " 미확인"
                 if movement:
-                    rows.append("전일 대비 미확인")
+                    rows.append(missing_change)
                 else:
-                    summary += " · 전일 대비 미확인"
+                    summary += " · " + missing_change
             rows += price_context_lines(context.get("priceContext") or {}, currency, include_comparisons=detail)
             if snapshot.get("source"):
                 rows.append("시세 출처 " + snapshot["source"])

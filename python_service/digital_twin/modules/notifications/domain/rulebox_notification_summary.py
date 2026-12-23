@@ -1,7 +1,7 @@
 """A bounded notification view of a frozen judgment and receipt comparison."""
 
 from digital_twin.modules.reasoning.contracts import condition_execution_proven
-from digital_twin.modules.notifications.domain.observation_market_snapshot import clock, decimal, numeric, snapshot_facts
+from digital_twin.modules.notifications.domain.observation_market_snapshot import clock, decimal, numeric, quote_change_label, snapshot_facts
 from digital_twin.modules.notifications.domain.alert_formatting import price_money
 from digital_twin.modules.notifications.domain.relation_change_presentation import (
     FIELDS, OPERATORS, condition_clause, current_input_rows, measurement, model_input_change_rows,
@@ -586,7 +586,8 @@ def _compact_rulebox_summary(packet):
     price, daily, profit = numeric(facts.get("currentPrice")), numeric(facts.get("priceChangeRate")), numeric(facts.get("profitLossRate"))
     market = "가격 " + price_money(price, currency) if price is not None else "현재가 미확인"
     if daily is not None:
-        market += " (전일 " + decimal(daily, signed=True) + "%)"
+        label = quote_change_label(current)
+        market += " (" + ("전일" if label == "전일 대비" else label) + " " + decimal(daily, signed=True) + "%)"
     quote_only = market
     if profit is not None and (numeric(facts.get("quantity")) or 0) > 0:
         market += " · 보유 수익률 " + decimal(profit, signed=True) + "%"

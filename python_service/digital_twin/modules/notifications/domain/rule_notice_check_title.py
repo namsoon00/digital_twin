@@ -77,6 +77,17 @@ def _verified_rule_group(triggering, events, current):
 
 
 def _confirmed_group_title(triggering, events, current):
+    # A multi-rule reactivation is an observed event, too. Only summarize it
+    # when every triggering rule and comparison belongs to that event.
+    if len(triggering) > 1 and all(event.get("changeKind") == "reactivated" for event in events):
+        ids = {group["ruleId"] for group in triggering}
+        if (len(ids) == len(triggering)
+                and ids == {rid for event in events for rid in notice_rule_ids(event)}
+                and all(group.get("state") == "조건 충족"
+                        and _verified_rule_group([group], [event for event in events
+                                                           if group["ruleId"] in notice_rule_ids(event)], current)
+                        for group in triggering)):
+            return f"투자 근거 {len(ids)}개 재확인"
     group = _verified_rule_group(triggering, events, current)
     if not group:
         return ""

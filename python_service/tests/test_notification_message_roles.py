@@ -239,6 +239,18 @@ class NotificationMessageRoleTests(unittest.TestCase):
         event["ruleComparisons"][0]["comparison"] = "unverified"
         self.assertNotIn("새 지지 근거 확인", rule_notice_check_title(summary, packet))
 
+        # Two independently proven rules in a reactivation describe a fact
+        # already observed, not a future check of one arbitrary threshold.
+        event["changeKind"] = "reactivated"
+        event["sourceRuleIds"].append("second")
+        event["ruleComparisons"] = [{"ruleId": rid, "comparison": "verified"} for rid in ("rule", "second")]
+        packet["current"]["rules"].append({**rule, "id": "second"})
+        group["state"] = "조건 충족"
+        summary["ruleChecks"].append({**group, "ruleId": "second", "title": "가격 회복"})
+        self.assertEqual("투자 근거 2개 재확인", rule_notice_check_title(summary, packet))
+        event["ruleComparisons"][1]["comparison"] = "unverified"
+        self.assertNotEqual("투자 근거 2개 재확인", rule_notice_check_title(summary, packet))
+
     def test_named_counter_reason_distinguishes_added_and_removed_evidence(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import _named_counter_reason
 

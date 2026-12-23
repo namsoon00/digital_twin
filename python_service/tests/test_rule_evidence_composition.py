@@ -651,6 +651,33 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         event["ruleComparisons"][1]["comparison"] = "unverified"
         self.assertNotIn("기존 기준 미충족", rule_notice_check_title({"sections": []}, packet))
 
+    def test_stock_flow_witness_without_its_own_clock_discloses_the_limit(self):
+        from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
+        from digital_twin.modules.notifications.domain.composed_rule_presentation import selected_measurements
+        from digital_twin.modules.notifications.domain.rule_observation_digest import compact_market_values
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        event.update(sourceRuleIds=[RELATIVE], ruleComparisons=[{"ruleId": RELATIVE, "comparison": "verified"}])
+        current["decisionBrief"].update(IDENTITY, authority="typedb-materialized-decision-effects",
+                                        candidateActions=[], finalActionSelected=False, action="NO_ACTION")
+        judgment = current["decisionBrief"]["judgment"]
+        row = dict(conditionId="flow", evidenceId="stock:NVDA#witness", targetKind="stock", role="required",
+                   field="smartMoneyNetVolume", observedValue=4000, expectedValue=0, operator=">",
+                   provenance={"clockStatus": "field-clock-not-preserved"})
+        group = next(g for g in judgment["evidenceComposition"]["evidenceGroups"] if g["ruleId"] == RELATIVE)
+        group["sourceMeasurements"] = measurement_packet(RELATIVE, "NVDA", "model", "feature", AT, [row])
+        selections = selected_measurements(judgment, {}, [event], "USD", cause_only=True)
+        self.assertIn("개별 자료 시각 미기록", selections[0]["text"])
+        self.assertEqual(["외국인·기관 합산 순매수 4,000주 · 기준 순매수 · 충족 · 개별 자료 시각 미기록"],
+                         compact_market_values(selections, "USD")[0])
+        final = ensure_final_rule_evidence("현재 판단", {"relationChangeEvidence": packet}, IDENTITY["accountId"])
+        self.assertIn("외국인·기관 합산 순매수 4,000주 · 기준 순매수 · 개별 자료 시각 미기록", final)
+        row["provenance"] = {"sourceAsOf": AT}
+        group["sourceMeasurements"] = measurement_packet(RELATIVE, "NVDA", "model", "feature", AT, [row])
+        self.assertNotIn("개별 자료 시각 미기록", ensure_final_rule_evidence("현재 판단",
+                         {"relationChangeEvidence": packet}, IDENTITY["accountId"]))
+
     def test_legacy_or_wrong_subject_proof_cannot_fill_missing_measurements(self):
         _, nodes = scored_nodes()
         for n in nodes:

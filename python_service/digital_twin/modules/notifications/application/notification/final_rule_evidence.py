@@ -3,7 +3,7 @@
 import html
 import re
 
-from ...domain.composed_rule_presentation import FLOW_PARTIES, number_comparison, selected_measurements, removal_measurements, removal_measurement_text, reactivation_comparisons
+from ...domain.composed_rule_presentation import FLOW_PARTIES, measurement_clock_note, number_comparison, selected_measurements, removal_measurements, removal_measurement_text, reactivation_comparisons
 from ...domain.investment_notice_change import DecisionView, qualification_wait_label
 from ...domain.observation_market_snapshot import snapshot_facts, numeric
 from ...domain.relation_change_presentation import FIELDS, OPERATORS, condition_clause, measurement
@@ -68,7 +68,7 @@ def _blocks(packet):
             if operator in OPERATORS and target is not None:
                 # A model signal may be shared; its own rule always owns its threshold.
                 line = (number_comparison(row["field"], numeric(measurement_row["observedValue"]), currency,
-                                          target=target, operator=operator, show_result=False)
+                                          target=target, operator=operator, show_result=False) + measurement_clock_note(measurement_row)
                         if row["field"] in FLOW_PARTIES else row["text"])
                 by_rule.setdefault(row["ruleId"], []).append(line)
     for event in events:

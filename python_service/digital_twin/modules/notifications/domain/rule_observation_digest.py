@@ -8,7 +8,7 @@ from digital_twin.modules.reasoning.contracts import rule_notice_execution_prove
 from .alert_formatting import price_money
 from .composed_rule_presentation import (
     AVERAGE_DAYS, MEASURES, NUMBER_OPERATORS, _context, _number, _usable_clock, number_boundary, number_comparison,
-    number_name, price_offset, reactivation_comparisons, saved_composition, selected_measurements,
+    measurement_clock_note, number_name, price_offset, reactivation_comparisons, saved_composition, selected_measurements,
 )
 from .observation_market_snapshot import clock, decimal, numeric, snapshot_facts
 from .relation_change_presentation import OPERATORS
@@ -127,7 +127,7 @@ def _value_row(selected, currency):
     source_at = (row.get("provenance") or {}).get("sourceAsOf")
     if isinstance(source_at, str) and len(source_at) == 10:
         text += " · " + source_at + " 자료"
-    return text
+    return text + measurement_clock_note(row)
 
 
 def _measurement_name(row, field):

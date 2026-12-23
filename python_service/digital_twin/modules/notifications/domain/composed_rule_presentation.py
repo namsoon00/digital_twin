@@ -255,6 +255,13 @@ def _usable_clock(row):
     return source_time(provenance.get("sourceAsOf") or provenance.get("observedAt"))
 
 
+def measurement_clock_note(row):
+    """Do not attribute the quote clock to a saved stock-level flow value."""
+    if (row.get("provenance") or {}).get("clockStatus") == "field-clock-not-preserved":
+        return " · 개별 자료 시각 미기록"
+    return ""
+
+
 def removal_measurements(current, previous, events):
     """Read failed thresholds and optional companion values with exact provenance."""
     scope = ("accountId", "symbol", "worldId")
@@ -420,6 +427,7 @@ def selected_measurements(current, previous, events, currency, limit=4, *, cause
             # observations need their date in the concise message as well.
             if isinstance(at, str) and len(at) == 10:
                 text += " · " + at + " 자료"
+            text += measurement_clock_note(row)
             # Show one source value once. Each rule's distinct threshold remains
             # in its full receipt; the displayed threshold belongs to this row.
             semantic = (field, row.get("evidenceId"), _context(row), value)

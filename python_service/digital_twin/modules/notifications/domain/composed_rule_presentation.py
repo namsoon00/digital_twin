@@ -20,6 +20,7 @@ MEASURES = {
     "priceVelocityChangePct": ("앞 구간 대비 후반 등락률 차이", "%p"),
     "drawdownFromPeakPct": ("구간 고점 대비", "%"),
     "reboundFromTroughPct": ("구간 저점 대비", "%"),
+    "troughReturnPct": ("구간 시작 가격 대비 저점 등락", "%"),
     "change24h": ("가상자산 24시간 등락률", "%"),
     "change7d": ("가상자산 7일 등락률", "%"),
     **FIELDS,
@@ -28,7 +29,8 @@ MEASURES = {
 FLOW_PARTIES = {"foreignNetVolume": "외국인", "institutionNetVolume": "기관",
                 "smartMoneyNetVolume": "외국인·기관 합산", "individualNetVolume": "개인"}
 PRICE_CHANGES = {"priceChangeRate": "전일 대비 주가", "priceChangePct": "전체 주가",
-                 "recentPriceChangePct": "후반 주가", "change24h": "24시간 가격", "change7d": "7일 가격"}
+                 "recentPriceChangePct": "후반 주가", "change24h": "24시간 가격", "change7d": "7일 가격",
+                 "troughReturnPct": "구간 시작 가격 대비 저점"}
 AVERAGE_DAYS = {"ma5Distance": 5, "ma20Distance": 20, "ma60Distance": 60}
 REFERENCE_LEVELS = {**{field: f"{days}일 평균" for field, days in AVERAGE_DAYS.items()},
                     "reboundFromTroughPct": "저점", "drawdownFromPeakPct": "고점"}

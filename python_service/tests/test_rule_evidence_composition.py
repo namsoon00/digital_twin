@@ -580,6 +580,39 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         event["ruleComparisons"][0]["comparison"] = "unverified"
         self.assertNotIn("observedChangeTitle", compact_rulebox_summary(packet))
 
+    def test_recovery_evidence_preserves_the_prior_decline_threshold(self):
+        from digital_twin.modules.notifications.application.notification.final_rule_evidence import ensure_final_rule_evidence
+        from digital_twin.modules.notifications.domain.composed_rule_presentation import selected_measurements
+        from digital_twin.modules.notifications.domain.rule_observation_digest import compact_market_values
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        rid = "graph.watchlist.trend_transition.support.v1"
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", candidateActions=[],
+                     finalActionSelected=False, action="NO_ACTION")
+        current["rules"] = [{**current["rules"][0], "id": rid, "matched": True,
+                             "label": "저점 이후 주가 회복"}]
+        event.update(eligible=True, sourceRuleIds=[rid],
+                     ruleComparisons=[{"ruleId": rid, "comparison": "verified"}])
+        row = dict(conditionId="support-transition", evidenceId="stock:NVDA|HAS_TEMPORAL_WINDOW|temporal-window:NVDA:3D",
+                   role="required", targetKind="temporal-window", context={"windowKey": "3D"},
+                   provenance={"sourceAsOf": AT, "judgementEvidenceUsable": True})
+        measurements = [{**row, "field": field, "observedValue": value, "expectedValue": target, "operator": op}
+                        for field, value, target, op in (("recentPriceChangePct", 2.11, 0, ">"),
+                            ("reboundFromTroughPct", 2.11, 2, ">="), ("troughReturnPct", -2.18, -2, "<="))]
+        composition = brief["judgment"]["evidenceComposition"]
+        composition["evidenceGroups"] = [{"ruleId": rid, "sourceMeasurements":
+            measurement_packet(rid, "NVDA", "model", "feature", AT, measurements)}]
+        original = deepcopy(packet)
+        selections = selected_measurements(brief["judgment"], {}, [event], "USD", limit=None, cause_only=True)
+        values, _ = compact_market_values(selections, "USD")
+        self.assertIn("3일 구간 시작 가격 대비 저점 2.18% 하락 · 기준 2% 이상 하락 · 충족", values)
+        final = ensure_final_rule_evidence("현재 판단", {"relationChangeEvidence": packet}, IDENTITY["accountId"])
+        self.assertIn("구간 시작 가격 대비 저점 등락 -2.18% / 기준 -2% 이하", final)
+        self.assertIn("구간 저점 대비 +2.11% / 기준 +2% 이상", final)
+        self.assertEqual(original, packet)
+
     def test_legacy_or_wrong_subject_proof_cannot_fill_missing_measurements(self):
         _, nodes = scored_nodes()
         for n in nodes:

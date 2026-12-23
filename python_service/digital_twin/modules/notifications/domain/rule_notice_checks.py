@@ -157,7 +157,8 @@ def _qualification_deferral_rows(current, brief, groups, active):
         floor, required = numeric(policy.get("activeFloor")), numeric(policy.get("activeMinHitRate"))
         rate = numeric(q.get("directionalHitRate"))
         quarantined = research_only and q.get("status") == "quarantined" and group["ruleId"] in excluded
-        if not quarantined and not (pending and q.get("status") in {"shadow", "observed", "limited-active"}):
+        research_unqualified = research_only and group["ruleId"] in unqualified
+        if not quarantined and not ((pending or research_unqualified) and q.get("status") in {"shadow", "observed", "limited-active"}):
             continue
         details = []
         if quarantined:
@@ -171,6 +172,8 @@ def _qualification_deferral_rows(current, brief, groups, active):
                 details.append("과거 방향 적중률 " + decimal(rate * 100) + "% / 기준 " + decimal(required * 100) + "% 미달")
         if details:
             label = group["title"] + ": " if len(groups) > 1 else ""
+            if research_unqualified:
+                label = rule_display_name(rule, group["title"]) + ": "
             if unheld:
                 label += "관찰 근거의 "
             elif continuing or waiting:

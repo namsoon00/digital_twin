@@ -1653,12 +1653,20 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         current["hypotheses"][0]["claimContract"] = deepcopy(rule["claimContract"])
         brief["unavailableCandidates"][0]["exclusionReasons"] = ["outside-allowed-actions"]
         self.assertNotIn("성과 재검증 중이며 매매 후보에서 제외됐습니다", str(compact_rulebox_summary(packet)["sections"]))
+        # A research-only candidate can have a known, insufficient record.
+        # Its exact performance remains important even without a review candidate.
+        brief["unavailableCandidates"][0]["hypotheses"] = [{"qualification": "observed", "executionEligible": False}]
+        current["hypotheses"][0]["qualification"].update(status="observed", decisiveOutcomeCount=4)
+        summary = compact_rulebox_summary(packet)
+        rows = next(rows for key, _, rows in summary["sections"] if key == "decision-basis")
+        self.assertIn("성과 판정 사례 4건 / 최소 12건 필요", str(rows))
+        self.assertIn("과거 방향 적중률 0% / 기준 60% 미달", str(rows))
         # A linked shadow hypothesis is not necessarily proof of this exact rule's performance.
         brief["unavailableCandidates"][0]["hypotheses"] = [{"qualification": "shadow", "executionEligible": False}]
         current["hypotheses"][0]["claimContract"]["ruleFingerprint"] = "different"
         rows = next(rows for key, _, rows in compact_rulebox_summary(packet)["sections"] if key == "decision-basis")
         self.assertIn("개별 성과 검증 기록은 확인되지 않았습니다", rows[0])
-        self.assertNotIn("성과 판정 사례 5건", str(rows))
+        self.assertNotIn("성과 판정 사례 4건", str(rows))
 
     def test_removed_counter_explains_continuing_unqualified_candidate_basis(self):
         from digital_twin.modules.notifications.domain.rulebox_notification_summary import compact_rulebox_summary

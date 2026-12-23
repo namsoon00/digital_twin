@@ -251,6 +251,16 @@ class NotificationMessageRoleTests(unittest.TestCase):
         event["ruleComparisons"][1]["comparison"] = "unverified"
         self.assertNotEqual("투자 근거 2개 재확인", rule_notice_check_title(summary, packet))
 
+        event["sourceRuleIds"] = ["rule"]
+        event["ruleComparisons"] = [{"ruleId": "rule", "comparison": "verified"}]
+        group.update(observedTitle="체결강도 120 · 기준 충족", showsCrossing=True)
+        packet["customerEvents"].append({**scope, "changeKind": "support-removed", "sourceRuleIds": ["second"],
+            "ruleComparisons": [{"ruleId": "second", "comparison": "verified"}]})
+        summary["ruleChecks"][1].update(state="지지 근거 제외", values=[])
+        self.assertEqual("체결강도 120 · 기준 충족", rule_notice_check_title(summary, packet))
+        event["ruleComparisons"][0]["comparison"] = "unverified"
+        self.assertNotEqual("체결강도 120 · 기준 충족", rule_notice_check_title(summary, packet))
+
     def test_named_counter_reason_distinguishes_added_and_removed_evidence(self):
         from digital_twin.modules.notifications.domain.rule_notice_checks import _named_counter_reason
 

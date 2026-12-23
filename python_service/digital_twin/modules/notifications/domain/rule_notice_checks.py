@@ -57,6 +57,31 @@ def exact_rule_qualification(rule, hypothesis):
     return {}
 
 
+def continuing_risk_rows(current, events, judgment, currency):
+    """Keep a verified risk owner visible when only its counter evidence leaves."""
+    from .investment_notice_signal import verified_rule_directions
+
+    if not DecisionView.read(current) or not events or not all(
+            e.get("purpose") == "hypothesis-evidence" and e.get("changeKind") == "counter-removed"
+            and e.get("eligible") is True and all(k not in e or e[k] == current[k] for k in SCOPE)
+            for e in events):
+        return []
+    owners = {rid for e in events for rid in set(e.get("sourceRuleIds") or []) - set(notice_rule_ids(e))
+              if any(r.get("ruleId") == rid and r.get("comparison") == "verified" for r in e.get("ruleComparisons") or [])}
+    risks = {rid for rid, directions in verified_rule_directions(current, owners).items()
+             if "sell-trim-favorable" in directions}
+    selections = selected_measurements(judgment, {}, [{"sourceRuleIds": sorted(risks)}], currency,
+                                       limit=4, cause_only=True, rule_labels={}) if risks else []
+    selections = [s for s in selections if s["ruleId"] in risks]
+    values, _ = compact_market_values(selections, currency, snapshot_facts(current))
+    investor = (current.get("marketSignalCoverage") or {}).get("investor") or {}
+    at = source_time(investor.get("sourceAsOf"))
+    if investor.get("isEstimate") is True and at and any(
+            s["field"] in FLOW_PARTIES and _usable_clock(s["measurement"]) == at for s in selections):
+        values.append("투자자 수급은 장중 추정치입니다.")
+    return values
+
+
 def _performance(rule, current):
     if is_entry_review_deferral_claim(rule.get("claimContract")):
         return "같은 회복 신호에서 즉시 진입과 대기 후 재검토를 비교합니다."

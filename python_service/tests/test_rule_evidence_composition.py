@@ -613,6 +613,44 @@ class RuleEvidenceCompositionTests(unittest.TestCase):
         self.assertIn("구간 저점 대비 +2.11% / 기준 +2% 이상", final)
         self.assertEqual(original, packet)
 
+    def test_counter_removal_keeps_the_verified_risk_owner_and_observed_failed_threshold(self):
+        from digital_twin.modules.notifications.domain.rule_notice_checks import continuing_risk_rows
+        from digital_twin.modules.notifications.domain.rule_notice_check_title import rule_notice_check_title
+
+        packet = observation_packet()
+        current, event = packet["current"], packet["customerEvents"][0]
+        risk, removed = RELATIVE, "graph.watchlist.pullback.entry.v1"
+        brief = current["decisionBrief"]
+        brief.update(IDENTITY, authority="typedb-materialized-decision-effects", candidateActions=[],
+                     finalActionSelected=False, action="NO_ACTION", unavailableCandidates=[dict(
+                         ruleId=risk, ruleKind="predictive-hypothesis", evidenceRole="risk", relationType="HAS_INFERRED_RISK",
+                         decisionEffect="constrain", action="TRIM", exclusionReasons=["outside-allowed-actions"])])
+        risk_rule = next(r for r in current["rules"] if r["id"] == risk)
+        risk_rule.update(matched=True, claimContract={"claimType": "market-hypothesis", "ruleId": risk})
+        row = dict(conditionId="threshold", evidenceId="stock:NVDA#witness", role="required", targetKind="stock",
+                   provenance={"sourceAsOf": AT, "judgementEvidenceUsable": True})
+        risk_packet = measurement_packet(risk, "NVDA", "model", "feature", AT,
+            [{**row, "field": "smartMoneyNetVolume", "observedValue": -1000, "expectedValue": 0, "operator": "<"}])
+        failed_packet = measurement_packet(removed, "NVDA", "model", "feature", AT,
+            [{**row, "field": "ma20Distance", "observedValue": -1.3, "expectedValue": -1, "operator": ">="}])
+        judgment = brief["judgment"]
+        judgment["evidenceComposition"]["evidenceGroups"] = [{"ruleId": risk, "sourceMeasurements": risk_packet}]
+        event.update(eligible=True, changeKind="counter-removed", sourceRuleIds=[risk],
+                     evidenceChanges=[{"kind": "counter-removed", "evidence": [
+                         {"change": "removed", "evidence": {"ruleId": removed}}]}], ruleComparisons=[
+                         {"ruleId": risk, "comparison": "verified"}, {"ruleId": removed, "comparison": "verified", "current": {
+                             "status": "not-supported", "failedConditionIds": ["threshold"], "releaseId": "model",
+                             "sourceFeatureSnapshotId": "feature", "observedAt": AT, "unmatchedMeasurements": failed_packet}}])
+        self.assertEqual(["외국인·기관 합산 순매도 1,000주 · 기준 순매도 · 충족"],
+                         continuing_risk_rows(current, [event], judgment, "USD"))
+        current["marketSignalCoverage"] = {"investor": {"isEstimate": True, "sourceAsOf": AT}}
+        self.assertEqual("투자자 수급은 장중 추정치입니다.", continuing_risk_rows(current, [event], judgment, "USD")[-1])
+        self.assertEqual("20일 평균보다 1.3% 아래 · 기존 기준 미충족", rule_notice_check_title({"sections": []}, packet))
+        event["ruleComparisons"][0]["comparison"] = "unverified"
+        self.assertEqual([], continuing_risk_rows(current, [event], judgment, "USD"))
+        event["ruleComparisons"][1]["comparison"] = "unverified"
+        self.assertNotIn("기존 기준 미충족", rule_notice_check_title({"sections": []}, packet))
+
     def test_legacy_or_wrong_subject_proof_cannot_fill_missing_measurements(self):
         _, nodes = scored_nodes()
         for n in nodes:

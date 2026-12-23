@@ -14,7 +14,7 @@ from digital_twin.modules.notifications.domain.rule_event_presentation import (
 from digital_twin.modules.notifications.domain.rule_policy_lifecycle import release_conclusion
 from digital_twin.modules.notifications.domain.rule_notice_evidence import bind_policy_notice
 from digital_twin.modules.notifications.domain.rule_action_explanation import action_explanation, related_decision_measurements
-from digital_twin.modules.notifications.domain.rule_notice_checks import grouped_rule_notice, pending_candidate_context
+from digital_twin.modules.notifications.domain.rule_notice_checks import continuing_risk_rows, grouped_rule_notice, pending_candidate_context
 from .investment_notice_change import DecisionView, investment_notice_change
 from .rule_context_event import verified_context_comparisons
 from .rule_notice_check_title import rule_notice_check_title
@@ -739,6 +739,10 @@ def _compact_rulebox_summary(packet):
                      ("next-check-contract", "다음 확인", next_rows or [next_text])]}, packet), packet)
     grouped = grouped_rule_notice(summary, packet, judgment, currency, lead=current_use_lead)
     if grouped is summary:
+        if risk_rows := continuing_risk_rows(current, events, judgment, currency):
+            index = next((i for i, section in enumerate(summary["sections"]) if section[0] == "decision-basis"),
+                         len(summary["sections"]))
+            summary["sections"].insert(index, ("continuing-risk-context", "계속 확인된 하락 위험", risk_rows))
         if added_risks := added_risk_observations(events, current, selections, currency):
             summary["observedChangeTitle"], (reason, *values) = added_risks
             summary["sections"] = [

@@ -2,10 +2,11 @@
 
 from digital_twin.modules.reasoning.contracts import condition_execution_proven, rule_notice_execution_proven
 
-from .composed_rule_presentation import number_boundary, number_name
+from .composed_rule_presentation import FLOW_PARTIES, _context, _usable_clock, number_boundary, number_comparison, number_name, removal_measurements
 from .observation_market_snapshot import numeric, snapshot_facts
 from .relation_change_presentation import FIELDS, OPERATORS
 from .relation_notice_focus import SCOPE, notice_rule_ids
+from .relation_observation_proof import source_time
 from .rule_context_event import verified_context_comparisons
 
 
@@ -140,6 +141,27 @@ def rule_notice_check_title(summary, packet):
     # actual decision transition before falling back to a future check.
     if decision_change.get("materialChange") and decision_change.get("title"):
         return decision_change["title"]
+    # An exact threshold crossing is a measured result even when a separate
+    # rule was removed in the same notice. Keep that removal in the body.
+    crossings = [g["observedTitle"] for g in triggering if g.get("showsCrossing") and g.get("observedTitle")
+                 and _verified_rule_group([g], [e for e in events if g["ruleId"] in notice_rule_ids(e)], current)]
+    if len(crossings) == 1:
+        return crossings[0]
+    if all(e.get("changeKind") in {"support-removed", "counter-removed", "invalidated"} for e in events):
+        failed = [r for r in removal_measurements(current, packet.get("previous") or {}, events) if r["failed"]]
+        if len(failed) == 1:
+            row = failed[0]
+            currency = snapshot_facts(current).get("currency") or ("USD" if current.get("market") == "US" else "KRW")
+            actual = number_comparison(row["field"], row["value"], currency)
+            context = _context(row["measurement"])
+            investor = (current.get("marketSignalCoverage") or {}).get("investor") or {}
+            at = source_time(investor.get("sourceAsOf"))
+            if (row["field"] in FLOW_PARTIES and investor.get("isEstimate") is True and at
+                    and _usable_clock(row["measurement"]) == at):
+                actual += " (장중 추정)"
+            return (context + " · " if context else "") + actual + " · 기존 기준 미충족"
+        if failed:
+            return "기존 비교 조건 일부 미충족 확인"
     if len(triggering) == 1:
         group = triggering[0]
         kind = {"지지 근거 제외": "support-removed", "반대 근거 제외": "counter-removed"}.get(group.get("state"))

@@ -332,8 +332,8 @@ def removal_observation(selections, currency):
     actual = number_comparison(field, row["value"], currency)
     context = _context(row["measurement"])
     boundary = number_boundary(field, row["target"], row["operator"], currency)
-    return ("이번 자료에서는 " + (context + " " if context else "") + actual
-            + "로 확인됐습니다. 기존 기준인 " + boundary + " 조건을 충족하지 않았습니다.")
+    return ("이번 수치: " + (context + " · " if context else "") + actual
+            + ". 기존 조건인 ‘" + boundary + "’에 해당하지 않습니다.")
 
 
 def removal_next_check(selections, currency):
@@ -342,10 +342,8 @@ def removal_next_check(selections, currency):
         context = _context(row["measurement"])
         label = number_name(row["field"])
         boundary = number_boundary(row["field"], row["target"], row["operator"], currency)
-        if row["field"] in FLOW_PARTIES and boundary in {"순매도", "순매수"}:
-            label += " 수급이"
         predicates.append((context + " · " if context else "") + label + " " + boundary)
-    return "새 자료에서 " + " · ".join(dict.fromkeys(predicates)) + "인지 확인합니다."
+    return "새 자료에서 다시 확인할 조건: " + " · ".join(dict.fromkeys(predicates))
 
 
 def failed_measurement_names(events, symbol, measured=()):

@@ -80,6 +80,16 @@ def source_note(snapshot, name):
     basis = {"intraday-estimate": "장중 누적 추정", "daily-final": "장 마감 확정"}.get(kind, "")
     if name == "investor" and not basis:
         basis = "집계 방식 미확인"
+    if name == "investor" and (facts.get("market") or snapshot.get("market")) == "KR":
+        try:
+            source_at, quote_at = (datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                                   for value in (at, snapshot.get("observedAt")))
+            zone = ZoneInfo("Asia/Seoul")
+            if (source_at.tzinfo and quote_at.tzinfo
+                    and source_at.astimezone(zone).date() < quote_at.astimezone(zone).date()):
+                basis = "시세 날짜보다 앞선 수급 자료 · " + basis
+        except (TypeError, ValueError):
+            pass
     if source.get("status") in {"stale", "stale-at-dispatch", "expired"} or source.get("freshnessStatus") in {"stale", "expired"}:
         basis = (basis + " · " if basis else "") + "과거 값 참고"
     elif source.get("judgementEvidenceUsable") is False:
@@ -238,7 +248,17 @@ def market_snapshot_sections(current, previous=None):
             suffix = " · 추정" if field == "tradingValue" and facts.get("tradingValueEstimated") else ""
             activity.append(label + " " + decimal(value, 0) + unit + suffix)
     if activity:
-        activity = [" · ".join(activity) + " · 거래 기준 " + source_note(current, "ccnl").replace("기준 시각", "시각")]
+        execution = stage(current, "ccnl")
+        recorded = execution.get("observedFields") or execution.get("fields") or ()
+        same_feed = execution.get("sourceAsOf") and "volume" in recorded and "tradingValue" in recorded
+        reference_volume = numeric(facts.get("volumeRatioNumerator"))
+        if len(activity) == 2 and (not same_feed or reference_volume not in (None, numeric(facts.get("volume")))):
+            note = "두 값의 집계 시각이 같은지는 확인되지 않았습니다."
+            if execution.get("sourceAsOf"):
+                note += " 체결 자료 기준 " + source_note(current, "ccnl")
+            activity = [" · ".join(activity) + " · " + note]
+        else:
+            activity = [" · ".join(activity) + " · 거래 기준 " + source_note(current, "ccnl").replace("기준 시각", "시각")]
     activity.extend(volume_pace_rows(current, previous))
     executions = execution_rows(current, previous)
     amounts = []

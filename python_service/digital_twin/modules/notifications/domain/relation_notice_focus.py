@@ -89,8 +89,9 @@ def plain_change_state(state):
 def rule_display_name(rule, fallback="연결된 조건"):
     claim = rule.get("claimContract") or {}
     label = rule.get("label")
-    return RULE_NAMES.get(rule.get("id")) or RULE_WORDS.get(claim.get("statement"), ("", ""))[0] or (
+    name = RULE_NAMES.get(rule.get("id")) or RULE_WORDS.get(claim.get("statement"), ("", ""))[0] or (
         label if label and label != rule.get("id") else fallback)
+    return name.replace("가격 경로 추세 지속 신호", "가격 흐름 지속 신호") if isinstance(name, str) else name
 
 
 def notice_rule_ids(event):

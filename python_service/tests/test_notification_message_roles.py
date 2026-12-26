@@ -322,6 +322,31 @@ class NotificationMessageRoleTests(unittest.TestCase):
         self.assertIn("계산 근거:", payload["fullText"])
         self.assertIn("외국인: 순매도 500주", payload["fullText"])
 
+    def test_quote_does_not_retimestamp_older_flows_or_merge_unverified_totals(self):
+        from digital_twin.modules.notifications.domain.observation_market_snapshot import market_snapshot_sections
+        snapshot = {"market": "KR", "observedAt": "2026-12-24T00:15:47Z",
+                    "facts": [{"id": "volume", "value": 300}, {"id": "tradingValue", "value": 100000},
+                              {"id": "foreignNetVolume", "value": -800}],
+                    "marketSignalCoverage": {
+                        "investor": {"sourceAsOf": "2026-12-23T14:30:00+09:00", "measurementType": "intraday-estimate"},
+                        "ccnl": {"sourceAsOf": "2026-12-24T00:15:47Z"}}}
+
+        def render():
+            return " ".join(line for _, _, lines in market_snapshot_sections(snapshot) for line in lines)
+
+        before = render()
+        self.assertIn("시세 날짜보다 앞선 수급 자료", before)
+        self.assertIn("순매도 800주", before)
+        self.assertIn("두 값의 집계 시각이 같은지는 확인되지 않았습니다", before)
+        snapshot["marketSignalCoverage"]["investor"]["sourceAsOf"] = "2026-12-23T23:59:00Z"
+        snapshot["marketSignalCoverage"]["ccnl"]["observedFields"] = ["volume", "tradingValue"]
+        after = render()
+        self.assertNotIn("앞선 수급 자료", after)
+        self.assertNotIn("두 값의 집계 시각", after)
+        self.assertIn("거래 기준 12/24 09:15 KST", after)
+        snapshot["facts"].append({"id": "volumeRatioNumerator", "value": 298})
+        self.assertIn("두 값의 집계 시각", render())
+
     def test_missing_defaults_unsupported_markets_and_stale_flow_keep_distinct_clocks(self):
         event = price_event("watchlist", market="US", currency="USD")
         text = NotificationRenderingService().render(price_job(event))

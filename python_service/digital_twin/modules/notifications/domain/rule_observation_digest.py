@@ -7,7 +7,7 @@ Policy/action changes and incomplete witnesses retain their existing renderer.
 from digital_twin.modules.reasoning.contracts import rule_notice_execution_proven
 from .alert_formatting import price_money
 from .composed_rule_presentation import (
-    AVERAGE_DAYS, MEASURES, NUMBER_OPERATORS, _context, _number, _usable_clock, number_boundary, number_comparison,
+    AVERAGE_DAYS, MEASURES, NUMBER_OPERATORS, PRICE_CHANGES, _context, _number, _usable_clock, number_boundary, number_comparison,
     measurement_clock_note, number_name, price_offset, reactivation_comparisons, saved_composition, selected_measurements,
 )
 from .observation_market_snapshot import clock, decimal, numeric, quote_change_label, snapshot_facts
@@ -253,6 +253,8 @@ def measurement_next_rows(selections, currency, facts):
             result.append("새 시세에서 주가가 " + number_name(field) + " 가격 " + OPERATORS[operator] + "인지 확인합니다.")
         elif field == "recentPriceChangePct" and target == 0 and operator == ">" and _context(row):
             result.append(_context(row) + " 후반의 주가 상승이 이어지는지 확인합니다.")
+        elif field in PRICE_CHANGES:
+            result.append("다음 시세에서 다시 확인할 조건: " + measurement_predicate(selected, currency))
         elif row.get("targetKind") == "interest-rate":
             result.append("새 금리 자료가 나오면 " + measurement_predicate(selected, currency) + "인지 확인합니다.")
         else:
@@ -506,6 +508,13 @@ def observation_digest(packet, judgment, currency, summary_version):
         hypotheses.append("서로 반대되는 근거가 있어 매매 방향은 판단을 보류합니다.")
     price = numeric(facts.get("currentPrice"))
     market = price_money(price, currency) if price is not None else "현재가 미확인"
+    # The compact evidence rows may be regrouped; keep the caveat with the quote.
+    if any(s["field"] == "priceChangeRate" and s.get("priorLabel", "이전 알림") == "이전 알림"
+           and numeric((s.get("previous") or {}).get("observedValue")) is not None for s in selections):
+        former = snapshot_facts(previous).get("quoteSource")
+        latest = market_facts.get("quoteSource")
+        if former and latest and former != latest:
+            market += " · 이전 알림과 시세 출처가 달라 전일 대비 등락률의 기준 가격이 다를 수 있습니다."
     next_rows = measurement_next_rows(selections, currency, facts)
     return {"version": summary_version, "observationDigestVersion": VERSION,
         "lead": lead, "judgment": judgment, "decisionImpact": impact,
